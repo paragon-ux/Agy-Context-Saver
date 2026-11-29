@@ -37,6 +37,7 @@ Google Antigravity stores conversation history as raw log files on disk without 
 ![Native Antigravity logs vs. agy-context Transcript CLI](docs/assets/transcript-cli-vs-native.svg)
 
 For subcommand workflows, output budgets, and operational notes, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
+Step JSON line slicing supports content, thinking, and string-valued tool arguments selected by key.
 
 ## Documentation
 

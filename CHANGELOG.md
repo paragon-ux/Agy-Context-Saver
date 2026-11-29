@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retry `EAGAIN` on non-blocking chunked hook stdin reads (`> 64 KiB` pipes) and extend session lock wait to `2500ms` with Windows `EPERM`, `EACCES`, and `EBUSY` lock retry handling in `scripts/hook/common.mjs`.
 - Apply `--head`, `--tail`, `--line-start`, and `--line-end` line slicing to textual `agy-context transcript step --json` projections (`content`, `thinking`, and string-valued `tool_args:<Key>`) with `lineSlice` range metadata, while rejecting line slicing on structured `--json` fields (`all`, `tool_calls`, `tool_args`, and non-string `tool_args:<Key>` values).
 
+- Page step JSON slices by serialized bytes and wrap single lines at 120 Unicode code points. Reject present null tool argument values and preserve source truncation markers on content projections.
+- Exit cleanly when the macOS stdout consumer closes early and the write reports `ENOTCONN`.
+
 ## [2.2.1] - 2026-11-23
 
 ### Added

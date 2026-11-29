@@ -4024,6 +4024,84 @@ try {
     }
     assert.equal(runCli(["transcript", "step", "0", r1Conv, "--field", "tool_calls", "--head", "2"]).status, 0);
 
+    const longJson = JSON.stringify({ text: "x".repeat(1100) });
+    const astralText = "a".repeat(119) + "😀" + "b".repeat(119) + "😀" + "end";
+    const toolCalls = [
+      { name: "read_file", args: { Path: "notes.md" } },
+      { name: "write_file", args: { Content: "x".repeat(2999) + "é", Empty: "" } }
+    ];
+    const step = (idx, fields) => JSON.stringify({ step_index: idx, source: "MODEL", type: "PLANNER_RESPONSE", ...fields });
+    fs.unlinkSync(path.join(r1Logs, "transcript.jsonl"));
+    fs.writeFileSync(path.join(r1Logs, "transcript_full.jsonl"), [
+      step(2, { content: longJson, thinking: "\r\n    first\r\nsecond", tool_calls: toolCalls }),
+      step(4, { content: astralText, tool_calls: toolCalls }),
+      step(6, { content: "third", tool_calls: toolCalls }),
+      step(8, { tool_calls: [{ name: "write_file", args: { Content: null } }] })
+    ].join("\n") + "\n");
+    const project = (selector, field, ...flags) =>
+      runCli(["transcript", "step", selector, r1Conv, "--field", field, "--json", ...flags]);
+    const batchTail = ["--tail", "1", "--max-chars", "2500"];
+    const twoSteps = project("2,4", "tool_args:Content", ...batchTail);
+    assert.equal(twoSteps.status, 0, twoSteps.stderr);
+    assert.ok(Buffer.byteLength(twoSteps.stdout) <= 2500);
+    const page = JSON.parse(twoSteps.stdout);
+    assert.deepEqual(page.stepIndices, [2, 4]);
+    assert.deepEqual(page.missingSteps, []);
+    assert.equal(page.clamped, false);
+    assert.equal(page.nextCursor, null);
+    assert.deepEqual(page.steps.map(s => s.data[1].value), ["x".repeat(119) + "é", "x".repeat(119) + "é"]);
+    const smallerPage = project("2,3,4,6", "tool_args:Content", "--tail", "1", "--max-chars", "1040");
+    assert.ok(Buffer.byteLength(smallerPage.stdout) <= 1040);
+    const limited = JSON.parse(smallerPage.stdout);
+    assert.equal(limited.jsonTruncated, true);
+    assert.deepEqual(limited.stepIndices, [2]);
+    assert.deepEqual(limited.missingSteps, [3]);
+    assert.equal(limited.nextCursor.step, "4,6");
+    assert.deepEqual(JSON.parse(project(limited.nextCursor.step, "tool_args:Content", ...batchTail).stdout).stepIndices, [4, 6]);
+    assert.equal(project("2,4", "tool_args:Content", ...batchTail, "--out", outPath).status, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(outPath, "utf8")), page);
+    assert.equal(JSON.parse(project("2", "content", "--head", "1").stdout).data, longJson.slice(0, 120));
+    assert.equal(JSON.parse(project("2", "thinking", "--head", "2").stdout).data, "\n    first");
+    for (const [selector, budget] of [["8", "2500"], ["2,4,6,8", "1040"]]) {
+      const bad = project(selector, "tool_args:Content", "--tail", "1", "--max-chars", budget);
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, /require string values/);
+    }
+    assert.equal(JSON.parse(project("2", "tool_args:Empty", "--head", "1").stdout).data[1].value, "");
+    const slices = [1, 2, 3].map(n =>
+      JSON.parse(project("4", "content", "--line-start", String(n), "--line-end", String(n)).stdout));
+    assert.deepEqual(slices.map(s => s.lineSlice.totalLines), [3, 3, 3]);
+    assert.deepEqual(slices.map(s => s.data), ["a".repeat(119) + "😀", "b".repeat(119) + "😀", "end"]);
+    assert.equal(slices.map(s => s.data).join(""), astralText);
+
+    fs.writeFileSync(path.join(r1Logs, "transcript.jsonl"), [
+      step(9, { content: "# Evidence Report\nPartial", truncated_fields: ["content"] }),
+      step(10, { content: "# Evidence Report\nComplete", tool_calls: [{ name: "write_file", args: { Content: "null" } }] })
+    ].join("\n") + "\n");
+    assert.deepEqual(JSON.parse(project("9", "content").stdout).truncated_fields, ["content"]);
+    const projected = JSON.parse(project("9,10", "content").stdout).steps;
+    assert.deepEqual(projected[0].truncated_fields, ["content"]);
+    assert.equal(Object.hasOwn(projected[1], "truncated_fields"), false);
+    assert.match(project("10", "tool_args:Content", "--head", "1").stderr, /require string values/);
+
+    const stdoutErrorModule = [
+      "import { pathToFileURL } from 'node:url';",
+      "const [code, syscall] = JSON.parse(process.env.ACS_TEST_OUTPUT_ERROR);",
+      "process.stdout.write = () => {",
+      "  queueMicrotask(() => process.stdout.emit('error', Object.assign(new Error('simulated stdout error'), { code, syscall })));",
+      "  return true;",
+      "};",
+      "await import(pathToFileURL(process.argv[1]));"
+    ].join("\n");
+    for (const [code, syscall, status] of [["EPIPE", "write", 0], ["ENOTCONN", "write", 0], ["ENOTCONN", "read", 1], ["EIO", "write", 1]]) {
+      const simulated = spawnSync(process.execPath, ["--input-type=module", "-e", stdoutErrorModule, cliScript, "transcript", "list", "--json"], {
+        env: { ...testEnv, ACS_TEST_OUTPUT_ERROR: JSON.stringify([code, syscall]) }, encoding: "utf8"
+      });
+      assert.equal(simulated.status, status, code + " " + syscall + ": " + simulated.stderr);
+      if (status === 0) assert.equal(simulated.stderr, "");
+      else assert.match(simulated.stderr, /simulated stdout error/);
+    }
+
     fs.rmSync(path.join(brainDir, r1Conv), { recursive: true, force: true });
     console.log("✓ Section 17 (SEC-004 ReDoS, SEC-006 auth parity, RUN-001..004 CLI & --out parity) verified");
   }

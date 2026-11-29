@@ -42,7 +42,7 @@ const __dirname = path.dirname(__filename);
 const pkgPath = path.resolve(__dirname, "../package.json");
 
 process.stdout.on("error", (err) => {
-  if (err?.code === "EPIPE") process.exit(0);
+  if (err?.code === "EPIPE" || (err?.code === "ENOTCONN" && err.syscall === "write")) process.exit(0);
   throw err;
 });
 
@@ -755,7 +755,8 @@ const TRANSCRIPT_HANDLERS = {
     const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts, { stepMode: true });
     const effectiveField = String(opts.field || "all").trim() || "all";
     const hasLineSlice = [headLines, tailLines, lineStart, lineEnd].some((n) => n !== undefined);
-    const isTextualField = ["content", "thinking"].includes(effectiveField) || effectiveField.startsWith("tool_args:");
+    const isTextualField = ["content", "thinking"].includes(effectiveField) ||
+      (effectiveField.startsWith("tool_args:") && effectiveField.slice("tool_args:".length).trim() !== "");
     if (opts.json && hasLineSlice && !isTextualField) {
       emitError(
         `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' cannot slice structured field '${effectiveField}'; use '--field content', '--field thinking', or string-valued '--field tool_args:<Key>', or omit '--json'.`,
@@ -764,12 +765,12 @@ const TRANSCRIPT_HANDLERS = {
     }
     const res = await getStepDetail({
       conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
-      field: effectiveField, headLines, tailLines, lineStart, lineEnd,
+      field: effectiveField, headLines, tailLines, lineStart, lineEnd, slicedJson: Boolean(opts.json && hasLineSlice),
       full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
     });
     if (opts.json && hasLineSlice && res._hasNonTextTarget) {
       emitError(
-        `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' require string values in '${effectiveField}', but encountered a structured non-string value.`,
+        `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' require string values in '${effectiveField}', but encountered a non-string value.`,
         true
       );
     }
