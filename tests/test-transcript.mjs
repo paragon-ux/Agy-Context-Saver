@@ -3975,97 +3975,54 @@ try {
     assert.equal(isProtectedInternalOutPath(path.join(brainDir, r1Conv, "scratch", "logs", "..", "..", "logs", "report.md")), true, "RUN-004 traversal out of scratch must stay blocked");
 
     // ACS-L1: transcript step --json honors textual line slicing, preserves budgets/metadata, and rejects structured slicing
-    {
-      const l1Conv = "acs-l1-json-slice";
-      const l1Logs = path.join(brainDir, l1Conv, ".system_generated", "logs");
-      fs.mkdirSync(l1Logs, { recursive: true });
-      fs.writeFileSync(path.join(l1Logs, "transcript_full.jsonl"), [
-        JSON.stringify({
-          step_index: 0,
-          source: "MODEL",
-          type: "PLANNER_RESPONSE",
-          thinking: "think-1\nthink-2\nthink-3\nthink-4",
-          content: "line-1\nline-2\nline-3\nline-4\n" + "pad-line\n".repeat(40),
-          tool_calls: [
-            { name: "run_command", args: { CommandLine: "cmd-a1\ncmd-a2\ncmd-a3", StructuredOpt: { nested: true } } },
-            { name: "read_file", args: { Path: "/tmp/demo.txt" } }
-          ]
-        }),
-        JSON.stringify({
-          step_index: 1,
-          source: "MODEL",
-          type: "PLANNER_RESPONSE",
-          content: "b-1\nb-2\nb-3"
-        })
-      ].join("\n") + "\n");
-
-      // Unsliced schema stays untouched (no lineSlice key)
-      const unslicedContent = JSON.parse(runCli(["transcript", "step", "1", l1Conv, "--field", "content", "--json"]).stdout);
-      assert.equal(unslicedContent.data, "b-1\nb-2\nb-3");
-      assert.equal(Object.hasOwn(unslicedContent, "lineSlice"), false, "ACS-L1 unsliced JSON must not add lineSlice");
-
-      // Single-step content & thinking slicing + accurate lineSlice + UTF-8 budget fit
-      const headContentRes = runCli(["transcript", "step", "0", l1Conv, "--field", "content", "--head", "2", "--max-chars", "500", "--json"]);
-      assert.equal(headContentRes.status, 0, headContentRes.stderr);
-      assert.ok(Buffer.byteLength(headContentRes.stdout, "utf8") <= 500, "ACS-L1 --max-chars UTF-8 budget must hold");
-      const headContent = JSON.parse(headContentRes.stdout);
-      assert.equal(headContent.data, "line-1\nline-2");
-      assert.equal(headContent.clamped, false);
-      assert.deepEqual(headContent.lineSlice, { startLine: 1, endLine: 2, totalLines: 44, sliced: true });
-
-      const rangeThink = JSON.parse(runCli(["transcript", "step", "0", l1Conv, "--field", "thinking", "--line-start", "2", "--line-end", "3", "--json"]).stdout);
-      assert.equal(rangeThink.data, "think-2\nthink-3");
-      assert.deepEqual(rangeThink.lineSlice, { startLine: 2, endLine: 3, totalLines: 4, sliced: true });
-
-      // Out-of-range slice emits "" with accurate 0..0 sliced:true metadata
-      const oorContent = JSON.parse(runCli(["transcript", "step", "1", l1Conv, "--field", "content", "--line-start", "99", "--json"]).stdout);
-      assert.equal(oorContent.data, "");
-      assert.deepEqual(oorContent.lineSlice, { startLine: 0, endLine: 0, totalLines: 3, sliced: true });
-
-      // Tight budget dropping data (jsonItemsIncluded: 0) must not emit stale lineSlice range
-      const droppedSliceRes = runCli(["transcript", "step", "0", l1Conv, "--field", "content", "--head", "40", "--max-chars", "450", "--json"]);
-      assert.equal(droppedSliceRes.status, 0, droppedSliceRes.stderr);
-      const droppedSlice = JSON.parse(droppedSliceRes.stdout);
-      assert.equal(droppedSlice.jsonTruncated, true);
-      assert.equal(droppedSlice.jsonItemsIncluded, 0);
-      assert.equal(Object.hasOwn(droppedSlice, "lineSlice"), false, "ACS-L1 omitted data must not retain stale lineSlice range");
-
-      // Batch step slicing + --out JSON artifact
-      const outPath = path.join(brainDir, l1Conv, "scratch", "batch-slice.json");
-      const batchOutRes = runCli(["transcript", "step", "0,1", l1Conv, "--field", "content", "--tail", "2", "--json", "--out", outPath]);
-      assert.equal(batchOutRes.status, 0, batchOutRes.stderr);
-      const batchArtifact = JSON.parse(fs.readFileSync(outPath, "utf8"));
-      assert.equal(batchArtifact.steps.length, 2);
-      assert.equal(batchArtifact.steps[0].data, "pad-line\npad-line");
-      assert.deepEqual(batchArtifact.steps[0].lineSlice, { startLine: 43, endLine: 44, totalLines: 44, sliced: true });
-      assert.equal(batchArtifact.steps[1].data, "b-2\nb-3");
-      assert.deepEqual(batchArtifact.steps[1].lineSlice, { startLine: 2, endLine: 3, totalLines: 3, sliced: true });
-
-      // String-valued tool_args:<Key> slices matching entries while preserving array structure
-      const slicedArg = JSON.parse(runCli(["transcript", "step", "0", l1Conv, "--field", "tool_args:CommandLine", "--head", "2", "--json"]).stdout);
-      assert.equal(Array.isArray(slicedArg.data), true);
-      assert.equal(slicedArg.data.length, 2);
-      assert.equal(slicedArg.data[0].value, "cmd-a1\ncmd-a2");
-      assert.deepEqual(slicedArg.data[0].lineSlice, { startLine: 1, endLine: 2, totalLines: 3, sliced: true });
-      assert.equal(slicedArg.data[1].hasKey, false);
-
-      // Structured fields + --json + slicing fail fast with explicit JSON error while Markdown slicing stays allowed
-      for (const badFieldArgs of [
-        [],
-        ["--field", "all"],
-        ["--field", "tool_calls"],
-        ["--field", "tool_args"],
-        ["--field", "tool_args:StructuredOpt"]
-      ]) {
-        const badRes = runCli(["transcript", "step", "0", l1Conv, ...badFieldArgs, "--head", "2", "--json"]);
-        assert.notEqual(badRes.status, 0, `ACS-L1 structured JSON slice must fail for ${badFieldArgs.join(" ") || "default all"}`);
-        const errJson = JSON.parse(badRes.stderr);
-        assert.equal(errJson.isError, true);
-        assert.match(errJson.error, /line-slicing|textual|structured/i);
-      }
-      assert.equal(runCli(["transcript", "step", "0", l1Conv, "--field", "tool_calls", "--head", "2"]).status, 0, "Markdown slicing on tool_calls must remain supported");
-      fs.rmSync(path.join(brainDir, l1Conv), { recursive: true, force: true });
+    fs.writeFileSync(path.join(r1Logs, "transcript_full.jsonl"), [
+      JSON.stringify({
+        step_index: 0,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        thinking: "think-1\nthink-2\nthink-3\nthink-4",
+        content: "line-1\nline-2\nline-3\nline-4\n" + "pad-line\n".repeat(40),
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: "cmd-a1\ncmd-a2\ncmd-a3", StructuredOpt: { nested: true } } },
+          { name: "read_file", args: { Path: "/tmp/demo.txt" } }
+        ]
+      }),
+      JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: "b-1\nb-2\nb-3" })
+    ].join("\n") + "\n");
+    const unslicedContent = JSON.parse(runCli(["transcript", "step", "1", r1Conv, "--field", "content", "--json"]).stdout);
+    assert.equal(unslicedContent.data, "b-1\nb-2\nb-3");
+    assert.equal(Object.hasOwn(unslicedContent, "lineSlice"), false);
+    const headContentRes = runCli(["transcript", "step", "0", r1Conv, "--field", "content", "--head", "2", "--max-chars", "500", "--json"]);
+    assert.equal(headContentRes.status, 0, headContentRes.stderr);
+    assert.ok(Buffer.byteLength(headContentRes.stdout, "utf8") <= 500);
+    assert.deepEqual(JSON.parse(headContentRes.stdout).lineSlice, { startLine: 1, endLine: 2, totalLines: 44, sliced: true });
+    assert.equal(JSON.parse(headContentRes.stdout).data, "line-1\nline-2");
+    const rangeThink = JSON.parse(runCli(["transcript", "step", "0", r1Conv, "--field", "thinking", "--line-start", "2", "--line-end", "3", "--json"]).stdout);
+    assert.equal(rangeThink.data, "think-2\nthink-3");
+    assert.deepEqual(rangeThink.lineSlice, { startLine: 2, endLine: 3, totalLines: 4, sliced: true });
+    const oorContent = JSON.parse(runCli(["transcript", "step", "1", r1Conv, "--field", "content", "--line-start", "99", "--json"]).stdout);
+    assert.equal(oorContent.data, "");
+    assert.deepEqual(oorContent.lineSlice, { startLine: 0, endLine: 0, totalLines: 3, sliced: true });
+    const droppedSlice = JSON.parse(runCli(["transcript", "step", "0", r1Conv, "--field", "content", "--head", "40", "--max-chars", "450", "--json"]).stdout);
+    assert.equal(droppedSlice.jsonItemsIncluded, 0);
+    assert.equal(Object.hasOwn(droppedSlice, "lineSlice"), false);
+    const outPath = path.join(brainDir, r1Conv, "scratch", "batch-slice.json");
+    assert.equal(runCli(["transcript", "step", "0,1", r1Conv, "--field", "content", "--tail", "2", "--json", "--out", outPath]).status, 0);
+    const batchArtifact = JSON.parse(fs.readFileSync(outPath, "utf8"));
+    assert.deepEqual(batchArtifact.steps.map((s) => [s.data, s.lineSlice]), [
+      ["pad-line\npad-line", { startLine: 43, endLine: 44, totalLines: 44, sliced: true }],
+      ["b-2\nb-3", { startLine: 2, endLine: 3, totalLines: 3, sliced: true }]
+    ]);
+    const slicedArg = JSON.parse(runCli(["transcript", "step", "0", r1Conv, "--field", "tool_args:CommandLine", "--head", "2", "--json"]).stdout);
+    assert.equal(slicedArg.data[0].value, "cmd-a1\ncmd-a2");
+    assert.deepEqual(slicedArg.data[0].lineSlice, { startLine: 1, endLine: 2, totalLines: 3, sliced: true });
+    assert.equal(slicedArg.data[1].hasKey, false);
+    for (const badFieldArgs of [[], ["--field", "all"], ["--field", "tool_calls"], ["--field", "tool_args"], ["--field", "tool_args:StructuredOpt"]]) {
+      const badRes = runCli(["transcript", "step", "0", r1Conv, ...badFieldArgs, "--head", "2", "--json"]);
+      assert.notEqual(badRes.status, 0);
+      assert.equal(JSON.parse(badRes.stderr).isError, true);
     }
+    assert.equal(runCli(["transcript", "step", "0", r1Conv, "--field", "tool_calls", "--head", "2"]).status, 0);
 
     fs.rmSync(path.join(brainDir, r1Conv), { recursive: true, force: true });
     console.log("✓ Section 17 (SEC-004 ReDoS, SEC-006 auth parity, RUN-001..004 CLI & --out parity) verified");

@@ -524,13 +524,8 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
       : (fits(encode(page)) ? { content: encode(page), metadata: page } : null);
     if (fitted) return fitted;
   } else if (payload.stepIndex !== undefined) {
-    // A single step can carry its selected field without duplicating the entire raw step.
     const { step, data, lineSlice, ...header } = payload;
-    const fitted =
-      (step !== undefined && data !== undefined
-        ? tryFit({ ...header, data, ...(lineSlice ? { lineSlice } : {}), clamped: true, ...meta(1) })
-        : null) ||
-      tryFit({ ...header, clamped: true, ...meta(0) });
+    const fitted = tryFit({ ...header, clamped: true, ...meta(0) });
     if (fitted) return fitted;
   }
 
@@ -539,11 +534,10 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
 
 function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
   if (asJson) {
-    if (typeof res._serializedJson === "string") {
-      const { text, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...payload } = res;
+    const { text, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...payload } = res;
+    if (typeof _serializedJson === "string") {
       return { content: _serializedJson, metadata: payload };
     }
-    const { text, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...payload } = res;
     return serializeBoundedJsonPayload(payload, maxBytes, { ...pageOptions, summaryDirection: _summaryDirection });
   }
 
@@ -760,26 +754,20 @@ const TRANSCRIPT_HANDLERS = {
     }
     const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts, { stepMode: true });
     const effectiveField = String(opts.field || "all").trim() || "all";
-    const hasLineSliceFlags =
-      headLines !== undefined || tailLines !== undefined || lineStart !== undefined || lineEnd !== undefined;
-    if (opts.json && hasLineSliceFlags) {
-      const isTextualField =
-        effectiveField === "content" ||
-        effectiveField === "thinking" ||
-        effectiveField.startsWith("tool_args:");
-      if (!isTextualField) {
-        emitError(
-          `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' cannot slice structured field '${effectiveField}'; use '--field content', '--field thinking', or string-valued '--field tool_args:<Key>', or omit '--json'.`,
-          true
-        );
-      }
+    const hasLineSlice = [headLines, tailLines, lineStart, lineEnd].some((n) => n !== undefined);
+    const isTextualField = ["content", "thinking"].includes(effectiveField) || effectiveField.startsWith("tool_args:");
+    if (opts.json && hasLineSlice && !isTextualField) {
+      emitError(
+        `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' cannot slice structured field '${effectiveField}'; use '--field content', '--field thinking', or string-valued '--field tool_args:<Key>', or omit '--json'.`,
+        true
+      );
     }
     const res = await getStepDetail({
       conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
       field: effectiveField, headLines, tailLines, lineStart, lineEnd,
       full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
     });
-    if (opts.json && hasLineSliceFlags && res._hasNonTextTarget) {
+    if (opts.json && hasLineSlice && res._hasNonTextTarget) {
       emitError(
         `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' require string values in '${effectiveField}', but encountered a structured non-string value.`,
         true
