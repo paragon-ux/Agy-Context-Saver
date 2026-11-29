@@ -138,8 +138,8 @@ Extracts untruncated fields from `transcript_full.jsonl` (falling back to normal
 | `[<id>]` / `--id` | `<uuid>` | Active / auto | Conversation UUID (second positional arg or `--id`). |
 | `--start` / `--end` | `<N>` | `(none)` | Inclusive step range bounds when `--step` is omitted. |
 | `--field` | `<spec>` | `all` | Target field: `content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`. |
-| `--head` / `--tail` | `<N>` | `(none)` | Return only the first or last `N` lines across any rendered `--field` text output (aliases: `--head-lines`, `--tail-lines`). |
-| `--line-start` / `--line-end` | `<N>` | `(none)` | 1-indexed inclusive line slice across any rendered `--field` text output (single-line payloads wrap into 120-char slices when line-slicing). |
+| `--head` / `--tail` | `<N>` | `(none)` | Return only the first or last `N` lines across any rendered `--field` Markdown output, or slice textual `--json` projections (`content`, `thinking`, and string-valued `tool_args:<Key>`, adding `lineSlice` metadata while rejecting structured `--json` fields; aliases: `--head-lines`, `--tail-lines`). |
+| `--line-start` / `--line-end` | `<N>` | `(none)` | 1-indexed inclusive line slice across any rendered `--field` Markdown output or textual `--json` projection (`content`, `thinking`, string-valued `tool_args:<Key>`; single-line payloads wrap into 120-char slices when line-slicing). |
 | `--full` | `(none)` | `false` | Opt into the deep `512 KB` ceiling, bypassing `4,000c` thinking, `1,000c` line, and `240c` large-body argument clamps (`24 KB` safety ceiling applies when `--full`/`--out`/`--max-chars` are omitted). |
 | `--max-chars` | `<N>` | `(tier default)` | Override the serialized UTF-8 output budget (up to `524,288` bytes). With `--out`, the budget applies to the artifact. |
 | `--out` / `--output` | `<path>` | `(none)` | Write deep single/batch step output (up to `512 KB`, including bounded `--json` artifacts with `jsonTruncated` metadata) to a safe `.md`/`.json`/`.txt` artifact outside protected directories and print a compact summary to stdout. |

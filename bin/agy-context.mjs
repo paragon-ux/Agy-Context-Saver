@@ -525,9 +525,11 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
     if (fitted) return fitted;
   } else if (payload.stepIndex !== undefined) {
     // A single step can carry its selected field without duplicating the entire raw step.
-    const { step, data, ...header } = payload;
+    const { step, data, lineSlice, ...header } = payload;
     const fitted =
-      (step !== undefined && data !== undefined ? tryFit({ ...header, data, clamped: true, ...meta(1) }) : null) ||
+      (step !== undefined && data !== undefined
+        ? tryFit({ ...header, data, ...(lineSlice ? { lineSlice } : {}), clamped: true, ...meta(1) })
+        : null) ||
       tryFit({ ...header, clamped: true, ...meta(0) });
     if (fitted) return fitted;
   }
@@ -538,10 +540,10 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
 function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
   if (asJson) {
     if (typeof res._serializedJson === "string") {
-      const { text, _serializedJson, _serializedMarkdown, _summaryDirection, ...payload } = res;
+      const { text, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...payload } = res;
       return { content: _serializedJson, metadata: payload };
     }
-    const { text, _serializedJson, _serializedMarkdown, _summaryDirection, ...payload } = res;
+    const { text, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...payload } = res;
     return serializeBoundedJsonPayload(payload, maxBytes, { ...pageOptions, summaryDirection: _summaryDirection });
   }
 
@@ -583,7 +585,7 @@ function writeSafeTranscriptOutFile(rawOut, safeOutPath, res, asJson = false, {
   const bytesWritten = Buffer.byteLength(content, "utf8");
   const lineCount = content.length === 0 ? 0 : (content.split("\n").length - (content.endsWith("\n") ? 1 : 0));
   if (asJson) {
-    const { text, steps, items, sessions, step, data, _serializedJson, _serializedMarkdown, _summaryDirection, ...compactMeta } = metadata ?? res;
+    const { text, steps, items, sessions, step, data, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...compactMeta } = metadata ?? res;
     console.log(JSON.stringify({ ...compactMeta, outputPath: safeOutPath, lineCount, bytesWritten, charsWritten: content.length }, null, 2));
   } else {
     const msg = typeof customMessage === "function" ? customMessage({ lineCount, bytesWritten, safeOutPath }) : customMessage;
@@ -757,11 +759,32 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error("Missing required flag '--step <N|N,M|N-M>' (or '--start N --end M') for 'transcript step'.");
     }
     const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts, { stepMode: true });
+    const effectiveField = String(opts.field || "all").trim() || "all";
+    const hasLineSliceFlags =
+      headLines !== undefined || tailLines !== undefined || lineStart !== undefined || lineEnd !== undefined;
+    if (opts.json && hasLineSliceFlags) {
+      const isTextualField =
+        effectiveField === "content" ||
+        effectiveField === "thinking" ||
+        effectiveField.startsWith("tool_args:");
+      if (!isTextualField) {
+        emitError(
+          `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' cannot slice structured field '${effectiveField}'; use '--field content', '--field thinking', or string-valued '--field tool_args:<Key>', or omit '--json'.`,
+          true
+        );
+      }
+    }
     const res = await getStepDetail({
       conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
-      field: opts.field || "all", headLines, tailLines, lineStart, lineEnd,
+      field: effectiveField, headLines, tailLines, lineStart, lineEnd,
       full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
     });
+    if (opts.json && hasLineSliceFlags && res._hasNonTextTarget) {
+      emitError(
+        `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' require string values in '${effectiveField}', but encountered a structured non-string value.`,
+        true
+      );
+    }
     emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
       label: "transcript step", maxBytes: effectiveMaxChars ?? (isFull ? MAX_DEEP_OUTPUT_CHARS : MAX_FIELD_CHARS)
     });

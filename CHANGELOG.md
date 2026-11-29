@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Allow safe `cp` and `install` copies of protected or benchmark source files when using GNU `install -S <suffix>`, `install -T`, or recognized GNU options after positional operands (such as `cp hooks.json /tmp/copy.json -v`), checking the union of valid GNU and BSD destinations while failing closed on unknown or ambiguous flags.
 - Normalize shell commands with leading file-descriptor redirections such as `2>/dev/null rm ...`, `2> /dev/null rm ...`, and `</dev/null gh pr checks --watch` before command classification so protected-file mutation checks and blocking CI watch-loop guards apply consistently without rewriting the executed command, while preserving allowed leading and trailing stderr redirects (`2>/dev/null`, `2>&1`) on `agy-context transcript` commands and off-`PATH` shim resolution.
 - Retry `EAGAIN` on non-blocking chunked hook stdin reads (`> 64 KiB` pipes) and extend session lock wait to `2500ms` with Windows `EPERM`, `EACCES`, and `EBUSY` lock retry handling in `scripts/hook/common.mjs`.
+- Apply `--head`, `--tail`, `--line-start`, and `--line-end` line slicing to textual `agy-context transcript step --json` projections (`content`, `thinking`, and string-valued `tool_args:<Key>`) with `lineSlice` range metadata, while rejecting line slicing on structured `--json` fields (`all`, `tool_calls`, `tool_args`, and non-string `tool_args:<Key>` values).
 
 ## [2.2.1] - 2026-11-23
 
