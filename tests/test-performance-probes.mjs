@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CircularRingBuffer, queryTranscript, readTranscript } from "../lib/transcript-core.mjs";
@@ -19,12 +19,28 @@ const { safeWriteFileIfChanged, safeCopyFileIfChanged } = await import("../scrip
 // --- Probe 1: Idempotent File Operations ---
 console.log("--- Probe 1: Idempotent Config Writes ---");
 {
-  const tmpProbe = path.join(os.tmpdir(), `agy-perf-probe-${process.pid}.txt`);
+  const tmpProbe = path.join(hermetic.profileDir, `agy-perf-probe-${process.pid}.txt`);
   try {
     fs.writeFileSync(tmpProbe, "original content", "utf-8");
+    if (process.platform !== "win32") fs.chmodSync(tmpProbe, 0o600);
+    const foreign = `${tmpProbe}.${process.pid}.test-collision.tmp`;
+    fs.writeFileSync(foreign, "foreign", { flag: "wx" });
+    const { randomUUID } = crypto;
+    const { renameSync } = fs;
+    try {
+      crypto.randomUUID = () => "test-collision";
+      await assert.rejects(safeWriteFileIfChanged(tmpProbe, "updated"), { code: "EEXIST" });
+      assert.equal(fs.readFileSync(foreign, "utf8"), "foreign");
+      crypto.randomUUID = randomUUID;
+      fs.renameSync = () => { throw Object.assign(new Error("rename fault"), { code: "EIO" }); };
+      await assert.rejects(safeWriteFileIfChanged(tmpProbe, "updated"), /rename fault/);
+      assert.equal(fs.readFileSync(tmpProbe, "utf8"), "original content");
+    } finally { crypto.randomUUID = randomUUID; fs.renameSync = renameSync; fs.unlinkSync(foreign); }
+    await assert.rejects(safeWriteFileIfChanged(hermetic.profileDir, "updated"), /regular file/);
     assert.equal(await safeWriteFileIfChanged(tmpProbe, "original content"), false);
     assert.equal(await safeWriteFileIfChanged(tmpProbe, "updated content"), true);
-    const tmpProbeCopy = path.join(os.tmpdir(), `agy-perf-probe-copy-${process.pid}.txt`);
+    if (process.platform !== "win32") assert.equal(fs.statSync(tmpProbe).mode & 0o777, 0o600);
+    const tmpProbeCopy = path.join(hermetic.profileDir, `agy-perf-probe-copy-${process.pid}.txt`);
     fs.writeFileSync(tmpProbeCopy, "updated content", "utf-8");
     assert.equal(await safeCopyFileIfChanged(tmpProbe, tmpProbeCopy), false);
     try { fs.unlinkSync(tmpProbeCopy); } catch {}

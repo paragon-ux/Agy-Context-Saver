@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,8 @@ import {
   findExistingRtk,
   formatWindowsExpandArchiveCommand,
   getRtkConfigPath,
+  isManagedShimFile,
+  MANAGED_SHIM_MARKER,
   RTK_CHECKSUMS,
   updateRtkConfigToml
 } from "../scripts/provision-rtk.mjs";
@@ -81,10 +84,12 @@ const customConfig = [
   ""
 ].join("\n");
 fs.writeFileSync(configPath, customConfig, "utf-8");
+if (process.platform !== "win32") fs.chmodSync(configPath, 0o640);
 
 ensureRtkConfigured({ silent: true });
 
 const updatedContent = fs.readFileSync(configPath, "utf-8");
+if (process.platform !== "win32") assert.equal(fs.statSync(configPath).mode & 0o777, 0o640);
 assert.match(updatedContent, /suppress_hook_warning\s*=\s*true/, "suppress_hook_warning must be updated to true");
 assert.match(updatedContent, /\[general\]/, "[general] section preserved");
 assert.match(updatedContent, /log_level\s*=\s*"debug"/, "log_level setting preserved");
@@ -418,6 +423,41 @@ console.log("\n--- 6. SCRIPT-004: Fetch Timeout AbortSignal & Manual Install Ins
         return true;
       }
     );
+    const targetExe = path.join(isolatedEmptyProfile, "rtk.exe");
+    const archiveDir = fs.mkdtempSync(path.join(isolatedEmptyProfile, "archive-"));
+    fs.writeFileSync(path.join(archiveDir, "rtk.exe"), "candidate");
+    const tarFile = path.join(isolatedEmptyProfile, "fixture.tar");
+    assert.equal(spawnSync("tar", ["-cf", tarFile, "-C", archiveDir, "rtk.exe"]).status, 0);
+    const archive = fs.readFileSync(tarFile);
+    fs.writeFileSync(targetExe, "old verified bytes");
+    for (const fault of ["version", "rename", null]) {
+      const { renameSync } = fs;
+      fs.renameSync = (src, dst) => {
+        if (fault === "rename" && dst === targetExe) throw Object.assign(new Error("test rename failure"), { code: "EBUSY" });
+        return renameSync(src, dst);
+      };
+      try {
+        const installed = ensureRtkInstalled({ silent: true, platform: "win32", pathEnv: "", targetBinDir: isolatedEmptyProfile,
+          platformAsset: { asset: "fixture.tar", exeName: "rtk.exe" },
+          checksums: { "fixture.tar": createHash("sha256").update(archive).digest("hex") },
+          fetch: async () => ({ ok: true, arrayBuffer: async () => archive }),
+          execFileSync: (file) => {
+            if (!file.endsWith(".tmp.exe")) return noRtkExec();
+            assert.equal(fs.readFileSync(targetExe, "utf8"), "old verified bytes");
+            return fault === "version" ? "rtk 0.0.1" : "rtk 1.1.0";
+          }
+        });
+        if (fault === "rename") await assert.rejects(installed, /rtk\.exe\. Stop any running RTK executable and retry/);
+        else if (fault === "version") await assert.rejects(installed, /staged/);
+        else assert.equal((await installed).path, targetExe);
+        assert.equal(fs.readFileSync(targetExe, "utf8"), fault ? "old verified bytes" : "candidate");
+      } finally { fs.renameSync = renameSync; }
+    }
+    fs.writeFileSync(targetExe, MANAGED_SHIM_MARKER);
+    assert.equal(isManagedShimFile(targetExe), true);
+    fs.appendFileSync(targetExe, "x".repeat(4096));
+    assert.equal(isManagedShimFile(targetExe), false);
+
     console.log("✓ Fetch AbortSignal.timeout (headers + body stream) and manual RTK install instructions verified");
   } finally {
     if (origProfile === undefined) delete process.env.AGY_TEST_PROFILE_DIR;

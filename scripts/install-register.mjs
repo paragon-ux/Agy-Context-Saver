@@ -12,6 +12,7 @@
  * - Supports silent mode and CLI flags: --check, uninstall, status, --restore-backups, --allow-degraded
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,6 +28,7 @@ import {
 } from "./provision-rtk.mjs";
 import { getStateDir, removeLegacyTmpState } from "./state-dir.mjs";
 import { formatTranscriptAccessStatus } from "../lib/access-policy.mjs";
+import { openRegularFile, writeAtomicFile } from "../lib/path-guards.mjs";
 
 export { isManagedShimFile, isManagedShimFile as isManagedAgyShimFile };
 export const MIN_NODE_MAJOR = 22;
@@ -228,19 +230,20 @@ function findLegacyMcpArtifacts() {
  * Atomically write file via temp + rename only if content has changed, eliminating disk churn and partial-write truncation.
  */
 export async function safeWriteFileIfChanged(targetPath, newContent) {
-  try {
-    if (fs.existsSync(targetPath) && (await fsPromises.readFile(targetPath, "utf-8")) === newContent) {
-      return false;
-    }
-  } catch {}
-  const tmpPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    await fsPromises.writeFile(tmpPath, newContent, "utf-8");
-    await fsPromises.rename(tmpPath, targetPath);
-  } catch (err) {
-    try { await fsPromises.unlink(tmpPath); } catch {}
-    throw err;
+  const opened = openRegularFile(targetPath);
+  let mode = 0o600;
+  if (opened) {
+    try {
+      const content = fs.readFileSync(opened.fd, "utf8");
+      const after = fs.lstatSync(targetPath, { bigint: true });
+      const { stat } = opened;
+      if (!after.isFile() || after.dev !== stat.dev || after.ino !== stat.ino ||
+          after.mtimeNs !== stat.mtimeNs || after.size !== stat.size) throw new Error(`Installer target changed: ${targetPath}`);
+      if (content === newContent) return false;
+      mode = Number(stat.mode & 0o777n);
+    } finally { fs.closeSync(opened.fd); }
   }
+  writeAtomicFile(targetPath, newContent, mode);
   return true;
 }
 
@@ -747,9 +750,10 @@ export async function runInstall(options = {}) {
   // 0. Pre-flight Validation: Verify configuration directory write access
   try {
     await fsPromises.mkdir(geminiConfigDir, { recursive: true });
-    const probeFile = path.join(geminiConfigDir, `.preflight-${process.pid}.tmp`);
-    await fsPromises.writeFile(probeFile, "ok", "utf-8");
-    await fsPromises.unlink(probeFile);
+    const probeFile = path.join(geminiConfigDir, `.preflight-${process.pid}-${crypto.randomUUID()}.tmp`);
+    const handle = await fsPromises.open(probeFile, "wx", 0o600);
+    try { await handle.writeFile("ok", "utf-8"); }
+    finally { await handle.close(); await fsPromises.unlink(probeFile); }
   } catch (err) {
     throw new Error(
       `Pre-flight check failed: cannot write to Antigravity configuration directory (${geminiConfigDir}): ${err.message}`

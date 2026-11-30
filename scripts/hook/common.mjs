@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { getStateDir } from "../state-dir.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { getCanonicalStateDir, getStateDir } from "../state-dir.mjs";
 import {
   getProfileHomeDir,
   getBrainDir,
@@ -19,11 +20,17 @@ import {
   extractConvId,
   isProtectedBenchmarkPath,
   isProtectedBrainSubpath as isProtectedBrainSubpathShared,
-  isProtectedGeminiConfigFile
+  isProtectedGeminiConfigFile,
+  releaseStateLocks,
+  withStateLock,
+  writeAtomicFile
 } from "../../lib/path-guards.mjs";
 import {
   STATE_TTL_MS,
-  inspectTranscriptLineageFromFile,
+  inspectConvLineageFromDisk,
+  isSafeSessionId,
+  pruneExpiredSessionFile,
+  readStateJson,
   evaluateCallerTranscriptAccessFromLineage,
   isTopLevelUnrestrictedSession
 } from "../../lib/access-policy.mjs";
@@ -43,26 +50,14 @@ export const MAX_STATE_ENTRIES = 50;
 export const MAX_TASK_BACKOFF_ENTRIES = 64;
 export const HOOK_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-const SESSION_LOCK_STALE_MS = 6000;
-const SESSION_LOCK_WAIT_MS = 2500;
-const RETRYABLE_LOCK_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
-const SLEEP_WAIT_ARR = new Int32Array(new SharedArrayBuffer(4));
-
-const heldLocks = new Map();
 const lineageMemo = new Map();
 const accessMemo = new Map();
 const repoNameMemo = new Map();
 
-function releaseAllLocks() {
-  for (const lockPath of heldLocks.keys()) {
-    try { fs.unlinkSync(lockPath); } catch {}
-  }
-  heldLocks.clear();
-}
-process.on("exit", releaseAllLocks);
+process.on("exit", releaseStateLocks);
 
 export function respond(obj) {
-  releaseAllLocks();
+  releaseStateLocks();
   process.stdout.write(JSON.stringify(obj) + "\n");
   process.exit(0);
 }
@@ -71,139 +66,95 @@ export function ensureStateDir() {
   try { fs.mkdirSync(getStateDir(), { recursive: true }); } catch {}
 }
 
-export function getStateFilePath(convId = "global") {
-  if (!convId || convId === "global") return path.join(getStateDir(), "agy-session-governance-state.json");
-  return path.join(getStateDir(), `agy-session-${String(convId).replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
+export function getStateFilePath(convId = "global", root = getStateDir()) {
+  if (!convId || convId === "global") return path.join(root, "agy-session-governance-state.json");
+  if (!isSafeSessionId(convId)) throw new Error("Invalid hook session ID");
+  return path.join(root, `agy-session-${convId}.json`);
 }
 
 function withSessionLock(convId, fn) {
   ensureStateDir();
-  const safeId = !convId || convId === "global" ? "global" : String(convId).replace(/[^a-zA-Z0-9_-]/g, "_");
-  const lockPath = path.join(getStateDir(), `agy-session-${safeId}.lock`);
-  if (heldLocks.has(lockPath)) {
-    heldLocks.set(lockPath, heldLocks.get(lockPath) + 1);
-    try { return fn(); } finally {
-      const next = (heldLocks.get(lockPath) || 1) - 1;
-      if (next <= 0) heldLocks.delete(lockPath);
-      else heldLocks.set(lockPath, next);
-    }
-  }
-
-  let acquired = false;
-  const deadline = Date.now() + SESSION_LOCK_WAIT_MS;
-  while (true) {
-    try {
-      const fd = fs.openSync(lockPath, "wx");
-      try { fs.writeFileSync(fd, `${process.pid}:${Date.now()}\n`, "utf-8"); } catch {}
-      try { fs.closeSync(fd); } catch {}
-      heldLocks.set(lockPath, 1);
-      acquired = true;
-      break;
-    } catch (err) {
-      if (!err || !RETRYABLE_LOCK_CODES.has(err.code)) break;
-      if (err.code === "EEXIST") {
-        try {
-          if ((Date.now() - fs.statSync(lockPath).mtimeMs) > SESSION_LOCK_STALE_MS) {
-            try { fs.unlinkSync(lockPath); } catch {}
-            continue;
-          }
-        } catch { continue; }
-      }
-      if (Date.now() >= deadline) break;
-      try { Atomics.wait(SLEEP_WAIT_ARR, 0, 0, 15); } catch { break; }
-    }
-  }
-  try { return fn(); } finally {
-    if (acquired) {
-      heldLocks.delete(lockPath);
-      try { fs.unlinkSync(lockPath); } catch {}
-    }
-  }
+  const root = getCanonicalStateDir();
+  const file = getStateFilePath(convId, root);
+  return withStateLock(path.join(root, `agy-session-${convId || "global"}.lock`), () => fn(file));
 }
 
 export function writeAtomicJson(filePath, jsonStr) {
-  const tmpFile = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  fs.writeFileSync(tmpFile, jsonStr, "utf-8");
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      fs.renameSync(tmpFile, filePath);
-      return;
-    } catch (err) {
-      if (!RETRYABLE_LOCK_CODES.has(err?.code) || attempt === 2) break;
-      try { Atomics.wait(SLEEP_WAIT_ARR, 0, 0, 5); } catch { break; }
-    }
-  }
-  fs.writeFileSync(filePath, jsonStr, "utf-8");
-  try { fs.unlinkSync(tmpFile); } catch {}
+  return writeAtomicFile(filePath, jsonStr, 0o600);
 }
 
-function pruneExpiredSessionFiles(now) {
+function pruneExpiredSessionFiles(dir, now) {
   try {
-    const dir = getStateDir();
-    for (const name of fs.readdirSync(dir)) {
-      if (name === "agy-session-governance-state.json" || !/^agy-session-[a-zA-Z0-9_-]+\.(?:json|lock)$/.test(name)) continue;
-      const full = path.join(dir, name);
-      try {
-        const st = fs.lstatSync(full);
-        if (!st.isSymbolicLink() && st.isFile() && (now - st.mtimeMs) > STATE_TTL_MS) fs.unlinkSync(full);
-      } catch {}
-    }
+    const entries = fs.opendirSync(dir);
+    try {
+      for (let i = 0; i < 512; i++) {
+        const entry = entries.readSync();
+        if (!entry) break;
+        if (entry.name === "agy-session-governance-state.json" || !/^agy-session-[a-zA-Z0-9_-]+\.json$/.test(entry.name)) continue;
+        pruneExpiredSessionFile(path.join(dir, entry.name), now);
+      }
+    } finally { entries.closeSync(); }
   } catch {}
 }
 
-export function getSessionState(convId = "global") {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(getStateFilePath(convId), "utf-8"));
-    const entry = parsed && typeof parsed.pollCount === "number" ? parsed : parsed?.[convId];
-    const activityTime = Math.max(entry?.lastPollTime || 0, entry?.lastSeenTime || 0);
-    if (entry && activityTime > 0 && (Date.now() - activityTime) < STATE_TTL_MS) {
+function selectSessionEntry(parsed, convId, now) {
+  const entry = typeof parsed?.pollCount === "number" ? parsed : parsed && Object.hasOwn(parsed, convId) ? parsed[convId] : undefined;
+  if (entry !== undefined || (parsed?.conversationId === convId && parsed?.pollCount !== undefined)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+        [entry.pollCount, entry.lastPollTime, entry.lastSeenTime].some((value) => value !== undefined && !Number.isFinite(value))) {
+      throw new Error("Invalid hook session record");
+    }
+    const activityTime = Math.max(entry.lastPollTime || 0, entry.lastSeenTime || 0);
+    if (activityTime > 0 && now - activityTime < STATE_TTL_MS) {
       if (!entry.taskBackoff || typeof entry.taskBackoff !== "object" || Array.isArray(entry.taskBackoff)) entry.taskBackoff = {};
       if (!Array.isArray(entry.taskIds)) entry.taskIds = [];
       return entry;
     }
-  } catch {}
+  }
   return { pollCount: 0, denials: 0, taskIds: [], taskBackoff: {}, lastPollTime: 0, lastSeenTime: 0 };
 }
 
+export function getSessionState(convId = "global") {
+  const root = getCanonicalStateDir();
+  const snapshot = root && readStateJson(getStateFilePath(convId, root), 256 * 1024);
+  return selectSessionEntry(snapshot?.parsed, convId, Date.now());
+}
+
 export function updateSessionState(convId = "global", mutateFn, { updatePollTime = false } = {}) {
-  return withSessionLock(convId, () => {
-    const entry = getSessionState(convId);
+  let pruneDir;
+  const updated = withSessionLock(convId, (file) => {
+    const snapshot = readStateJson(file, 256 * 1024);
     const now = Date.now();
+    const entry = selectSessionEntry(snapshot?.parsed, convId, now);
     const out = mutateFn(entry, now);
     const skipWrite = out === false || Boolean(out && typeof out === "object" && out.skipWrite);
     const shouldUpdatePoll = Boolean(updatePollTime || (out && typeof out === "object" && out.updatePollTime));
     if (!skipWrite) {
-      const file = getStateFilePath(convId);
-      ensureStateDir();
-      try {
-        const existed = fs.existsSync(file);
-        entry.lastSeenTime = now;
-        if (shouldUpdatePoll) entry.lastPollTime = now;
-        delete entry.recentHookCalls;
-        delete entry.writtenFiles;
-        let toWrite;
-        if (!convId || convId === "global") {
-          let state = {};
-          try {
-            const p = JSON.parse(fs.readFileSync(file, "utf-8"));
-            if (p && typeof p === "object" && typeof p.pollCount !== "number") state = p;
-          } catch {}
-          state[convId || "global"] = entry;
-          const entries = Object.entries(state)
-            .filter(([_, v]) => { const ts = Math.max(v?.lastPollTime || 0, v?.lastSeenTime || 0); return v && ts > 0 && (now - ts) < STATE_TTL_MS; })
-            .sort((a, b) => Math.max(b[1].lastPollTime || 0, b[1].lastSeenTime || 0) - Math.max(a[1].lastPollTime || 0, a[1].lastSeenTime || 0))
-            .slice(0, MAX_STATE_ENTRIES);
-          toWrite = JSON.stringify(Object.fromEntries(entries));
-        } else {
-          entry.conversationId = convId;
-          toWrite = JSON.stringify(entry);
-        }
-        writeAtomicJson(file, toWrite);
-        if (!existed && convId && convId !== "global") pruneExpiredSessionFiles(now);
-      } catch {}
+      entry.lastSeenTime = now;
+      if (shouldUpdatePoll) entry.lastPollTime = now;
+      delete entry.recentHookCalls;
+      delete entry.writtenFiles;
+      let toWrite;
+      if (!convId || convId === "global") {
+        const parsed = snapshot?.parsed;
+        const state = parsed && typeof parsed.pollCount !== "number" ? parsed : {};
+        state[convId || "global"] = entry;
+        const entries = Object.entries(state)
+          .filter(([_, v]) => { const ts = Math.max(v?.lastPollTime || 0, v?.lastSeenTime || 0); return v && ts > 0 && (now - ts) < STATE_TTL_MS; })
+          .sort((a, b) => Math.max(b[1].lastPollTime || 0, b[1].lastSeenTime || 0) - Math.max(a[1].lastPollTime || 0, a[1].lastSeenTime || 0))
+          .slice(0, MAX_STATE_ENTRIES);
+        toWrite = JSON.stringify(Object.fromEntries(entries));
+      } else {
+        entry.conversationId = convId;
+        toWrite = JSON.stringify(entry);
+        if (!snapshot) pruneDir = path.dirname(file);
+      }
+      writeAtomicJson(file, toWrite);
     }
     return { state: entry, result: out && typeof out === "object" && "result" in out ? out.result : out };
   });
+  if (pruneDir) pruneExpiredSessionFiles(pruneDir, Date.now());
+  return updated;
 }
 
 // --- Path & Memoized Lineage Helpers ---
@@ -245,46 +196,15 @@ export function expandAndResolvePathVariants(rawPath, cwd = "") {
   return [...out];
 }
 
-const EMPTY_LINEAGE = Object.freeze({
-  transcriptFound: false, lineageFinalized: false, isTopLevelUserSession: false,
-  isChildSession: false, isSwarmChild: false, parentConvId: null, rosterName: null,
-  sessionKind: "unknown", launchDirective: null, birthTimeMs: 0
-});
-
 export function getCallerLineage(convId, ctx = {}) {
   const key = String(convId || "global");
   if (lineageMemo.has(key)) return lineageMemo.get(key);
-  if (!convId || convId === "global") { lineageMemo.set(key, EMPTY_LINEAGE); return EMPTY_LINEAGE; }
-
-  let targetFile = null;
-  for (const bDir of getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" })) {
-    for (const fname of ["transcript.jsonl", "transcript_full.jsonl"]) {
-      const p = path.join(bDir, convId, ".system_generated", "logs", fname);
-      if (fs.existsSync(p)) { targetFile = p; break; }
-    }
-    if (targetFile) break;
+  const session = convId && convId !== "global" ? getSessionState(convId) : null;
+  const lineage = inspectConvLineageFromDisk(convId, getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }), session?.lineage);
+  if (session && ctx.toolName === "run_command" && ctx.convId === convId &&
+      (!isDeepStrictEqual(session.lineage, lineage) || Date.now() - session.lastSeenTime >= 240000)) {
+    updateSessionState(convId, (entry) => { entry.lineage = lineage; });
   }
-
-  const session = getSessionState(convId);
-  let targetStat = null;
-  if (targetFile) { try { targetStat = fs.statSync(targetFile); } catch {} }
-  if (session.lineage?.transcriptFound && session.lineage.lineageVersion === 2) {
-    const l = session.lineage;
-    if (l.isSwarmChild || l.isTopLevelUserSession || l.lineageFinalized ||
-      (targetStat && targetStat.size === l.fileSize && targetStat.mtimeMs === l.fileMtimeMs)) {
-      lineageMemo.set(key, l);
-      return l;
-    }
-  }
-  if (!targetFile) { lineageMemo.set(key, EMPTY_LINEAGE); return EMPTY_LINEAGE; }
-
-  const lineage = {
-    lineageVersion: 2,
-    fileSize: targetStat ? targetStat.size : 0,
-    fileMtimeMs: targetStat ? targetStat.mtimeMs : 0,
-    ...inspectTranscriptLineageFromFile(targetFile)
-  };
-  if (lineage.transcriptFound) updateSessionState(convId, (s) => { s.lineage = lineage; }, { updatePollTime: false });
   lineageMemo.set(key, lineage);
   return lineage;
 }

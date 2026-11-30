@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +29,16 @@ const stateFile = path.join(getStateDir(), "agy-session-governance-state.json");
 try {
   if (fs.existsSync(stateFile)) fs.unlinkSync(stateFile);
 } catch {}
+
+const { runInstall } = await import("../scripts/install-register.mjs");
+const probeCollision = path.join(geminiConfigDir, `.preflight-${process.pid}-test-probe.tmp`);
+fs.writeFileSync(probeCollision, "owned fixture", { flag: "wx" });
+const { randomUUID } = crypto;
+try {
+  crypto.randomUUID = () => "test-probe";
+  await assert.rejects(runInstall({ silent: true }), /Pre-flight check failed/);
+  assert.equal(fs.readFileSync(probeCollision, "utf8"), "owned fixture");
+} finally { crypto.randomUUID = randomUUID; fs.unlinkSync(probeCollision); }
 
 // --- 1. Configuration, Single-Hook Registration & MCP Retirement ---
 console.log("--- 1. Plugin Link, Single Hook & MCP Retirement Verification ---");

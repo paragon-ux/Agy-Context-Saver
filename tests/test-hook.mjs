@@ -255,6 +255,22 @@ console.log("\n--- Group C: read_file & view_file Safe Harbor + Hybrid Slice ---
     });
     assert.equal(fullMediumAudit.decision, "allow", "Explicit full-file read_file (<=800L & <=45KiB) allowed");
 
+    const growProbe = [
+      "import fs from 'node:fs'; import assert from 'node:assert/strict';",
+      "const file = process.env.AGY_TEST_GROW_FILE; let tracked, total = 0;",
+      "const open = fs.openSync; const read = fs.readSync;",
+      "fs.openSync = (path,...args) => { const fd = open(path,...args); if(path === file && typeof args[0] === 'number') tracked=fd; return fd; };",
+      "const grow = () => fs.appendFileSync(file, Buffer.alloc(1024 * 1024 + 2, 65));",
+      "fs.readSync = (fd,...args) => { if (fd !== tracked) return read(fd,...args); if (!total) grow(); const n = read(fd,...args); total += n; return n; };",
+      "process.on('exit', () => assert.equal(total, 1024 * 1024 + 1));"
+    ].join("\n");
+    const measured = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(growProbe), hookScript], {
+      input: JSON.stringify({ toolCall: { name: "read_file", args: { Path: mediumFile } } }),
+      env: { ...process.env, AGY_TEST_GROW_FILE: mediumFile }, encoding: "utf8", timeout: 8000
+    });
+    assert.equal(measured.status, 0, measured.stderr);
+    assert.equal(JSON.parse(measured.stdout).decision, "deny");
+
     const bigWorkspaceFile = path.join(auditDir, "big.js");
     fs.writeFileSync(bigWorkspaceFile, Array.from({ length: 1200 }, (_, i) => `const y${i} = ${i};`).join("\n"), "utf-8");
     const partialAllowed = runHook({
@@ -3291,6 +3307,39 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
       path.join(bigUserLogs, "transcript.jsonl"),
       JSON.stringify({ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "A".repeat(540 * 1024) }) + "\n"
     );
+    const corruptProfile = path.join(w0Dir, "corrupt-policy-profile");
+    const corruptState = path.join(corruptProfile, path.relative(hermetic.profileDir, stateDir));
+    fs.mkdirSync(corruptState, { recursive: true });
+    const corruptPolicy = path.join(corruptState, "transcript-access.json");
+    const corruptEnv = { ...process.env, AGY_TEST_PROFILE_DIR: corruptProfile };
+    const topLevelLog = path.join(bigUserLogs, "transcript.jsonl");
+    const workspaceFile = path.join(repoRoot, "package.json");
+    const updatedAt = Date.now();
+    for (const bytes of ["{", "[]", ...[
+      { mode: "unknown", updatedAt },
+      { mode: "deny", updatedAt, allow: 5 },
+      { mode: "deny", updatedAt: "invalid" }
+    ].map((policy) => JSON.stringify({ policies: { [bigUserConv]: policy } }))]) {
+      fs.writeFileSync(corruptPolicy, bytes);
+      const check = (name, args) => runHook({ conversationId: bigUserConv, transcriptPath: topLevelLog,
+        toolCall: { name, args } }, corruptEnv);
+      for (const [name, args] of [
+        ["read_file", { Path: workspaceFile, StartLine: 1, EndLine: 2 }],
+        ["edit_file", { Path: workspaceFile, Target: "x", Replacement: "y" }],
+        ["write_file", { Path: path.join(repoRoot, "workspace-document.md"), Content: "workspace" }],
+        ["run_command", { CommandLine: "echo workspace" }],
+        ["run_command", { CommandLine: "npm run build" }]
+      ]) assert.equal(check(name, args).decision, "allow", `${name} must remain available for ${bytes}`);
+      for (const CommandLine of [`agy-context transcript health --id ${bigUserConv}`, "agy-context transcript access --reset"]) {
+        const denied = check("run_command", { CommandLine });
+        assert.equal(denied.decision, "deny");
+        assert.match(denied.reason, /repair or restore the policy file/);
+      }
+      assert.equal(check("read_file", { Path: topLevelLog, StartLine: 1, EndLine: 1 }).decision, "deny");
+      assert.equal(check("edit_file", { Path: corruptPolicy, Target: "x", Replacement: "y" }).decision, "deny");
+      assert.equal(check("run_command", { CommandLine: "agy-context uninstall" }).decision, "deny");
+    }
+
     const policyFile = path.join(stateDir, "transcript-access.json");
     const prevPolicy = fs.existsSync(policyFile) ? fs.readFileSync(policyFile, "utf-8") : null;
     try {
@@ -3309,6 +3358,49 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
         toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript health --id ${bigUserConv}`, WaitMsBeforeAsync: 5000 } }
       });
       assert.equal(bigUserRes.decision, "allow", "Top-level USER_INPUT >512 KiB must not inherit another session's deny policy (FRIC-SEC-001)");
+      const stateFile = path.join(stateDir, `agy-session-${bigUserConv}.json`);
+      const session = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      assert.equal(session.lineage.lineageVersion, 3);
+      assert.equal(session.lineage.lineageStatus, "ok");
+      const stateIdentity = () => {
+        const fd = fs.openSync(stateFile, "r");
+        try {
+          const { ino, mtimeMs } = fs.fstatSync(fd);
+          return [ino, mtimeMs];
+        } finally { fs.closeSync(fd); }
+      };
+      const freshIdentity = stateIdentity();
+      assert.equal(runHook({ conversationId: bigUserConv, toolCall: {
+        name: "run_command", args: { CommandLine: "echo reuse" }
+      } }).decision, "allow");
+      assert.deepEqual(stateIdentity(), freshIdentity);
+      session.lastSeenTime -= 241000;
+      fs.writeFileSync(stateFile, JSON.stringify(session));
+      assert.equal(runHook({ conversationId: bigUserConv, toolCall: {
+        name: "run_command", args: { CommandLine: "echo refresh" }
+      } }).decision, "allow");
+      assert.ok(JSON.parse(fs.readFileSync(stateFile, "utf8")).lastSeenTime > session.lastSeenTime);
+
+      const compact = path.join(bigUserLogs, "transcript.jsonl");
+      const full = path.join(bigUserLogs, "transcript_full.jsonl");
+      fs.renameSync(compact, full);
+      const call = (CommandLine) => runHook({ conversationId: bigUserConv, toolCall: {
+        name: "run_command", args: { CommandLine, WaitMsBeforeAsync: 5000 }
+      } });
+      assert.equal(call(`agy-context transcript health --id ${bigUserConv}`).decision, "allow", "Full log fallback keeps parsed identity");
+      for (const invalid of ['{"unfinished":', "invalid header\n", '{"content":"' + "x".repeat(8 * 1024 * 1024)]) {
+        fs.writeFileSync(compact, invalid);
+        const health = call(`agy-context transcript health --id ${isoParent}`);
+        assert.ok(["deny", "force_ask"].includes(health.decision));
+        assert.match(health.reason, /indeterminate-state/);
+        const reset = call("agy-context transcript access --reset");
+        assert.ok(["deny", "force_ask"].includes(reset.decision));
+        assert.match(reset.reason, /Only the parent\/coordinator/);
+      }
+      fs.unlinkSync(compact);
+      fs.mkdirSync(compact);
+      assert.match(call(`agy-context transcript health --id ${isoParent}`).reason, /indeterminate-state/, "Nonregular compact log cannot fall through to a good full log");
+
     } finally {
       if (prevPolicy !== null) fs.writeFileSync(policyFile, prevPolicy);
       else try { fs.unlinkSync(policyFile); } catch {}
@@ -3367,6 +3459,42 @@ console.log("\n--- Group M: Wave 1 Parallel Lock Concurrency, Stateless Fast-Pat
   assert.equal(afterParallel.taskBackoff["task-par-3"]?.pollCount, 2, "Parallel write must preserve task-par-3 state");
   assert.equal(afterParallel.recentHookCalls, undefined, "Decision A2: recentHookCalls must not be written");
   assert.equal(fs.existsSync(path.join(stateDir, `agy-session-${concConv}.lock`)), false, "Session lockfile must be cleaned up on exit");
+  const { withStateLock } = await import("../lib/path-guards.mjs");
+  const lock = path.join(stateDir, `agy-session-${concConv}.lock`);
+  withStateLock(lock, () => {
+    const before = fs.readFileSync(concSessionPath);
+    const old = new Date(Date.now() - 7000);
+    fs.utimesSync(lock, old, old);
+    const busy = runHook({ conversationId: concConv, toolCall: {
+      name: "run_command", args: { CommandLine: "echo locked" }
+    } });
+    assert.equal(busy.decision, "deny");
+    assert.ok(busy.reason.includes(lock));
+    assert.match(busy.reason, /confirm all relevant writers have stopped/);
+    assert.deepEqual(fs.readFileSync(concSessionPath), before);
+    assert.equal(fs.existsSync(lock), true);
+  });
+  assert.equal(fs.existsSync(lock), false);
+
+  withStateLock(lock, () => {
+    const marker = fs.readFileSync(lock, "utf8");
+    withStateLock(lock, () => assert.equal(fs.readFileSync(lock, "utf8"), marker));
+    assert.equal(fs.readFileSync(lock, "utf8"), marker, "Nested return must preserve the outer lock");
+    fs.renameSync(lock, lock + ".old");
+    fs.writeFileSync(lock, "foreign", { flag: "wx" });
+  });
+  assert.equal(fs.readFileSync(lock, "utf8"), "foreign", "Release must preserve an observed replacement");
+  fs.unlinkSync(lock);
+  fs.unlinkSync(lock + ".old");
+
+  const malformed = JSON.stringify({ ...afterParallel, pollCount: "invalid" });
+  fs.writeFileSync(concSessionPath, malformed);
+  try {
+    const result = runHook({ conversationId: concConv, toolCall: { name: "run_command", args: { CommandLine: "echo state-check" } } });
+    assert.equal(result.decision, "deny");
+    assert.match(result.reason, /Invalid hook session record/);
+    assert.equal(fs.readFileSync(concSessionPath, "utf8"), malformed);
+  } finally { fs.writeFileSync(concSessionPath, JSON.stringify(afterParallel)); }
 
   // M.2: FRIC-RUN-008 - Stateless read_file allow skips session-file writes completely
   const statelessConv = "conv-w1-stateless-read";
@@ -4105,7 +4233,7 @@ console.log("\n--- Group P: v2.1.2 Boost Pass Regressions ---");
       assert.equal(res.decision, "deny", `Protected mutation / exec smuggling must stay denied: ${deniedBoostMut}`);
     }
 
-    // P.6: Stateless run_command skip, PR13-RUN-004 Check #1 wording, PR13-RUN-007 bare numeric TaskId, PR13-RUN-008 auto-canceled timer
+    // P.6: Named shell caller state, PR13-RUN-004 Check #1 wording, PR13-RUN-007 bare numeric TaskId, PR13-RUN-008 auto-canceled timer
     const statelessRunConv = "conv-boost-stateless-run";
     const statelessRunFile = path.join(stateDir, `agy-session-${statelessRunConv}.json`);
     try { fs.unlinkSync(statelessRunFile); } catch {}
@@ -4114,7 +4242,9 @@ console.log("\n--- Group P: v2.1.2 Boost Pass Regressions ---");
       toolCall: { name: "run_command", args: { CommandLine: "echo boost-ok", WaitMsBeforeAsync: 5000 } }
     });
     assert.equal(statelessRunRes.decision, "allow");
-    assert.equal(fs.existsSync(statelessRunFile), false, "Truly stateless run_command allow must skip session JSON disk write");
+    const firstShellState = JSON.parse(fs.readFileSync(statelessRunFile, "utf8"));
+    assert.equal(firstShellState.conversationId, statelessRunConv);
+    assert.equal(firstShellState.lineage.lineageStatus, "missing", "Named shell callers publish first-use state without asserting lineage");
 
     // PR13-RUN-004 Check #1 wording on untouched RUNNING task & PR13-RUN-007 bare numeric TaskId symmetry
     const runTaskConv = "conv-boost-run-pr13";
@@ -5390,6 +5520,21 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       assert.equal(res.decision, "allow");
       assert.match(res.overwrite?.CommandLine || "", expectedRe, `U.4 must still delegate '${cmd}' on Vitest 3.2.7, got: ${res.overwrite?.CommandLine}`);
     }
+
+    const vitestPkg = path.join(v5Proj, "node_modules", "vitest");
+    const manifest = path.join(vitestPkg, "package.json");
+    const v5Run = { cwd: v5Proj, toolCall: { name: "run_command", args: { CommandLine: "vitest run", WaitMsBeforeAsync: 5000 } } };
+    fs.writeFileSync(manifest, JSON.stringify({ version: "5.1.1", padding: "x".repeat(65536) }));
+    assert.match(runHook(v5Run, cleanPathEnv).overwrite?.CommandLine || "", /^rtk vitest\b/);
+    fs.unlinkSync(manifest);
+    fs.mkdirSync(manifest);
+    assert.match(runHook(v5Run, cleanPathEnv).overwrite?.CommandLine || "", /^rtk vitest\b/);
+    fs.rmdirSync(manifest);
+    fs.writeFileSync(manifest, JSON.stringify({ version: "5.1.1" }));
+    const realVitest = vitestPkg + "-real";
+    fs.renameSync(vitestPkg, realVitest);
+    fs.symlinkSync(realVitest, vitestPkg, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(runHook(v5Run, cleanPathEnv).overwrite?.CommandLine, undefined);
 
     // RTK 1.2.0 shim unlocks Vitest 5 delegation
     const rtk12Bin = path.join(uTmpDir, "rtk-1-2-0-bin");

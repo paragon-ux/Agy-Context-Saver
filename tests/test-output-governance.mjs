@@ -25,9 +25,10 @@ const cliScript = path.resolve(__dirname, "../bin/agy-context.mjs");
 console.log("Running Agy-Context-Saver v2.0.0 Output Inspection Governance Tests...\n");
 const hermetic = await setupHermeticTestEnv({ forceShim: true, shimVersion: "1.1.0" });
 
-function invokeHook(payload) {
+function invokeHook(payload, env = process.env) {
   const res = spawnSync(process.execPath, [hookScript], {
     input: JSON.stringify(payload),
+    env,
     encoding: "utf-8"
   });
   assert.equal(res.status, 0, `Hook failed with status ${res.status}: ${res.stderr}`);
@@ -100,7 +101,7 @@ console.log("--- Group 1: Spillover Safe Harbor ---");
 
 // --- Group 2: Lifecycle-Gated Task Output Inspection ---
 console.log("\n--- Group 2: Lifecycle-Gated Task Output Inspection ---");
-const tempBrainDir = path.join(os.tmpdir(), `agy-test-brain-${Date.now()}`);
+const tempBrainDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-test-brain-"));
 const oldBrain = process.env.AGY_BRAIN_DIR;
 process.env.AGY_BRAIN_DIR = tempBrainDir;
 
@@ -114,7 +115,7 @@ try {
 
   const { getStateDir } = await import("../scripts/state-dir.mjs");
   const clearTestSessionStates = () => {
-    for (const id of ["conv-test-live", "conv-test-multi", "conv-other-caller-1", "conv-other-caller-2", "conv-other-caller-3", "conv-other-caller-4", "conv-test-custom", "Jane Doe Conv"]) {
+    for (const id of ["conv-test-live", "conv-test-multi", "conv-other-caller-1", "conv-other-caller-2", "conv-other-caller-3", "conv-other-caller-4", "conv-test-custom", "conv-space"]) {
       for (const norm of [id, id.replace(/[^a-zA-Z0-9_-]/g, "_"), id.replace(/-/g, "_")]) {
         try { fs.unlinkSync(path.join(getStateDir(), `agy-session-${norm}.json`)); } catch {}
       }
@@ -477,8 +478,10 @@ try {
   assert.match(customRunOut.reason, /actively RUNNING/);
 
   // Quoted paths containing spaces
-  const spaceConv = "Jane Doe Conv";
-  const spaceSysDir = path.join(tempBrainDir, spaceConv, ".system_generated");
+  const spaceConv = "conv-space";
+  const spaceBrain = path.join(tempBrainDir, "brain with spaces");
+  const spaceSysDir = path.join(spaceBrain, spaceConv, ".system_generated");
+  const invokeSpaceHook = (payload) => invokeHook(payload, { ...process.env, AGY_BRAIN_DIR: spaceBrain });
   fs.mkdirSync(path.join(spaceSysDir, "logs"), { recursive: true });
   fs.mkdirSync(path.join(spaceSysDir, "tasks"), { recursive: true });
   const spaceLog = path.join(spaceSysDir, "tasks", "task-space-1.log").replace(/\\/g, "/");
@@ -489,27 +492,27 @@ try {
     "utf-8"
   );
   assert.equal(
-    invokeHook({
+    invokeSpaceHook({
       conversationId: spaceConv,
       toolCall: { name: "run_command", args: { CommandLine: `cat "${spaceLog}"`, WaitMsBeforeAsync: 5000 } }
     }).decision,
     "deny"
   );
   assert.equal(
-    invokeHook({
+    invokeSpaceHook({
       conversationId: spaceConv,
       toolCall: { name: "run_command", args: { CommandLine: `head -n 150 "${spaceLog}"`, WaitMsBeforeAsync: 5000 } }
     }).decision,
     "deny"
   );
   assert.equal(
-    invokeHook({
+    invokeSpaceHook({
       conversationId: spaceConv,
       toolCall: { name: "run_command", args: { CommandLine: `rtk read --tail-lines 150 "${spaceLog}"`, WaitMsBeforeAsync: 5000 } }
     }).decision,
     "allow"
   );
-  const rfSpaceCompleted = invokeHook({
+  const rfSpaceCompleted = invokeSpaceHook({
     conversationId: spaceConv,
     toolCall: { name: "read_file", args: { Path: spaceLog } }
   });

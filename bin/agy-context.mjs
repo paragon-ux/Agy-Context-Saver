@@ -518,6 +518,9 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
       return { content: encode(page, 2), metadata: page };
     }
     const compactCount = fitCount();
+    if (isBatch && compactCount === 0) {
+      throw new Error(`Step ${entries[0].stepIndex} cannot fit the ${maxBytes}-byte JSON budget. Narrow the slice or increase --max-chars.`);
+    }
     const page = build(compactCount);
     const fitted = compactCount === 0
       ? tryFit(page)
@@ -594,8 +597,14 @@ function emitTranscriptResult(res, asJson, rawOut, safeOutPath, options) {
 }
 
 function parseTranscriptSubcommand(sub, rest, spec) {
-  pendingErrorGrantContext = { subcommand: sub, targetConvId: null };
+  const isList = sub === "list" || sub === "ls";
+  pendingErrorGrantContext = { subcommand: sub, targetConvId: isList ? "" : null };
   const { opts, positional } = parseFlags(rest, spec);
+  if (isList) {
+    const parent = String(opts.parent ?? "").trim();
+    const resolved = parent.toLowerCase() === "current" ? process.env.GEMINI_CONVERSATION_ID?.trim() : parent;
+    pendingErrorGrantContext.targetConvId = resolved ? `parent:${resolved}` : opts.parent === undefined ? null : "";
+  }
   if (opts.help) {
     assertCleanHelp(opts, positional);
     consumeTranscriptAccessGrant({ subcommand: sub });

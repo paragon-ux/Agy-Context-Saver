@@ -751,7 +751,7 @@ try {
       );
 
       // Self-only caller on antigravity-cli/brain using --file must succeed via hook grant + extractConvId
-      manageTranscriptAccessPolicy({ callerConvId: "owner-cli", mode: "self-only" });
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-cli", mode: "self-only" });
       recordTranscriptHookGrant({ callerConvId: altConv, subcommand: "read", targetConvId: altConv, mode: "self-only" });
       const prevEnvConv = process.env.GEMINI_CONVERSATION_ID;
       process.env.GEMINI_CONVERSATION_ID = altConv;
@@ -875,6 +875,14 @@ try {
       assert.equal(byConv.get(swarmChildB).brainRoot, "antigravity-cli");
       assert.equal(byConv.get(subChildC).sessionKind, "subagent");
       assert.equal(byConv.has(unrelatedChild), false);
+
+      const countLog = path.join(brainDir, swarmChildA, ".system_generated", "logs", "transcript.jsonl");
+      const countBefore = fs.readFileSync(countLog);
+      try {
+        fs.appendFileSync(countLog, JSON.stringify({ content: "x".repeat(3 * 1024 * 1024) }) + "\n \t\n{}");
+        const listed = listTranscriptConversations({ parentId: parentUuid, includeLineage: true });
+        assert.equal(listed.conversations.find(row => row.conversationId === swarmChildA).stepCount, 4);
+      } finally { fs.writeFileSync(countLog, countBefore); }
 
       const lineageText = runCli(["transcript", "list", "--parent", parentUuid, "--lineage"], multiEnv);
       assert.equal(lineageText.status, 0, lineageText.stderr);
@@ -1049,7 +1057,7 @@ try {
       }
 
       // Positional comma-separated multi-id export under active policy binds sorted multi: grant key
-      manageTranscriptAccessPolicy({ callerConvId: "owner-exp", mode: "self-only" });
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-exp", mode: "self-only" });
       recordTranscriptHookGrant({
         callerConvId: "owner-exp",
         subcommand: "export",
@@ -1065,7 +1073,7 @@ try {
       manageTranscriptAccessPolicy({ on: true, _testAuthorizedOwner: "owner-exp" });
 
       // 5. Under active policy restriction, export --parent / --id require matching PreToolUse grant (L39)
-      manageTranscriptAccessPolicy({ callerConvId: "owner-exp", mode: "self-only" });
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-exp", mode: "self-only" });
       const blockedExportNoGrant = runCli(["transcript", "export", "--parent", parentUuid, "--sanitized"], multiEnv);
       assert.notEqual(blockedExportNoGrant.status, 0, "export without PreToolUse grant must fail closed under policy");
 
@@ -1196,10 +1204,10 @@ try {
         assert.equal(listedLive.total, 4, "list --parent must find all 4 swarm workers despite leading board notifications (ACS-LIVE-SVC-001)");
 
         // 7. ACS-PR4-SVC-001: Direct ESM listTranscriptConversations() must enforce verifyTranscriptCoreAccess under active policy
-        manageTranscriptAccessPolicy({ callerConvId: "owner-list-svc", mode: "self-only" });
+        manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-list-svc", mode: "self-only" });
         const deniedDirectList = listTranscriptConversations({ parentId: liveCoordId, includeLineage: true });
         assert.equal(deniedDirectList.isError, true, "Direct listTranscriptConversations() must fail closed without 'list' grant (ACS-PR4-SVC-001)");
-        recordTranscriptHookGrant({ callerConvId: "owner-list-svc", subcommand: "list", mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: "owner-list-svc", subcommand: "list", targetConvId: "parent:" + liveCoordId, mode: "open" });
         const allowedDirectList = listTranscriptConversations({ parentId: liveCoordId, includeLineage: true });
         assert.equal(allowedDirectList.total, 4, "Direct listTranscriptConversations() must succeed once with 'list' grant");
         const reusedDirectList = listTranscriptConversations({ parentId: liveCoordId, includeLineage: true });
@@ -1966,7 +1974,10 @@ try {
         global: { lastSeenTime: nowMs },
         lineage: { isChildSession: true, parentConvId: coordA, launchDirective: "deny" }
       }));
-      createdStatePaths.push(writeStateFile("agy-session-malformed-99.json", "{broken json"));
+      const malformedSession = writeStateFile("agy-session-malformed-99.json", "{broken json");
+      try {
+        assert.throws(() => formatTranscriptAccessStatus(), SyntaxError);
+      } finally { fs.unlinkSync(malformedSession); }
       const outsideSymTarget = path.join(tempHome, "outside-session.json");
       fs.writeFileSync(outsideSymTarget, JSON.stringify({ lastSeenTime: nowMs, lineage: { isChildSession: true, parentConvId: coordA, launchDirective: "deny" } }));
       const symStatePath = path.join(l46StateDir, "agy-session-symlinked.json");
@@ -1975,13 +1986,18 @@ try {
         createdStatePaths.push(symStatePath);
       } catch {}
 
-      // Unscoped scan includes both cohorts (coordA deny+self-only + coordB deny = 3), ignoring allow/stale/top/legacy/corrupt/symlink
+      if (createdStatePaths.includes(symStatePath)) {
+        assert.throws(() => scanRecentLaunchRestrictions(), /regular file/);
+        fs.unlinkSync(symStatePath);
+      }
+
+      // Unscoped scan includes both cohorts (coordA deny+self-only + coordB deny = 3).
       const unscopedScan = scanRecentLaunchRestrictions();
       assert.equal(unscopedScan.restrictedCount, 3, "unscoped scan must find only valid recent deny/self-only children");
       assert.equal(unscopedScan.denyCount, 2);
       assert.equal(unscopedScan.selfOnlyCount, 1);
 
-      // Owner-scoped scan isolates coordA's 2 restricted children (excludes coordB, excludes allow/stale/top/legacy/corrupt/symlink)
+      // Owner-scoped scan isolates coordA's 2 restricted children (excludes coordB, allow, stale, top and legacy)
       const scopedScan = scanRecentLaunchRestrictions({ ownerId: coordA });
       assert.equal(scopedScan.scope, "recent-child-sessions");
       assert.equal(scopedScan.windowMs, ACTIVE_SWARM_WINDOW_MS);
@@ -3349,7 +3365,8 @@ try {
     const stateDir = getStateDir();
     fs.mkdirSync(stateDir, { recursive: true });
     const expiredJson = path.join(stateDir, "agy-session-expired-pt004.json");
-    const expiredLock = path.join(stateDir, "agy-session-expired-pt004.lock");
+    const expiredLock = path.join(stateDir, "agy-session-busy-pt004.lock");
+    const busyJson = path.join(stateDir, "agy-session-busy-pt004.json");
     const freshJson = path.join(stateDir, "agy-session-fresh-pt004.json");
     const govStateJson = path.join(stateDir, "agy-session-governance-state.json");
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
@@ -3358,6 +3375,8 @@ try {
     fs.utimesSync(expiredJson, twoHoursAgo, twoHoursAgo);
     fs.writeFileSync(expiredLock, "123:0\n", "utf-8");
     fs.utimesSync(expiredLock, twoHoursAgo, twoHoursAgo);
+    fs.writeFileSync(busyJson, "{}", "utf-8");
+    fs.utimesSync(busyJson, twoHoursAgo, twoHoursAgo);
     fs.writeFileSync(govStateJson, JSON.stringify({ global: { pollCount: 0 } }), "utf-8");
     fs.utimesSync(govStateJson, twoHoursAgo, twoHoursAgo);
     fs.writeFileSync(freshJson, JSON.stringify({
@@ -3369,12 +3388,13 @@ try {
     try {
       const scanRes = scanRecentLaunchRestrictions();
       assert.equal(fs.existsSync(expiredJson), false, "PT-RUN-004: expired agy-session-*.json (>1h) must be unlinked");
-      assert.equal(fs.existsSync(expiredLock), false, "PT-RUN-004: expired agy-session-*.lock (>1h) must be unlinked");
+      assert.equal(fs.existsSync(expiredLock), true, "PT-RUN-004: lock age alone must never authorize unlink");
+      assert.equal(fs.existsSync(busyJson), true, "PT-RUN-004: expired JSON under an occupied lock must be preserved");
       assert.equal(fs.existsSync(freshJson), true, "PT-RUN-004: fresh agy-session-*.json must be preserved");
       assert.equal(fs.existsSync(govStateJson), true, "PT-RUN-004: agy-session-governance-state.json must never be unlinked");
       assert.ok(scanRes.sessions.some((s) => s.conversationId === "fresh-pt004"), "PT-RUN-004: fresh restricted child must be reported");
     } finally {
-      for (const f of [expiredJson, expiredLock, freshJson]) { try { fs.unlinkSync(f); } catch {} }
+      for (const f of [expiredJson, expiredLock, busyJson, freshJson]) { try { fs.unlinkSync(f); } catch {} }
     }
 
     // PT-INFO-001: health / list / access --help consume matching grants (without stealing mismatched grants)
@@ -3613,6 +3633,35 @@ try {
     const noEnvHealth = { ...testEnv };
     delete noEnvHealth.GEMINI_CONVERSATION_ID;
     try {
+      const expiredFiles = Array.from({ length: 70 }, (_, i) => path.join(stateDir, `agy-session-a5-expired-${i}.json`));
+      const expiredAt = new Date(Date.now() - 600000);
+      try {
+        for (const file of expiredFiles) {
+          fs.writeFileSync(file, "{}", { flag: "wx" });
+          fs.utimesSync(file, expiredAt, expiredAt);
+        }
+        const list = ["transcript", "list", "--json"];
+        const scoped = [...list, "--parent", cohortParent];
+        for (const args of [list, scoped, ["transcript", "health", "--id", cohortParent],
+          ["transcript", "access", "--self-only"]]) {
+          assert.notEqual(runCli(args, noEnvHealth).status, 0, args.join(" "));
+        }
+        assert.notEqual(runCli(list, { ...noEnvHealth, GEMINI_CONVERSATION_ID: cohortWorkerA }).status, 0);
+        for (const [targetConvId, args] of [[null, scoped], [`parent:${cohortParent}`, list], [`parent:${cohortParent}`, scoped]]) {
+          recordTranscriptHookGrant({ callerConvId: cohortParent, subcommand: "list", targetConvId });
+          assert.equal(runCli(args, noEnvHealth).status, targetConvId && args === scoped ? 0 : 1);
+          assert.equal(runCli(args, noEnvHealth).status, 1, "list grant cannot be replayed");
+        }
+        const grant = (callerConvId, targetConvId) => recordTranscriptHookGrant({ callerConvId, targetConvId, subcommand: "list" });
+        const parentKey = `parent:${cohortParent}`;
+        const parentEnv = { ...noEnvHealth, GEMINI_CONVERSATION_ID: cohortParent };
+        grant(cohortParent, parentKey);
+        grant(cohortWorkerA, null);
+        assert.equal(runCli([...list, "--parent", "current", "--limit", "bad"], parentEnv).status, 1);
+        assert.equal(runCli(list, { ...noEnvHealth, GEMINI_CONVERSATION_ID: cohortWorkerA }).status, 0, "error cleanup preserves another caller's grant");
+        assert.equal(runCli(scoped, noEnvHealth).status, 1);
+      } finally { for (const file of expiredFiles) fs.rmSync(file, { force: true }); }
+
       const ungrantedParentHealth = runCli(["transcript", "health", "--parent", cohortParent, "--json"], noEnvHealth);
       assert.equal(ungrantedParentHealth.status, 1, "Tier 4 active child must block ungranted health --parent without GEMINI_CONVERSATION_ID");
 
@@ -3926,6 +3975,91 @@ try {
       assert.equal(getCompiledRegex("cache_probe_0").test("CACHE_PROBE_0"), true);
     }
 
+    // A5: corrupt policy state stays intact and cannot report an open policy.
+    const policyPath = path.join(getStateDir(), "transcript-access.json");
+    let priorPolicy = null;
+    try { priorPolicy = fs.readFileSync(policyPath); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    const now = Date.now();
+    try {
+      for (const bytes of ["{", "[]", '{"policies":[]}', '{"policies":{"owner":null}}',
+        JSON.stringify({ policies: { owner: { mode: "unknown", updatedAt: now } } }),
+        JSON.stringify({ policies: { owner: { mode: "deny", updatedAt: now, allow: 5 } } }),
+        JSON.stringify({ policies: { owner: { mode: "deny", updatedAt: "bad" } } })]) {
+        fs.writeFileSync(policyPath, bytes);
+        assert.throws(() => formatTranscriptAccessStatus(), /policy state unavailable/i);
+        const reset = runCli(["transcript", "access", "--reset"]);
+        assert.equal(reset.status, 1, reset.stderr);
+        assert.equal(fs.readFileSync(policyPath, "utf8"), bytes);
+      }
+      fs.writeFileSync(policyPath, JSON.stringify({ policies: {
+        "owner-a5": { mode: "allowlist", updatedAt: now, allow: "@audit" },
+        "owner-b5": { mode: "open", updatedAt: now, deny: ["worker"] }
+      } }));
+      manageTranscriptAccessPolicy({ reset: true, _testAuthorizedOwner: "owner-a5" });
+      assert.equal(formatTranscriptAccessStatus().ownerId, "owner-b5");
+      const oldBytes = fs.readFileSync(policyPath);
+      const renameSync = fs.renameSync;
+      try {
+        fs.renameSync = (from, to) => {
+          if (path.basename(to) === "transcript-access.json") throw Object.assign(new Error("test rename failure"), { code: "EIO" });
+          return renameSync(from, to);
+        };
+        assert.throws(() => manageTranscriptAccessPolicy({ off: true, _testAuthorizedOwner: "owner-b5" }), /test rename failure/);
+      } finally { fs.renameSync = renameSync; }
+      assert.deepEqual(fs.readFileSync(policyPath), oldBytes);
+      assert.equal(fs.readdirSync(getStateDir()).some((name) => name.startsWith("transcript-access.json.") && name.endsWith(".tmp")), false);
+      const owners = ["owner-c5", "owner-d5"];
+      const results = await Promise.all(owners.map((owner) => new Promise((resolve, reject) => {
+        recordTranscriptHookGrant({ callerConvId: owner, isMutation: true });
+        const child = spawn(process.execPath, [cliScript, "transcript", "access", "--off"], {
+          env: { ...testEnv, GEMINI_CONVERSATION_ID: owner }, stdio: "ignore"
+        });
+        child.once("error", reject);
+        child.once("close", resolve);
+      })));
+      assert.deepEqual(results, [0, 0]);
+      const persisted = JSON.parse(fs.readFileSync(policyPath, "utf8")).policies;
+      for (const owner of owners) assert.equal(persisted[owner].mode, "deny");
+      assert.deepEqual(persisted["owner-b5"].deny, ["worker"]);
+
+    } finally {
+      if (priorPolicy) fs.writeFileSync(policyPath, priorPolicy);
+      else fs.rmSync(policyPath, { force: true });
+    }
+
+    // A5: stream ceilings count unrelated directory entries and fresh records independently.
+    const scanHome = fs.mkdtempSync(path.join(tempHome, "scan-caps-"));
+    const scanState = path.join(scanHome, path.relative(tempHome, getStateDir()));
+    const scanEnv = { ...testEnv, AGY_TEST_PROFILE_DIR: scanHome };
+    delete scanEnv.GEMINI_CONVERSATION_ID;
+    try {
+      for (const [count, prefix, message] of [[513, "unrelated", /512 entries/], [257, "agy-session-fresh", /256 fresh records/]]) {
+        fs.mkdirSync(scanState, { recursive: true });
+        for (let i = 0; i < count; i++) fs.writeFileSync(path.join(scanState, `${prefix}-${i}.json`), "{}");
+        const res = runCli(["transcript", "list"], scanEnv);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, message);
+        fs.rmSync(scanState, { recursive: true, force: true });
+      }
+      fs.mkdirSync(scanState);
+      const expired = new Date(Date.now() - 7200000);
+      for (let i = 0; i < 513; i++) {
+        const file = path.join(scanState, `agy-session-expired-${i}.json`);
+        fs.writeFileSync(file, "{}");
+        fs.utimesSync(file, expired, expired);
+      }
+      assert.match(runCli(["transcript", "list"], scanEnv).stderr, /512 entries/);
+      const hook = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/execution-guard-hook.mjs", import.meta.url))], {
+        env: scanEnv, encoding: "utf8", input: JSON.stringify({ conversationId: "scan-pruner",
+          toolCall: { name: "run_command", args: { CommandLine: "echo prune" } } })
+      });
+      assert.equal(JSON.parse(hook.stdout).decision, "allow");
+      const remaining = fs.readdirSync(scanState).filter((name) => name.startsWith("agy-session-expired-")).length;
+      assert.ok(remaining === 1 || remaining === 2, `The 512-entry prune left ${remaining} expired sessions`);
+      assert.equal(runCli(["transcript", "list"], scanEnv).status, 0);
+    } finally { fs.rmSync(scanHome, { recursive: true, force: true }); }
+
     // SEC-006: !transcriptFound does not branch on AGY_TEST_PROFILE_DIR
     const sec006Policy = findGoverningPolicyForCaller(
       { activeOwnerId: "p-owner", policies: { "p-owner": { ownerId: "p-owner", mode: "deny", allow: [], deny: [] } } },
@@ -4073,6 +4207,24 @@ try {
     assert.deepEqual(slices.map(s => s.lineSlice.totalLines), [3, 3, 3]);
     assert.deepEqual(slices.map(s => s.data), ["a".repeat(119) + "😀", "b".repeat(119) + "😀", "end"]);
     assert.equal(slices.map(s => s.data).join(""), astralText);
+
+    const projectionLog = path.join(r1Logs, "transcript_full.jsonl");
+    const priorLog = fs.readFileSync(projectionLog);
+    fs.appendFileSync(projectionLog, [step(10, { content: JSON.stringify({ payload: "x".repeat(30000) }) + "\nstatus" }),
+      step(11, { content: "short" })].join("\n") + "\n");
+    const priorArtifact = fs.readFileSync(outPath);
+    for (const flags of [["--head", "1"], ["--head", "1", "--out", outPath], []]) {
+      const oversized = project("10,11", "content", "--max-chars", "24000", ...flags);
+      assert.equal(oversized.status, 1, oversized.stdout);
+      assert.match(oversized.stderr, /Step 10 cannot fit the 24000-byte JSON budget.*Narrow the slice/);
+    }
+    assert.deepEqual(fs.readFileSync(outPath), priorArtifact);
+    const narrower = project("10,11,12", "content", "--tail", "1", "--max-chars", "24000");
+    assert.equal(narrower.status, 0, narrower.stderr);
+    assert.ok(Buffer.byteLength(narrower.stdout) <= 24000);
+    assert.deepEqual(JSON.parse(narrower.stdout).stepIndices, [10, 11]);
+    assert.deepEqual(JSON.parse(narrower.stdout).missingSteps, [12]);
+    fs.writeFileSync(projectionLog, priorLog);
 
     fs.writeFileSync(path.join(r1Logs, "transcript.jsonl"), [
       step(9, { content: "# Evidence Report\nPartial", truncated_fields: ["content"] }),

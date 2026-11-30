@@ -21,12 +21,13 @@ import {
   tryRealpath,
   isContainedInAnyBrainDir,
   isProtectedExportOutPath,
-  isSafeSelfOnlyOutPath
+  isSafeSelfOnlyOutPath,
+  openRegularFile,
+  readBoundedFile
 } from "../../lib/path-guards.mjs";
 import {
-  readTranscriptAccessStore,
   recordTranscriptHookGrant,
-  findGoverningPolicyForCaller
+  isTopLevelUnrestrictedSession
 } from "../../lib/access-policy.mjs";
 import {
   HOOK_REPO_ROOT,
@@ -1094,11 +1095,7 @@ function findAgyContextTranscriptUsage(segments, cwd = "", depth = 0) {
 function canCallerMutateTranscriptAccess(convId, ctx = {}) {
   const lineage = getCallerLineage(convId, ctx);
   if (lineage.isChildSession || lineage.isSwarmChild || lineage.launchDirective === "deny" || lineage.launchDirective === "self-only") return false;
-  const policy = findGoverningPolicyForCaller(readTranscriptAccessStore(), convId, lineage, {
-    getLineage: (id) => getCallerLineage(id, ctx),
-    brainDirs: getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" })
-  });
-  return !(policy && convId && policy.ownerId !== convId && !lineage.isTopLevelUserSession);
+  return isTopLevelUnrestrictedSession(convId, lineage, evaluateCallerTranscriptAccess(convId, ctx));
 }
 
 function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
@@ -1432,6 +1429,8 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   if (isAdminSub) {
     const hasMut = restTokens.some((t) => { const l = String(t).toLowerCase(); return ADMIN_MUTATION_TOKENS.has(l) || /^--(?:mode|allow|deny|ttl)=/.test(l); });
     if (hasMut && !canCallerMutateTranscriptAccess(convId, ctx)) {
+      const access = evaluateCallerTranscriptAccess(convId, ctx);
+      if (access.error) return fail(access.error);
       return fail("Antigravity Execution Governance: Only the parent/coordinator session may modify 'agy-context transcript access' policy. Child sessions cannot unlock or alter transcript governance.", true);
     }
     return { matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: false, isAccessMutation: hasMut };
@@ -1439,6 +1438,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
 
   if (isReadSub) {
     const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
+    if (accessEval.error) return fail(accessEval.error);
     const denyAccess = (detail = "") => {
       const label = accessEval.rosterName ? `@${accessEval.rosterName} (${convId})` : convId;
       return fail(`Antigravity Execution Governance: 'agy-context transcript ${subcommand}' is restricted for this session (${label}) by parent governance [mode=${accessEval.mode}, source=${accessEval.source}].${detail ? " " + detail : ""} Do NOT retry transcript inspection commands or attempt direct '.system_generated' file/shell reads; proceed with your assigned task using your workspace files and task brief.`, true);
@@ -1489,7 +1489,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
 
     let resolvedTarget = targetInfo.targetId || null;
     const injectParentId = (isMultiTargetSub || isList) && targetInfo.targetParent?.toLowerCase() === "current" && convId && convId !== "global" ? convId : null;
-    if (isMultiTargetSub) {
+    if (isMultiTargetSub || (isList && targetInfo.targetParent)) {
       if (targetInfo.targetParent) resolvedTarget = `parent:${injectParentId || targetInfo.targetParent}`;
       else if (targetInfo.targetIds.length > 1) resolvedTarget = `multi:${[...targetInfo.targetIds].sort().join(",")}`;
       else if (targetInfo.targetIds.length === 1) resolvedTarget = targetInfo.targetIds[0];
@@ -1980,10 +1980,13 @@ function findNearestVitestMajorVersion(startDir) {
   while (true) {
     const pkgPath = path.join(dir, "node_modules", "vitest", "package.json");
     try {
-      if (fs.statSync(pkgPath).isFile()) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-        const match = String(pkg?.version || "").match(/^(\d+)\./);
-        return match ? parseInt(match[1], 10) : null;
+      const opened = openRegularFile(pkgPath, { followSymlinks: true });
+      if (opened) {
+        try {
+          const pkg = JSON.parse(readBoundedFile(opened, 64 * 1024).toString("utf8"));
+          const match = String(pkg?.version || "").match(/^(\d+)\./);
+          return match ? parseInt(match[1], 10) : null;
+        } finally { fs.closeSync(opened.fd); }
       }
     } catch {}
     const parent = path.dirname(dir);
@@ -2196,6 +2199,8 @@ export async function handleRunCommand(ctx) {
   if (typeof rawCmd !== "string" || !rawCmd.trim()) {
     respond({ decision: "deny", reason: "Antigravity Governance: Missing or empty CommandLine in run_command." });
   }
+
+  getCallerLineage(convId, ctx);
 
   // Parse ONCE per run_command
   const segments = splitShellSegments(rawCmd);
