@@ -18,7 +18,9 @@ import { isCompatibleRtkVersion } from "../provision-rtk.mjs";
 import {
   getProfileHomeDir,
   getBrainDirs,
-  tryRealpath,
+  resolveRealOrAncestorPath,
+  realOrNull,
+  extractConvId,
   isContainedInAnyBrainDir,
   isProtectedExportOutPath,
   isSafeSelfOnlyOutPath,
@@ -27,7 +29,8 @@ import {
 } from "../../lib/path-guards.mjs";
 import {
   recordTranscriptHookGrant,
-  isTopLevelUnrestrictedSession
+  isTopLevelUnrestrictedSession,
+  isSafeSessionId
 } from "../../lib/access-policy.mjs";
 import {
   HOOK_REPO_ROOT,
@@ -112,7 +115,7 @@ function isTrustedLocalRtkLauncherPath(candidatePath) {
   const clean = cleanFileToken(candidatePath);
   if (!/(?:^|[\\/])rtk-run\.mjs$/i.test(clean)) return false;
   const isCI = os.platform() === "win32" || os.platform() === "darwin";
-  const norm = (p) => { const s = tryRealpath(path.resolve(p)).replace(/\\/g, "/"); return isCI ? s.toLowerCase() : s; };
+  const norm = (p) => { const s = resolveRealOrAncestorPath(p).replace(/\\/g, "/"); return isCI ? s.toLowerCase() : s; };
   const target = norm(clean);
   return getTrustedLocalRtkLauncherCandidates().some((t) => norm(t) === target);
 }
@@ -1021,8 +1024,8 @@ function isAllowedAgyContextScriptPath(scriptToken, cwd = "") {
   const norm = scriptToken.replace(/\\/g, "/");
   if (!norm.endsWith("/bin/agy-context.mjs") && norm !== "bin/agy-context.mjs") return false;
   const pluginRoot = path.join(getProfileHomeDir(), ".gemini", "config", "plugins", "agy-context-saver");
-  const allowed = new Set([tryRealpath(path.join(HOOK_REPO_ROOT, "bin", "agy-context.mjs")), tryRealpath(path.join(pluginRoot, "bin", "agy-context.mjs"))]);
-  return norm === "bin/agy-context.mjs" || allowed.has(tryRealpath(resolveHookPath(scriptToken, cwd)));
+  const allowed = new Set([resolveRealOrAncestorPath(path.join(HOOK_REPO_ROOT, "bin", "agy-context.mjs")), resolveRealOrAncestorPath(path.join(pluginRoot, "bin", "agy-context.mjs"))]);
+  return norm === "bin/agy-context.mjs" || allowed.has(resolveRealOrAncestorPath(resolveHookPath(scriptToken, cwd)));
 }
 
 function isAllowedAgyContextBinaryToken(binToken, cwd = "") {
@@ -1495,11 +1498,13 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       else if (targetInfo.targetIds.length === 1) resolvedTarget = targetInfo.targetIds[0];
     }
     if (targetInfo.explicitFile) {
-      const matchedDir = isContainedInAnyBrainDir(targetInfo.explicitFile, brainDirs, null, { cwd });
+      const file = resolveHookPath(targetInfo.explicitFile, cwd);
+      const matchedDir = isContainedInAnyBrainDir(file, brainDirs);
       if (accessEval.ownerId && !accessEval.isOwner && !matchedDir) return denyAccess(`'--file' paths outside ${dirDesc} are disabled while a parent transcript access policy is active.`);
       if (matchedDir) {
-        const firstSeg = path.relative(tryRealpath(path.resolve(matchedDir)), tryRealpath(resolveHookPath(targetInfo.explicitFile, cwd))).split(path.sep)[0];
-        if (firstSeg && firstSeg !== "." && firstSeg !== "..") resolvedTarget = firstSeg;
+        const canonicalFile = realOrNull(file);
+        resolvedTarget = canonicalFile && extractConvId(canonicalFile, { strictBrainContainment: true, brainDir: matchedDir });
+        if (!isSafeSessionId(resolvedTarget)) return denyAccess("'--file' must identify a transcript inside a valid conversation directory.");
       }
     }
     const wasCur = Boolean(targetInfo.targetId && targetInfo.targetId.toLowerCase() === "current");
@@ -1968,7 +1973,7 @@ function isLocalBinShadowedByGlobalPath(toolName, startDir) {
   if (!pathBin) return false;
   const isCI = os.platform() === "win32" || os.platform() === "darwin";
   const norm = (p) => {
-    const r = tryRealpath(path.resolve(p)).replace(/\\/g, "/");
+    const r = resolveRealOrAncestorPath(p).replace(/\\/g, "/");
     return isCI ? r.toLowerCase() : r;
   };
   return norm(localBin) !== norm(pathBin);

@@ -1654,6 +1654,40 @@ console.log("\n--- Group H: Multi-Root, Lineage Chunking, Cross-Swarm Isolation 
     const otherExpectedPath = path.join(fs.realpathSync.native(cliBrainRoot), cliRestricted, ".system_generated", "logs", "transcript.jsonl");
     assert.equal(inspectTranscriptLineageFromFile(aliasedTranscript, { expectedPath: otherExpectedPath }).lineageStatus,
       "indeterminate", "A legitimate root alias must not override the expected transcript");
+
+    const bindingPolicy = path.join(cliStateDir, "transcript-access.json");
+    fs.writeFileSync(bindingPolicy, JSON.stringify({ policies: {
+      [pA]: { mode: "allowlist", allow: [allowlistExpChild], updatedAt: Date.now() }
+    } }), { flag: "wx" });
+    const bindingEnv = { ...cliEnv, GEMINI_CONVERSATION_ID: allowlistExpChild };
+    const selectedFile = fs.realpathSync.native(liveBoardTrPath);
+    const hookReadFile = (file) => runHook({
+      conversationId: allowlistExpChild,
+      transcriptPath: path.join(allowlistExpLogs, "transcript.jsonl"),
+      toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript read --file "${file}"` } }
+    }, bindingEnv);
+    const readBoundFile = (file) => spawnSync(process.execPath, [
+      path.join(repoRoot, "bin/agy-context.mjs"), "transcript", "read", "--file", file
+    ], { encoding: "utf8", env: bindingEnv });
+    const readGrants = () => fs.readdirSync(grantsDir).filter((name) => name.startsWith("grant-"))
+      .map((name) => JSON.parse(fs.readFileSync(path.join(grantsDir, name), "utf8")))
+      .filter((grant) => grant.callerConvId === allowlistExpChild && grant.subcommand === "read");
+    for (const file of [selectedFile, aliasedTranscript]) {
+      assert.equal(hookReadFile(file).decision, "allow");
+      assert.deepEqual(readGrants().map((grant) => grant.targetConvId), [liveBoardWorker]);
+      const consumed = readBoundFile(file);
+      assert.equal(consumed.status, 0, consumed.stderr);
+      assert.notEqual(readBoundFile(file).status, 0, "Explicit-file grant must be single-use");
+    }
+    assert.equal(hookReadFile(selectedFile).decision, "allow");
+    assert.match(readBoundFile(otherExpectedPath).stderr, /Capability grant target mismatch/);
+    const rootFile = path.join(cliBrainRoot, "no-conversation.jsonl");
+    fs.writeFileSync(rootFile, "{}\n");
+    const beforeUnbound = readGrants();
+    assert.equal(hookReadFile(rootFile).decision, "deny");
+    assert.deepEqual(readGrants(), beforeUnbound, "An unbound explicit file must not publish a grant");
+    fs.unlinkSync(bindingPolicy);
+
     const hookBoardWorkerRes = runHook(
       {
         conversationId: liveBoardWorker,

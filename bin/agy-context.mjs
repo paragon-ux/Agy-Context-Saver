@@ -528,7 +528,8 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
     if (fitted) return fitted;
   } else if (payload.stepIndex !== undefined) {
     const { step, data, lineSlice, ...header } = payload;
-    const fitted = tryFit({ ...header, clamped: true, ...meta(0) });
+    const trimmed = { ...header, clamped: true, ...meta(0) };
+    const fitted = tryFit(trimmed) || tryFit({ ...trimmed, jsonTruncatedReason: "Output exceeds the byte budget." });
     if (fitted) return fitted;
   }
 

@@ -4144,8 +4144,16 @@ try {
     const oorContent = JSON.parse(runCli(["transcript", "step", "1", r1Conv, "--field", "content", "--line-start", "99", "--json"]).stdout);
     assert.equal(oorContent.data, "");
     assert.deepEqual(oorContent.lineSlice, { startLine: 0, endLine: 0, totalLines: 3, sliced: true });
-    const droppedSlice = JSON.parse(runCli(["transcript", "step", "0", r1Conv, "--field", "content", "--head", "40", "--max-chars", "450", "--json"]).stdout);
+    const droppedSliceResult = runCli(["transcript", "step", "0", r1Conv, "--field", "content", "--head", "40", "--max-chars", "450", "--json"]);
+    const stdoutBytes = Buffer.byteLength(droppedSliceResult.stdout ?? "");
+    const diagnostic = JSON.stringify({ status: droppedSliceResult.status, signal: droppedSliceResult.signal,
+      error: droppedSliceResult.error?.message ?? null, stderr: droppedSliceResult.stderr, stdoutBytes });
+    assert.equal(droppedSliceResult.status, 0, diagnostic);
+    assert.ok(stdoutBytes > 0 && stdoutBytes <= 450, diagnostic);
+    const droppedSlice = JSON.parse(droppedSliceResult.stdout);
+    assert.equal(droppedSlice.jsonTruncated, true);
     assert.equal(droppedSlice.jsonItemsIncluded, 0);
+    assert.equal(droppedSlice.filePath, JSON.parse(headContentRes.stdout).filePath);
     assert.equal(Object.hasOwn(droppedSlice, "lineSlice"), false);
     const outPath = path.join(brainDir, r1Conv, "scratch", "batch-slice.json");
     assert.equal(runCli(["transcript", "step", "0,1", r1Conv, "--field", "content", "--tail", "2", "--json", "--out", outPath]).status, 0);
