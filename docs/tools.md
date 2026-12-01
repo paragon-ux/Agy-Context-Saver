@@ -29,7 +29,7 @@ Streams `transcript.jsonl` to report step counts, user turns, tool call counts, 
 
 | Flag / Argument | Value | Required | Description |
 | :--- | :---: | :---: | :--- |
-| `[<id[,id...]>]` / `--id` | `<uuid[,uuid...]>` | No* | One or more conversation UUIDs (positional, comma-separated, or repeatable `--id`). (*Inside Antigravity sessions, `PreToolUse` auto-injects `--id <callerConvId>` in both `open` and `self-only` modes when omitted or `current`; required only in direct external CLI shells when `>= 2` sessions ran in the last 5 minutes without `GEMINI_CONVERSATION_ID`. Multi-session `--id` is disabled in `self-only` mode.) |
+| `[<id[,id...]>]` / `--id` | `<uuid[,uuid...]>` | No* | One or more conversation UUIDs (positional, comma-separated, or repeatable `--id`). (*Inside Antigravity sessions, `PreToolUse` auto-injects `--id <callerConvId>` in both `open` and `self-only` modes when omitted or `current`; required only in direct external CLI shells when `>= 2` sessions ran in the last 5 minutes without `ANTIGRAVITY_CONVERSATION_ID` or `GEMINI_CONVERSATION_ID`. Multi-session `--id` is disabled in `self-only` mode.) |
 | `--parent` | `<uuid \| current>` | No | Audit health across all child sessions belonging to `<uuid>` in one call (disabled in `self-only` mode). |
 | `--file` | `<path>` | No | Explicit path to `transcript.jsonl` inside Antigravity's brain roots (`antigravity`, `antigravity-cli`, `antigravity-ide`; disabled under `self-only` mode outside caller's session). |
 | `--json` | `(none)` | No | Output JSON instead of Markdown. |
@@ -95,7 +95,7 @@ Searches conversation transcripts by regex or substring, hydrating truncated fie
 
 - `grep`, `search`, `find`: enable `--include-tools` by default so matches inside tool names and arguments are returned.
 - `tools`: defaults to `--roles assistant --field tool_args --include-tools --start 0 --end 999999 --limit 500` (widened to `2000` with `--full` or `--out`) to list tool calls and arguments across a step range.
-- `outline`, `summary`: map to `query --summary --include-tools --start 0 --end 999999 --limit 500` (`2000` with `--full` or `--out`, accepting `[<id>]` as the positional conversation ID).
+- `outline`, `summary`: map to `query --summary --include-tools --start 0 --end 999999 --limit 500` (`2000` with `--full` or `--out`, accepting `[<id>]` as the positional conversation ID; under an active restrictive `transcript access` policy, use `query <pattern> --summary` when passing a search pattern instead of `outline --query`).
 
 | Flag / Argument | Value | Default | Description |
 | :--- | :---: | :---: | :--- |
@@ -106,7 +106,7 @@ Searches conversation transcripts by regex or substring, hydrating truncated fie
 | `--start` / `--end` | `<N>` | `(none)` | Inclusive `step_index` bounds. |
 | `--last-turns` | `<N>` | `(none)` | Restrict search to the last `N` turns (aliases: `--last`, `--tail`). |
 | `--limit` | `<N>` | `5` (`100` w/ `--summary`, `500` w/ `--full` or explicit range/`tools`, `2000` on `outline`/`tools` w/ `--full`/`--out`) | Maximum matching steps to return. |
-| `--summary` / `--outline` | `(none)` | `false` | Print compact 1-line timeline bullets with `[ERROR]`, `[spill: steps/<N>]`, and `[tools: ...]` tags (or compact `{ step_index, type, role, created_at, status, summary }` items with `--json`); `--full` unlocks the `512 KB` / `500`-step budget while keeping individual bullets compact unless `--full-args` is passed. |
+| `--summary` / `--outline` | `(none)` | `false` | Print compact 1-line timeline bullets with `[ERROR]`, `[spill: steps/<N>]`, and `[tools: ...]` tags (or compact `{ step_index, type, role, created_at, status, summary }` items with `--json`); `--full` enables the `512 KB` / `500`-step budget while keeping individual bullets compact unless `--full-args` is passed. |
 | `--include-tools` | `(none)` | `false` (`true` on `grep`/`search`/`find`/`tools`) | Search and display tool call names and arguments. |
 | `--full-args` | `(none)` | `false` | Print full tool call arguments (unclamping `LARGE_BODY_ARG_KEYS` when combined with `--full`). |
 | `--field` | `<spec>` | `all` (`tool_args` on `tools`) | Project a single field: `content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`. |
@@ -130,7 +130,7 @@ agy-context transcript outline 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --full --out
 
 **Usage:** `agy-context transcript step [<N|N,M|N-M|N..M>] [<id>] [options]`
 
-JSON slices use the same normalized values as unsliced projections. Batch pages and continuation cursors follow the serialized UTF-8 byte budget. Present tool argument values must be strings, including when selected steps fall beyond the first page. Content projections preserve `truncated_fields` when the source marks the content as truncated.
+JSON slices use the same normalized values as unsliced projections. Batch pages and continuation cursors follow the serialized UTF-8 byte budget. When line-slicing `--field tool_args:<Key> --json`, present tool argument values must be strings, including when selected steps fall beyond the first page. Content projections preserve `truncated_fields` when the source marks the content as truncated.
 
 Extracts untruncated fields from `transcript_full.jsonl` (falling back to normalized `transcript.jsonl` records when needed) for a single step, a comma-separated list of steps, or a step range, with optional line slicing across every `--field` mode. Rendered Markdown and JSON outputs normalize `\r\n`/`\r` line endings and collapse excess blank lines, trim `<thinking>` trailing newlines before `>` quoting, strip leading duplicate `Created At:`/`Completed At:` headers on non-dialogue steps (including immediately after hook-rewrite or spillover truncation notices while preserving those notices, exit-code lines, and spillover URLs), pretty-print bounded (`<= 64 KB`) single-line JSON outputs in Markdown content renders (including `--field content` and `--full`), and decode compact `transcript.jsonl` `tool_calls[].args` encodings (gated strictly on compact-sourced steps). JSON output (`--json`) is deduplicated: `--field all` emits `step` (`steps[].step` in batch mode), while projected fields emit only `data` (`steps[].data` in batch mode) without repeating raw steps or a duplicate top-level `data` array.
 
@@ -159,9 +159,9 @@ agy-context transcript step --step 42 --full --out ./step-42.md
 ## 5. `agy-context transcript list`
 
 - **Alias:** `ls`
-- **Usage:** `agy-context transcript list [--limit <N>] [--parent <id>] [--lineage] [--json]`
+- **Usage:** `agy-context transcript list [--limit <N>] [--parent <uuid|current>] [--lineage] [--json]`
 
-Lists recent conversation directories across Antigravity brain roots (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-ide/brain`) containing a `.system_generated/logs/transcript.jsonl` (or `transcript_full.jsonl`) file, sorted newest-first by modification time (`mtime`). Pass `--lineage` to display `sessionKind`, `stepCount`, `parentConvId`, and `@rosterName`, or `--parent <id>` to filter strictly to children of a parent session. Disabled when the caller is restricted by a `self-only` or `deny` parent access policy.
+Lists recent conversation directories across Antigravity brain roots (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-ide/brain`) containing a `.system_generated/logs/transcript.jsonl` (or `transcript_full.jsonl`) file, sorted newest-first by modification time (`mtime`). Pass `--lineage` to display `sessionKind`, `stepCount`, `parentConvId`, and `@rosterName`, or `--parent <uuid|current>` to filter strictly to children of a parent session. Disabled when the caller is restricted by a `self-only` or `deny` parent access policy.
 
 ```bash
 agy-context transcript ls --limit 5
@@ -206,7 +206,7 @@ Manages parent transcript access policies for child subagents (`define_subagent`
 | :--- | :---: | :---: | :--- |
 | `--status` / `status` | `(none)` | Default if no flags | Show active policy mode, owner session ID, allow/deny lists, remaining TTL, and recent `launchRestrictions`. |
 | `--off` / `--deny-children` / `off` | `(none)` | `false` | Set cohort default mode to `deny` for all child sessions. |
-| `--on` / `--reset` / `on` / `reset` | `(none)` | `false` | Clear the caller's parent CLI policy (`policies[ownerId]`) and restore `open` cohort default; child Tier 4 launch directives stay enforced and visible under `launchRestrictions`. |
+| `--on` / `--reset` / `on` / `reset` | `(none)` | `false` | Clear the caller's parent CLI policy (`policies[ownerId]`) and restore `open` cohort default; child Tier 4 launch directives stay enforced and visible under `launchRestrictions`. `--reset` cannot clear a corrupt `transcript-access.json` file; stop active writers and repair or delete the file manually. |
 | `--self-only` / `self-only` | `(none)` | `false` | Restrict children to their own `--id <callerConvId>` transcript (`list`/`ls` and `--file` blocked). |
 | `--mode` | `open \| allowlist \| self-only \| deny` | `open` | Set explicit cohort default mode. |
 | `--allow` | `<id,@roster*...>` | `(none)` | Comma-separated allowed conversation IDs or `@roster*` prefix globs (switches `open` to `allowlist`). |
@@ -242,3 +242,5 @@ Checking Agy-Context-Saver installation status...
 - Transcript Access Policy: OPEN (default)   # or OPEN (parent CLI policy) | Recent launch-restricted children: ... when Tier 4 child locks are active
 Overall Status: HEALTHY & ACTIVE
 ```
+
+When the policy store is readable but scanning launch-restricted child session files fails, `Transcript Access Policy` preserves the readable policy status (for example `DENY (owner: <convId>)` or `OPEN (parent CLI policy)`) and appends `| Launch restrictions: UNAVAILABLE (<reason>)`. When `<stateDir>/transcript-access.json` itself is corrupt or unreadable, it reports `UNAVAILABLE (policy state: <reason>)`.
