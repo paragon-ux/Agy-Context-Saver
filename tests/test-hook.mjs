@@ -1645,6 +1645,15 @@ console.log("\n--- Group H: Multi-Root, Lineage Chunking, Cross-Swarm Isolation 
     assert.equal(sharedCoreLineage.parentConvId, pA);
     assert.equal(sharedCoreLineage.rosterName, "audit-live");
     assert.equal(sharedCoreLineage.launchDirective, "allow");
+    const brainParent = path.dirname(cliBrainRoot);
+    const aliasRoot = path.join(cliProfile, "lineage-alias");
+    fs.symlinkSync(brainParent, aliasRoot, process.platform === "win32" ? "junction" : "dir");
+    const aliasedTranscript = path.join(aliasRoot, path.relative(brainParent, liveBoardTrPath));
+    assert.deepEqual(inspectTranscriptLineageFromFile(aliasedTranscript), sharedCoreLineage,
+      "Lineage must accept an alias above the selected brain root");
+    const otherExpectedPath = path.join(fs.realpathSync.native(cliBrainRoot), cliRestricted, ".system_generated", "logs", "transcript.jsonl");
+    assert.equal(inspectTranscriptLineageFromFile(aliasedTranscript, { expectedPath: otherExpectedPath }).lineageStatus,
+      "indeterminate", "A legitimate root alias must not override the expected transcript");
     const hookBoardWorkerRes = runHook(
       {
         conversationId: liveBoardWorker,
