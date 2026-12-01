@@ -36,7 +36,7 @@ import {
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
 import { findGoverningPolicyForCaller } from "../lib/access-policy.mjs";
-import { isProtectedInternalOutPath } from "../lib/path-guards.mjs";
+import { isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, realOrNull } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
 import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
@@ -877,6 +877,13 @@ try {
       assert.equal(byConv.has(unrelatedChild), false);
 
       const countLog = path.join(brainDir, swarmChildA, ".system_generated", "logs", "transcript.jsonl");
+      const ordinaryRealpath = fs.realpathSync;
+      const canonicalLog = normalizeWinDevicePath(ordinaryRealpath.native(countLog));
+      try {
+        fs.realpathSync = Object.assign(() => { throw new Error("Unexpected ordinary realpath"); }, { native: ordinaryRealpath.native });
+        assert.equal(realOrNull(countLog), canonicalLog);
+        assert.equal(isContainedInDir(canonicalLog, brainDir), true);
+      } finally { fs.realpathSync = ordinaryRealpath; }
       const countBefore = fs.readFileSync(countLog);
       try {
         fs.appendFileSync(countLog, JSON.stringify({ content: "x".repeat(3 * 1024 * 1024) }) + "\n \t\n{}");
