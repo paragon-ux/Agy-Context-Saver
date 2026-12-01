@@ -182,9 +182,12 @@ function detectCliShims() {
 }
 
 function inspectJsonObject(filePath, label) {
-  if (!fs.existsSync(filePath)) return { exists: false, data: null, error: null };
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const opened = openRegularFile(filePath);
+    if (!opened) return { exists: false, data: null, error: null };
+    let raw;
+    try { raw = fs.readFileSync(opened.fd, "utf8"); }
+    finally { fs.closeSync(opened.fd); }
     if (!raw.trim()) return { exists: true, data: null, error: `${label} is empty` };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -192,7 +195,8 @@ function inspectJsonObject(filePath, label) {
     }
     return { exists: true, data: parsed, error: null };
   } catch (err) {
-    return { exists: true, data: null, error: `${label} contains malformed JSON (${err.message})` };
+    const reason = err instanceof SyntaxError ? "contains malformed JSON" : "is invalid or unreadable";
+    return { exists: true, data: null, error: `${label} ${reason} (${err.message})` };
   }
 }
 
@@ -448,7 +452,7 @@ export function detectExistingInstallation(options = {}) {
     configEnabled;
 
   let transcriptAccess;
-  try { transcriptAccess = formatTranscriptAccessStatus(); }
+  try { transcriptAccess = formatTranscriptAccessStatus(null, { allowUnavailableLaunchScan: true }); }
   catch (error) {
     transcriptAccess = { available: false, error: error.message, launchRestrictionsError: error.launchRestrictionsError };
   }
@@ -1153,12 +1157,14 @@ export function runStatus(options = {}) {
   ].filter(Boolean);
   const ta = existing.details.transcriptAccess;
   const lr = ta.launchRestrictions;
-  const lrNote = lr?.restrictedCount > 0
-    ? ` | Recent launch-restricted children: ${lr.restrictedCount} (${lr.denyCount} deny, ${lr.selfOnlyCount} self-only; launch directives remain in effect)`
-    : "";
+  const lrNote = ta.launchRestrictionsError
+    ? ` | Launch restrictions: UNAVAILABLE (${ta.launchRestrictionsError})`
+    : lr?.restrictedCount > 0
+      ? ` | Recent launch-restricted children: ${lr.restrictedCount} (${lr.denyCount} deny, ${lr.selfOnlyCount} self-only; launch directives remain in effect)`
+      : "";
   const policyStatus = ta.available === false
     ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
-    : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
+    : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (ta.launchRestrictionsError || lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
 
   log("Checking Agy-Context-Saver installation status...\n");
   log(`- Native Plugin Link: ${pluginNote}`);

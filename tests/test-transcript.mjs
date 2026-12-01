@@ -1984,7 +1984,7 @@ try {
       const malformedSession = writeStateFile("agy-session-malformed-99.json", "{broken json");
       try {
         assert.throws(() => formatTranscriptAccessStatus(), SyntaxError);
-        assert.match(runCli(["status"]).stdout, /Transcript Access Policy: UNAVAILABLE \(launch restrictions:/);
+        assert.match(runCli(["status"]).stdout, /Transcript Access Policy: OPEN \(parent CLI policy\) \| Launch restrictions: UNAVAILABLE \(/);
         const ownerEnv = { ...testEnv, GEMINI_CONVERSATION_ID: coordA };
         for (const [flag, mode] of [["--off", "deny"], ["--reset", "open"]]) {
           recordTranscriptHookGrant({ callerConvId: coordA, subcommand: "access", isMutation: true });
@@ -1999,6 +1999,7 @@ try {
           assert.equal(text.status, 0, text.stderr);
           assert.match(text.stdout, /Launch restrictions: UNAVAILABLE/);
           assert.doesNotMatch(text.stdout, /all sessions permitted/);
+          assert.ok(runCli(["status"]).stdout.includes(`Transcript Access Policy: ${mode === "deny" ? `DENY (owner: ${coordA})` : "OPEN (parent CLI policy)"} | Launch restrictions: UNAVAILABLE (`));
           const stored = JSON.parse(fs.readFileSync(path.join(l46StateDir, "transcript-access.json"), "utf8"));
           assert.equal(stored.policies[coordA]?.mode, mode === "deny" ? mode : undefined);
           assert.equal(fs.readFileSync(malformedSession, "utf8"), "{broken json");

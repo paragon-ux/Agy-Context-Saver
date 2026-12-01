@@ -58,7 +58,7 @@ try {
     pluginDest,
     pluginHookScriptNormalized,
     destHook,
-    hooksJsonPath,
+    hooksJsonPath, configJsonPath,
     hooksBakPath,
     legacyHooksBakPath,
     mcpJsonPath,
@@ -111,13 +111,16 @@ try {
   const linkedHooks = hooksJsonPath + ".linked";
   const savedHooks = fs.readFileSync(hooksJsonPath);
   fs.renameSync(hooksJsonPath, linkedHooks);
+  let hookSym = false;
   try {
-    try { fs.symlinkSync(linkedHooks, hooksJsonPath, "file"); }
+    try { fs.symlinkSync(linkedHooks, hooksJsonPath, "file"); hookSym = true; }
     catch (error) {
       if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(error.code)) throw error;
       console.log("File symlink checks skipped on this unprivileged Windows host");
     }
-    if (fs.lstatSync(hooksJsonPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (hookSym) {
+      assert.equal(detectExistingInstallation({ silent: true }).isComplete, false);
+      assert.match(detectExistingInstallation({ silent: true }).details.hook.error, /hooks\.json is invalid or unreadable.*Expected regular file/);
       const refusal = (error) => error.message.includes(hooksJsonPath) && /Expected regular file/.test(error.message);
       const shim = path.join(antigravityBinDir, process.platform === "win32" ? "agy-context.cmd" : "agy-context");
       for (const operation of [runInstall, runUninstall, runRestoreBackups]) await assert.rejects(operation({ silent: true }), refusal);
@@ -125,13 +128,26 @@ try {
       assert.equal(fs.existsSync(pluginHookScriptNormalized), true);
       assert.equal(fs.existsSync(shim), true);
       fs.unlinkSync(linkedHooks);
+      assert.match(detectExistingInstallation({ silent: true }).details.hook.error, /Expected regular file/);
       await assert.rejects(runInstall({ silent: true }), refusal);
       assert.equal(fs.readlinkSync(hooksJsonPath), linkedHooks);
     }
   } finally {
-    if (fs.lstatSync(hooksJsonPath, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(hooksJsonPath);
+    if (hookSym) fs.unlinkSync(hooksJsonPath);
     fs.writeFileSync(hooksJsonPath, savedHooks);
   }
+  if (hookSym) {
+    fs.writeFileSync(linkedHooks, '{"plugins":{"agy-context-saver":{"enabled":true}}}');
+    fs.symlinkSync(linkedHooks, configJsonPath, "file");
+    try {
+      const st = detectExistingInstallation({ silent: true });
+      assert.equal(st.isComplete, false);
+      assert.match(st.details.config.error, /config\.json is invalid or unreadable.*Expected regular file/);
+      await assert.rejects(runInstall({ checkOnly: true, silent: true }), /Expected regular file/);
+    } finally { fs.rmSync(configJsonPath, { force: true }); fs.rmSync(linkedHooks, { force: true }); }
+  }
+  try { fs.mkdirSync(configJsonPath); assert.match(detectExistingInstallation({ silent: true }).details.config.error, /Expected regular file/); }
+  finally { fs.rmSync(configJsonPath, { recursive: true, force: true }); }
   // --- 2. Clean Uninstallation Verification ---
   console.log("\n--- 2. Clean Uninstallation Verification ---");
   const { getStateDir } = await import("../scripts/state-dir.mjs");
