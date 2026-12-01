@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setupHermeticTestEnv, createRtkShim, prependToPath, withEnvPath } from "./helpers/hermetic-fixture.mjs";
-import { getStateDir } from "../scripts/state-dir.mjs";
+import { getCanonicalStateDir, getStateDir } from "../scripts/state-dir.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -3467,9 +3467,9 @@ console.log("\n--- Group M: Wave 1 Parallel Lock Concurrency, Stateless Fast-Pat
   assert.equal(afterParallel.taskBackoff["task-par-2"]?.pollCount, 1, "Parallel write must preserve task-par-2 state");
   assert.equal(afterParallel.taskBackoff["task-par-3"]?.pollCount, 2, "Parallel write must preserve task-par-3 state");
   assert.equal(afterParallel.recentHookCalls, undefined, "Decision A2: recentHookCalls must not be written");
-  assert.equal(fs.existsSync(path.join(stateDir, `agy-session-${concConv}.lock`)), false, "Session lockfile must be cleaned up on exit");
+  const lock = path.join(getCanonicalStateDir(), `agy-session-${concConv}.lock`);
+  assert.equal(fs.existsSync(lock), false, "Session lockfile must be cleaned up on exit");
   const { withStateLock } = await import("../lib/path-guards.mjs");
-  const lock = path.join(stateDir, `agy-session-${concConv}.lock`);
   withStateLock(lock, () => {
     const before = fs.readFileSync(concSessionPath);
     const old = new Date(Date.now() - 7000);
@@ -3478,7 +3478,7 @@ console.log("\n--- Group M: Wave 1 Parallel Lock Concurrency, Stateless Fast-Pat
       name: "run_command", args: { CommandLine: "echo locked" }
     } });
     assert.equal(busy.decision, "deny");
-    assert.ok(busy.reason.includes(lock));
+    assert.ok(busy.reason.includes(lock), `Expected lock path ${lock} in denial: ${busy.reason}`);
     assert.match(busy.reason, /confirm all relevant writers have stopped/);
     assert.deepEqual(fs.readFileSync(concSessionPath), before);
     assert.equal(fs.existsSync(lock), true);
