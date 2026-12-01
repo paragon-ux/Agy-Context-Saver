@@ -11,6 +11,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const hookScript = path.resolve(repoRoot, "scripts/execution-guard-hook.mjs");
 const hooksJsonFile = path.resolve(repoRoot, "hooks.json");
+delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+delete process.env.GEMINI_CONVERSATION_ID;
 
 const hermetic = await setupHermeticTestEnv({ installProfile: false, forceShim: true, shimVersion: "1.1.0" });
 const stateDir = getStateDir();
@@ -4642,6 +4644,21 @@ console.log("\n--- Group Q: Wave 3 Hardening & Bug-Fix Regressions ---");
       "deny",
       "Finding #7 + Round 2 CodeContent fix: restricted child write_to_file with CodeContent reading transcript.jsonl must deny"
     );
+
+    for (const CommandLine of ["ANTIGRAVITY_CONVERSATION_ID=other echo test", "unset ANTIGRAVITY_CONVERSATION_ID", "env -u ANTIGRAVITY_CONVERSATION_ID echo test"]) {
+      const result = runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "run_command", args: { CommandLine } } });
+      assert.equal(result.decision, "deny", CommandLine);
+      assert.match(result.reason, /environment variables/i);
+    }
+    assert.equal(runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "write_to_file", args: {
+      TargetFile: "scratch/identity.mjs", CodeContent: 'delete process.env.ANTIGRAVITY_CONVERSATION_ID;'
+    } } }).decision, "deny", "Native identity is protected in child scripts");
+    for (const CommandLine of ["GEMINI_CONVERSATION_ID=other printf '%s' ok", "env -u ANTIGRAVITY_CONVERSATION_ID Write-Output ok"]) {
+      assert.equal(runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "run_command", args: { CommandLine } } }).decision, "deny", CommandLine);
+    }
+    for (const CommandLine of ["FOO=1 echo 'ANTIGRAVITY_CONVERSATION_ID=other .system_generated'", "TZ=UTC printf '%s\\n' 'GEMINI_CONVERSATION_ID=x transcript.jsonl'", "NO_COLOR=1 Write-Output 'unset ANTIGRAVITY_CONVERSATION_ID'"]) {
+      assert.equal(runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "run_command", args: { CommandLine } } }).decision, "allow", CommandLine);
+    }
 
     // Q.5: Finding #1 - Direct mutation of ~/.gemini/config/node.cmd denied
     assert.equal(

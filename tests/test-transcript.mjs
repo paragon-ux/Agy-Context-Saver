@@ -43,6 +43,8 @@ import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cliScript = path.resolve(__dirname, "../bin/agy-context.mjs");
+delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+delete process.env.GEMINI_CONVERSATION_ID;
 
 const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-transcript-test-"));
 const brainDir = path.join(tempHome, ".gemini", "antigravity", "brain");
@@ -504,7 +506,7 @@ try {
 
     // 2. Parent sets mode=deny via PreToolUse mutation grant
     recordTranscriptHookGrant({ callerConvId: "parent-owner", subcommand: "access", mode: "open", isMutation: true });
-    const lockRes = runCli(["transcript", "access", "--off", "--json"]);
+    const lockRes = runCli(["transcript", "access", "--off", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: "parent-owner" });
     assert.equal(lockRes.status, 0, "Authorized parent transcript access --off must succeed");
     const lockJson = JSON.parse(lockRes.stdout);
     assert.equal(lockJson.mode, "deny");
@@ -608,7 +610,7 @@ try {
 
     // 6. Parent resets policy back to OPEN
     recordTranscriptHookGrant({ callerConvId: "parent-owner", subcommand: "access", mode: "open", isMutation: true });
-    const unlockRes = runCli(["transcript", "access", "--on", "--json"]);
+    const unlockRes = runCli(["transcript", "access", "--on", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: "parent-owner" });
     assert.equal(unlockRes.status, 0, "Authorized parent transcript access --on must succeed");
     const unlockJson = JSON.parse(unlockRes.stdout);
     assert.equal(unlockJson.mode, "open");
@@ -3214,6 +3216,24 @@ try {
       assert.equal(badStep.isError, true);
       const survivingRead2 = await readTranscript({ conversationId: t4Parent, lastTurns: 1 });
       assert.ok(!survivingRead2.isError, "Internal export/step error paths must pass { subcommand } and never steal a pending read grant");
+
+      const nativeChild = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: t4Child };
+      const readParent = ["transcript", "read", "--id", t4Parent, "--json"];
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "read", targetConvId: t4Parent, mode: "open" });
+      for (const env of [nativeChild, { ...nativeChild, GEMINI_CONVERSATION_ID: t4Parent },
+        { ...nativeChild, ANTIGRAVITY_CONVERSATION_ID: "../invalid" }]) {
+        assert.notEqual(runCli(readParent, env).status, 0, "Unverified native identity must not authorize reading");
+        assert.notEqual(runCli(["transcript", "access", "--reset"], env).status, 0);
+      }
+      assert.equal(runCli(readParent).status, 0, "Rejected identities must not consume the parent's grant");
+      fs.writeFileSync(t4ChildState, JSON.stringify({ lineage: { parentConvId: t4Parent, isChildSession: true, launchDirective: "self-only" } }));
+      for (const env of [nativeChild, { ...nativeChild, GEMINI_CONVERSATION_ID: t4Child }]) {
+        recordTranscriptHookGrant({ callerConvId: t4Child, subcommand: "read", targetConvId: t4Child, mode: "self-only" });
+        const current = runCli(["transcript", "read", "--id", "current", "--json"], env);
+        assert.equal(current.status, 0, current.stderr);
+        assert.equal(JSON.parse(current.stdout).convId, t4Child);
+        assert.notEqual(runCli(["transcript", "read", "--id", "current"], env).status, 0, "Native grant is single-use");
+      }
     } finally {
       if (prevEnvConv !== undefined) process.env.GEMINI_CONVERSATION_ID = prevEnvConv;
       try { fs.unlinkSync(t4ChildState); } catch {}
@@ -3635,6 +3655,11 @@ try {
     });
     assert.equal(parentCurHealth.status, 0, parentCurHealth.stderr);
     assert.equal(JSON.parse(parentCurHealth.stdout).parentFilter, cohortParent);
+    for (const sub of ["list", "health"]) {
+      const native = runCli(["transcript", sub, "--parent", "current", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: cohortParent });
+      assert.equal(native.status, 0, native.stderr);
+      assert.equal(JSON.parse(native.stdout).parentFilter, cohortParent);
+    }
 
     // Validation error checks for cohort health
     for (const badArgs of [
