@@ -1304,6 +1304,36 @@ console.log("\n--- Group H: Multi-Root, Lineage Chunking, Cross-Swarm Isolation 
     // ACS-RUN-004: Cross-swarm @roster* isolation + 2-hop ancestor lock inheritance
     runHook({ conversationId: pA, toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript access --allow @audit-*" } } });
     spawnSync(process.execPath, [path.resolve(repoRoot, "bin/agy-context.mjs"), "transcript", "access", "--allow", "@audit-*"], { encoding: "utf-8", env: process.env });
+    const hookOwn = (id) => runHook({ conversationId: id, toolCall: {
+      name: "run_command", args: { CommandLine: `agy-context transcript read --id ${id}` }
+    } });
+    const cliOwn = (id) => spawnSync(process.execPath, [path.join(repoRoot, "bin/agy-context.mjs"), "transcript", "read", "--id", id, "--json"],
+      { encoding: "utf-8", env: { ...process.env, GEMINI_CONVERSATION_ID: id } });
+    const writeCohortChild = (id, parent) => writeTr(id, [
+      { step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE",
+        content: `[Message] timestamp=2026-11-16T00:00:05Z sender=${parent} priority=MESSAGE_PRIORITY_HIGH content=Assigned ${id}` },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: `Report from ${id}` }
+    ]);
+    const nestedB = "nested-open-cohort-b";
+    writeCohortChild(nestedB, auditB);
+    for (const id of [auditB, nestedB]) {
+      const allowed = hookOwn(id);
+      assert.equal(allowed.decision, "allow", allowed.reason);
+      const read = cliOwn(id);
+      assert.equal(read.status, 0, read.stderr);
+      assert.equal(JSON.parse(read.stdout).convId, id);
+      assert.notEqual(cliOwn(id).status, 0, "An unrelated cohort grant is still single-use");
+    }
+    assert.equal(hookOwn(bigChildA).decision, "deny");
+    assert.notEqual(cliOwn(bigChildA).status, 0);
+    writeTr("invalid-cohort-root", [{ step_index: 0, type: "PLANNER_RESPONSE", content: "No host lineage" }]);
+    writeCohortChild("cycle-cohort-parent", "cycle-cohort-child");
+    for (let i = 0; i < 8; i++) writeCohortChild(`deep-cohort-${i}`, i === 7 ? pB : `deep-cohort-${i + 1}`);
+    for (const [id, parent] of [["missing-root-child", "missing-cohort-root"], ["invalid-root-child", "invalid-cohort-root"],
+      ["cycle-cohort-child", "cycle-cohort-parent"], ["depth-root-child", "deep-cohort-0"]]) {
+      writeCohortChild(id, parent);
+      assert.equal(hookOwn(id).decision, "deny", `Unresolved ancestry for ${id} must remain closed`);
+    }
     runHook({ conversationId: pB, toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript access --off" } } });
     spawnSync(process.execPath, [path.resolve(repoRoot, "bin/agy-context.mjs"), "transcript", "access", "--off"], { encoding: "utf-8", env: process.env });
 

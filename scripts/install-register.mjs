@@ -447,6 +447,12 @@ export function detectExistingInstallation(options = {}) {
     !configCorrupt &&
     configEnabled;
 
+  let transcriptAccess;
+  try { transcriptAccess = formatTranscriptAccessStatus(); }
+  catch (error) {
+    transcriptAccess = { available: false, error: error.message, launchRestrictionsError: error.launchRestrictionsError };
+  }
+
   return {
     isInstalled,
     isComplete,
@@ -479,14 +485,18 @@ export function detectExistingInstallation(options = {}) {
       mcp,
       config: { corrupt: configCorrupt, error: configError, enabled: configEnabled },
       rtk: rtkInfo,
-      transcriptAccess: formatTranscriptAccessStatus()
+      transcriptAccess
     }
   };
 }
 
 export function parseAndValidateJsonConfig(filePath, configName) {
-  if (!fs.existsSync(filePath)) return null;
-  const content = fs.readFileSync(filePath, "utf-8");
+  const opened = openRegularFile(filePath);
+  if (!opened) return null;
+  let content;
+  try {
+    content = fs.readFileSync(opened.fd, "utf-8");
+  } finally { fs.closeSync(opened.fd); }
   let parsed;
   try {
     parsed = JSON.parse(content);
@@ -1141,11 +1151,14 @@ export function runStatus(options = {}) {
     hook.legacyHookPresent ? "legacy 'execution-guard' in global hooks.json" : "",
     hook.legacyMirrorPresent ? `legacy standalone mirror at ${destHook}` : ""
   ].filter(Boolean);
-  const ta = existing.details.transcriptAccess || formatTranscriptAccessStatus();
+  const ta = existing.details.transcriptAccess;
   const lr = ta.launchRestrictions;
   const lrNote = lr?.restrictedCount > 0
     ? ` | Recent launch-restricted children: ${lr.restrictedCount} (${lr.denyCount} deny, ${lr.selfOnlyCount} self-only; launch directives remain in effect)`
     : "";
+  const policyStatus = ta.available === false
+    ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
+    : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
 
   log("Checking Agy-Context-Saver installation status...\n");
   log(`- Native Plugin Link: ${pluginNote}`);
@@ -1154,7 +1167,7 @@ export function runStatus(options = {}) {
   log(`- RTK Command Optimizer (>= 1.1.0): ${rtk ? `INSTALLED (${rtk.version})` : "MISSING"}`);
   log(`- MCP Cleanup: ${mcp.corrupt ? `CORRUPT (${mcp.error})` : mcp.clean ? "CLEAN (0 duplicate MCP configs/schemas)" : `${mcp.duplicateCount} legacy MCP config/schema entries present`}`);
   log(`- Plugin Enabled (config.json): ${config.corrupt ? `CORRUPT (${config.error})` : config.enabled ? "ENABLED" : "DISABLED"}`);
-  log(`- Transcript Access Policy: ${ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)")}${lrNote}`);
+  log(`- Transcript Access Policy: ${policyStatus}${lrNote}`);
 
   const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt;
   const overallLabel = existing.isComplete

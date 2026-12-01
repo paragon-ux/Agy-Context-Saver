@@ -108,6 +108,30 @@ try {
   assert.deepEqual(remainingMcpDirs, ["foreign-server"], "All agy-context-saver* schema dirs must be swept while keeping foreign-server");
   console.log("✓ ACS-HOOK-11 sweep removed all duplicate agy-context-saver* configs/schemas and legacy hooks while preserving foreign entries");
 
+  const linkedHooks = hooksJsonPath + ".linked";
+  const savedHooks = fs.readFileSync(hooksJsonPath);
+  fs.renameSync(hooksJsonPath, linkedHooks);
+  try {
+    try { fs.symlinkSync(linkedHooks, hooksJsonPath, "file"); }
+    catch (error) {
+      if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(error.code)) throw error;
+      console.log("File symlink checks skipped on this unprivileged Windows host");
+    }
+    if (fs.lstatSync(hooksJsonPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      const refusal = (error) => error.message.includes(hooksJsonPath) && /Expected regular file/.test(error.message);
+      const shim = path.join(antigravityBinDir, process.platform === "win32" ? "agy-context.cmd" : "agy-context");
+      for (const operation of [runInstall, runUninstall, runRestoreBackups]) await assert.rejects(operation({ silent: true }), refusal);
+      assert.deepEqual(fs.readFileSync(linkedHooks), savedHooks);
+      assert.equal(fs.existsSync(pluginHookScriptNormalized), true);
+      assert.equal(fs.existsSync(shim), true);
+      fs.unlinkSync(linkedHooks);
+      await assert.rejects(runInstall({ silent: true }), refusal);
+      assert.equal(fs.readlinkSync(hooksJsonPath), linkedHooks);
+    }
+  } finally {
+    if (fs.lstatSync(hooksJsonPath, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(hooksJsonPath);
+    fs.writeFileSync(hooksJsonPath, savedHooks);
+  }
   // --- 2. Clean Uninstallation Verification ---
   console.log("\n--- 2. Clean Uninstallation Verification ---");
   const { getStateDir } = await import("../scripts/state-dir.mjs");

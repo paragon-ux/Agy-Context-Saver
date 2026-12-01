@@ -1984,6 +1984,26 @@ try {
       const malformedSession = writeStateFile("agy-session-malformed-99.json", "{broken json");
       try {
         assert.throws(() => formatTranscriptAccessStatus(), SyntaxError);
+        assert.match(runCli(["status"]).stdout, /Transcript Access Policy: UNAVAILABLE \(launch restrictions:/);
+        const ownerEnv = { ...testEnv, GEMINI_CONVERSATION_ID: coordA };
+        for (const [flag, mode] of [["--off", "deny"], ["--reset", "open"]]) {
+          recordTranscriptHookGrant({ callerConvId: coordA, subcommand: "access", isMutation: true });
+          const result = runCli(["transcript", "access", flag, "--json"], ownerEnv);
+          assert.equal(result.status, 0, result.stderr);
+          const status = JSON.parse(result.stdout);
+          assert.equal(status.mode, mode);
+          assert.equal(status.launchRestrictions, null);
+          assert.ok(status.launchRestrictionsError);
+          recordTranscriptHookGrant({ callerConvId: coordA, subcommand: "access", isMutation: true });
+          const text = runCli(["transcript", "access", flag], ownerEnv);
+          assert.equal(text.status, 0, text.stderr);
+          assert.match(text.stdout, /Launch restrictions: UNAVAILABLE/);
+          assert.doesNotMatch(text.stdout, /all sessions permitted/);
+          const stored = JSON.parse(fs.readFileSync(path.join(l46StateDir, "transcript-access.json"), "utf8"));
+          assert.equal(stored.policies[coordA]?.mode, mode === "deny" ? mode : undefined);
+          assert.equal(fs.readFileSync(malformedSession, "utf8"), "{broken json");
+        }
+        assert.notEqual(runCli(["transcript", "list", "--json"], { ...ownerEnv, GEMINI_CONVERSATION_ID: "malformed-99" }).status, 0);
       } finally { fs.unlinkSync(malformedSession); }
       const outsideSymTarget = path.join(tempHome, "outside-session.json");
       fs.writeFileSync(outsideSymTarget, JSON.stringify({ lastSeenTime: nowMs, lineage: { isChildSession: true, parentConvId: coordA, launchDirective: "deny" } }));
