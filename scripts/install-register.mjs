@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver Registration & Installation Engine (v2.2.1)
+ * Agy-Context-Saver Registration & Installation Engine (v2.2.2)
  * Zero-delay cross-platform installer with CLI-first shim provisioning,
  * unified hook registration, and legacy MCP retirement/sweep.
  *
@@ -12,6 +12,7 @@
  * - Supports silent mode and CLI flags: --check, uninstall, status, --restore-backups, --allow-degraded
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,6 +28,7 @@ import {
 } from "./provision-rtk.mjs";
 import { getStateDir, removeLegacyTmpState } from "./state-dir.mjs";
 import { formatTranscriptAccessStatus } from "../lib/access-policy.mjs";
+import { openRegularFile, writeAtomicFile } from "../lib/path-guards.mjs";
 
 export { isManagedShimFile, isManagedShimFile as isManagedAgyShimFile };
 export const MIN_NODE_MAJOR = 22;
@@ -54,9 +56,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const PACKAGE_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.2.1";
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.2.2";
   } catch {
-    return "2.2.1";
+    return "2.2.2";
   }
 })();
 
@@ -180,9 +182,12 @@ function detectCliShims() {
 }
 
 function inspectJsonObject(filePath, label) {
-  if (!fs.existsSync(filePath)) return { exists: false, data: null, error: null };
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const opened = openRegularFile(filePath);
+    if (!opened) return { exists: false, data: null, error: null };
+    let raw;
+    try { raw = fs.readFileSync(opened.fd, "utf8"); }
+    finally { fs.closeSync(opened.fd); }
     if (!raw.trim()) return { exists: true, data: null, error: `${label} is empty` };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -190,7 +195,8 @@ function inspectJsonObject(filePath, label) {
     }
     return { exists: true, data: parsed, error: null };
   } catch (err) {
-    return { exists: true, data: null, error: `${label} contains malformed JSON (${err.message})` };
+    const reason = err instanceof SyntaxError ? "contains malformed JSON" : "is invalid or unreadable";
+    return { exists: true, data: null, error: `${label} ${reason} (${err.message})` };
   }
 }
 
@@ -228,19 +234,20 @@ function findLegacyMcpArtifacts() {
  * Atomically write file via temp + rename only if content has changed, eliminating disk churn and partial-write truncation.
  */
 export async function safeWriteFileIfChanged(targetPath, newContent) {
-  try {
-    if (fs.existsSync(targetPath) && (await fsPromises.readFile(targetPath, "utf-8")) === newContent) {
-      return false;
-    }
-  } catch {}
-  const tmpPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    await fsPromises.writeFile(tmpPath, newContent, "utf-8");
-    await fsPromises.rename(tmpPath, targetPath);
-  } catch (err) {
-    try { await fsPromises.unlink(tmpPath); } catch {}
-    throw err;
+  const opened = openRegularFile(targetPath);
+  let mode = 0o600;
+  if (opened) {
+    try {
+      const content = fs.readFileSync(opened.fd, "utf8");
+      const after = fs.lstatSync(targetPath, { bigint: true });
+      const { stat } = opened;
+      if (!after.isFile() || after.dev !== stat.dev || after.ino !== stat.ino ||
+          after.mtimeNs !== stat.mtimeNs || after.size !== stat.size) throw new Error(`Installer target changed: ${targetPath}`);
+      if (content === newContent) return false;
+      mode = Number(stat.mode & 0o777n);
+    } finally { fs.closeSync(opened.fd); }
   }
+  writeAtomicFile(targetPath, newContent, mode);
   return true;
 }
 
@@ -444,6 +451,12 @@ export function detectExistingInstallation(options = {}) {
     !configCorrupt &&
     configEnabled;
 
+  let transcriptAccess;
+  try { transcriptAccess = formatTranscriptAccessStatus(null, { allowUnavailableLaunchScan: true }); }
+  catch (error) {
+    transcriptAccess = { available: false, error: error.message, launchRestrictionsError: error.launchRestrictionsError };
+  }
+
   return {
     isInstalled,
     isComplete,
@@ -476,14 +489,18 @@ export function detectExistingInstallation(options = {}) {
       mcp,
       config: { corrupt: configCorrupt, error: configError, enabled: configEnabled },
       rtk: rtkInfo,
-      transcriptAccess: formatTranscriptAccessStatus()
+      transcriptAccess
     }
   };
 }
 
 export function parseAndValidateJsonConfig(filePath, configName) {
-  if (!fs.existsSync(filePath)) return null;
-  const content = fs.readFileSync(filePath, "utf-8");
+  const opened = openRegularFile(filePath);
+  if (!opened) return null;
+  let content;
+  try {
+    content = fs.readFileSync(opened.fd, "utf-8");
+  } finally { fs.closeSync(opened.fd); }
   let parsed;
   try {
     parsed = JSON.parse(content);
@@ -747,9 +764,10 @@ export async function runInstall(options = {}) {
   // 0. Pre-flight Validation: Verify configuration directory write access
   try {
     await fsPromises.mkdir(geminiConfigDir, { recursive: true });
-    const probeFile = path.join(geminiConfigDir, `.preflight-${process.pid}.tmp`);
-    await fsPromises.writeFile(probeFile, "ok", "utf-8");
-    await fsPromises.unlink(probeFile);
+    const probeFile = path.join(geminiConfigDir, `.preflight-${process.pid}-${crypto.randomUUID()}.tmp`);
+    const handle = await fsPromises.open(probeFile, "wx", 0o600);
+    try { await handle.writeFile("ok", "utf-8"); }
+    finally { await handle.close(); await fsPromises.unlink(probeFile); }
   } catch (err) {
     throw new Error(
       `Pre-flight check failed: cannot write to Antigravity configuration directory (${geminiConfigDir}): ${err.message}`
@@ -1137,11 +1155,16 @@ export function runStatus(options = {}) {
     hook.legacyHookPresent ? "legacy 'execution-guard' in global hooks.json" : "",
     hook.legacyMirrorPresent ? `legacy standalone mirror at ${destHook}` : ""
   ].filter(Boolean);
-  const ta = existing.details.transcriptAccess || formatTranscriptAccessStatus();
+  const ta = existing.details.transcriptAccess;
   const lr = ta.launchRestrictions;
-  const lrNote = lr?.restrictedCount > 0
-    ? ` | Recent launch-restricted children: ${lr.restrictedCount} (${lr.denyCount} deny, ${lr.selfOnlyCount} self-only; launch directives remain in effect)`
-    : "";
+  const lrNote = ta.launchRestrictionsError
+    ? ` | Launch restrictions: UNAVAILABLE (${ta.launchRestrictionsError})`
+    : lr?.restrictedCount > 0
+      ? ` | Recent launch-restricted children: ${lr.restrictedCount} (${lr.denyCount} deny, ${lr.selfOnlyCount} self-only; launch directives remain in effect)`
+      : "";
+  const policyStatus = ta.available === false
+    ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
+    : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (ta.launchRestrictionsError || lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
 
   log("Checking Agy-Context-Saver installation status...\n");
   log(`- Native Plugin Link: ${pluginNote}`);
@@ -1150,7 +1173,7 @@ export function runStatus(options = {}) {
   log(`- RTK Command Optimizer (>= 1.1.0): ${rtk ? `INSTALLED (${rtk.version})` : "MISSING"}`);
   log(`- MCP Cleanup: ${mcp.corrupt ? `CORRUPT (${mcp.error})` : mcp.clean ? "CLEAN (0 duplicate MCP configs/schemas)" : `${mcp.duplicateCount} legacy MCP config/schema entries present`}`);
   log(`- Plugin Enabled (config.json): ${config.corrupt ? `CORRUPT (${config.error})` : config.enabled ? "ENABLED" : "DISABLED"}`);
-  log(`- Transcript Access Policy: ${ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)")}${lrNote}`);
+  log(`- Transcript Access Policy: ${policyStatus}${lrNote}`);
 
   const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt;
   const overallLabel = existing.isComplete

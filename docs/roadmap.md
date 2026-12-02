@@ -25,7 +25,7 @@
 2. **CLI-first transcript engine (`bin/agy-context.mjs`, `lib/transcript-core.mjs`):**
    - Retired default MCP registration so idle sessions pay zero tool-schema token overhead.
    - Shipped `agy-context transcript` subcommands and aliases (`read`, `query` + `grep`/`search`/`find`/`tools`/`outline`/`summary`, `step` with multi-step ranges `N,M`, `N-M`, `N..M` and `--head`/`--tail`/`--full`, `health` + `stats`/`info`, `list` + `ls`, `access` + `policy`) plus `--field` projection, expanded with `list --parent <uuid> --lineage` and sanitized `export --sanitized` (`dump`).
-   - Registered the `PreToolUse` hook in both plugin `hooks.json` and global `~/.gemini/config/hooks.json` so `/swarm` workers inherit governance automatically.
+   - Registered the `PreToolUse` hook in both plugin `hooks.json` and global `~/.gemini/config/hooks.json` so `/swarm` workers inherit governance automatically (consolidated in v2.2.x to global `~/.gemini/config/hooks.json` with empty `{}` plugin `hooks.json`).
 3. **Parent transcript access governance:**
    - Added `agy-context transcript access` (`--status`, `--off`, `--on`, `--self-only`, `--mode`, `--allow`, `--deny`, `--ttl`) and first-line launch directives (`[agy-transcript-access: deny|self-only|allow]`).
    - Implemented the 5-tier precedence engine (`1. Policy Owner` -> `2. Explicit CLI --deny` -> `3. Explicit CLI --allow` with `@roster*` prefix globs -> `4. First-Line Launch Directive` -> `5. Cohort Default Mode`), 1-hour TTL parent-keyed policies with Step 0 `USER_INPUT` top-level session bypass, and 10-second single-use `PreToolUse` disk capability grants verified in `lib/transcript-core.mjs`.

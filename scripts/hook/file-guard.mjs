@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getStateDir } from "../state-dir.mjs";
-import { getProfileHomeDir, getBrainDirs, resolveRealOrAncestorPath, tryRealpath } from "../../lib/path-guards.mjs";
+import { getProfileHomeDir, getBrainDirs, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
 import {
   MAX_SAFE_SLICE_LINES,
   MAX_SMALL_AUTO_ALLOW_LINES,
@@ -204,17 +204,21 @@ function getFileMetrics(filePath, cwd = "") {
       try { fs.lstatSync(resolved); dangling = true; } catch {}
       return !dangling && fs.existsSync(path.dirname(resolved)) ? { exists: false, bytes: 0, lineCount: 0, oversized: false } : null;
     }
-    const stat = fs.statSync(resolved);
-    if (!stat.isFile()) return null;
-    const bytes = stat.size;
-    if (bytes === 0) return { exists: true, bytes: 0, lineCount: 0, oversized: false };
-    const oversized = bytes > MAX_FULL_FILE_BYTES;
-    if (bytes > MAX_LINE_COUNT_SCAN_BYTES) return { exists: true, bytes, lineCount: null, oversized: true };
-    const buf = fs.readFileSync(resolved);
-    let nlCount = 0;
-    for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) nlCount++;
-    const lineCount = buf[buf.length - 1] === 0x0a ? Math.max(1, nlCount) : nlCount + 1;
-    return { exists: true, bytes, lineCount, oversized };
+    const opened = openRegularFile(resolved, { followSymlinks: true });
+    if (!opened) return null;
+    try {
+      const buf = readBoundedFile(opened, MAX_LINE_COUNT_SCAN_BYTES);
+      const bytes = buf.length;
+      if (bytes === 0) return { exists: true, bytes: 0, lineCount: 0, oversized: false };
+      let nlCount = 0;
+      for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) nlCount++;
+      const lineCount = buf[buf.length - 1] === 0x0a ? Math.max(1, nlCount) : nlCount + 1;
+      return { exists: true, bytes, lineCount, oversized: bytes > MAX_FULL_FILE_BYTES };
+    } catch (err) {
+      if (err.code !== "EFBIG") return null;
+      const bytes = Math.max(Number(opened.stat.size), MAX_LINE_COUNT_SCAN_BYTES + 1);
+      return { exists: true, bytes, lineCount: null, oversized: true };
+    } finally { fs.closeSync(opened.fd); }
   } catch { return null; }
 }
 
@@ -391,8 +395,9 @@ function getRestrictedChildScriptBlockReason(body) {
     return "inline-transcript-core";
   }
   if (
-    /(?:^|[\s;|&(])(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|GEMINI_CONVERSATION_ID|XDG_STATE_HOME|LOCALAPPDATA)=/i.test(body) ||
-    /(?:process\.env|os\.environ)\s*(?:\.\s*(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|GEMINI_CONVERSATION_ID|XDG_STATE_HOME|LOCALAPPDATA)\b|\[\s*['"](?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|GEMINI_CONVERSATION_ID|XDG_STATE_HOME|LOCALAPPDATA)['"]\s*\])/i.test(body)
+    /(?:^|[\s;|&(])(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID|XDG_STATE_HOME|LOCALAPPDATA)=/i.test(body) ||
+    /(?:process\.env|os\.environ)\s*(?:\.\s*(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID|XDG_STATE_HOME|LOCALAPPDATA)\b|\[\s*['"](?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID|XDG_STATE_HOME|LOCALAPPDATA)['"]\s*\])/i.test(body) ||
+    /(?:^|[\s;|&(])(?:unset\s+(?:--\s+)?|env\s+(?:-u\s+|--unset[=\s]+))(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID\b/i.test(body)
   ) return "governance-env";
   if (/\bagy-context(?:-saver)?(?:\.(?:m?js|cmd|exe|bat))?[\s'",\[\]()]{1,24}transcript\b/i.test(body)) return "non-canonical-cli";
   return null;

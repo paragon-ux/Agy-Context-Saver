@@ -5,12 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setupHermeticTestEnv, createRtkShim, prependToPath, withEnvPath } from "./helpers/hermetic-fixture.mjs";
-import { getStateDir } from "../scripts/state-dir.mjs";
+import { getCanonicalStateDir, getStateDir } from "../scripts/state-dir.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const hookScript = path.resolve(repoRoot, "scripts/execution-guard-hook.mjs");
 const hooksJsonFile = path.resolve(repoRoot, "hooks.json");
+delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+delete process.env.GEMINI_CONVERSATION_ID;
 
 const hermetic = await setupHermeticTestEnv({ installProfile: false, forceShim: true, shimVersion: "1.1.0" });
 const stateDir = getStateDir();
@@ -254,6 +256,22 @@ console.log("\n--- Group C: read_file & view_file Safe Harbor + Hybrid Slice ---
       toolCall: { name: "read_file", args: { Path: mediumFile, StartLine: 1, EndLine: 450 } }
     });
     assert.equal(fullMediumAudit.decision, "allow", "Explicit full-file read_file (<=800L & <=45KiB) allowed");
+
+    const growProbe = [
+      "import fs from 'node:fs'; import assert from 'node:assert/strict';",
+      "const file = process.env.AGY_TEST_GROW_FILE; let tracked, total = 0;",
+      "const open = fs.openSync; const read = fs.readSync;",
+      "fs.openSync = (path,...args) => { const fd = open(path,...args); if(path === file && typeof args[0] === 'number') tracked=fd; return fd; };",
+      "const grow = () => fs.appendFileSync(file, Buffer.alloc(1024 * 1024 + 2, 65));",
+      "fs.readSync = (fd,...args) => { if (fd !== tracked) return read(fd,...args); if (!total) grow(); const n = read(fd,...args); total += n; return n; };",
+      "process.on('exit', () => assert.equal(total, 1024 * 1024 + 1));"
+    ].join("\n");
+    const measured = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(growProbe), hookScript], {
+      input: JSON.stringify({ toolCall: { name: "read_file", args: { Path: mediumFile } } }),
+      env: { ...process.env, AGY_TEST_GROW_FILE: mediumFile }, encoding: "utf8", timeout: 8000
+    });
+    assert.equal(measured.status, 0, measured.stderr);
+    assert.equal(JSON.parse(measured.stdout).decision, "deny");
 
     const bigWorkspaceFile = path.join(auditDir, "big.js");
     fs.writeFileSync(bigWorkspaceFile, Array.from({ length: 1200 }, (_, i) => `const y${i} = ${i};`).join("\n"), "utf-8");
@@ -1288,6 +1306,36 @@ console.log("\n--- Group H: Multi-Root, Lineage Chunking, Cross-Swarm Isolation 
     // ACS-RUN-004: Cross-swarm @roster* isolation + 2-hop ancestor lock inheritance
     runHook({ conversationId: pA, toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript access --allow @audit-*" } } });
     spawnSync(process.execPath, [path.resolve(repoRoot, "bin/agy-context.mjs"), "transcript", "access", "--allow", "@audit-*"], { encoding: "utf-8", env: process.env });
+    const hookOwn = (id) => runHook({ conversationId: id, toolCall: {
+      name: "run_command", args: { CommandLine: `agy-context transcript read --id ${id}` }
+    } });
+    const cliOwn = (id) => spawnSync(process.execPath, [path.join(repoRoot, "bin/agy-context.mjs"), "transcript", "read", "--id", id, "--json"],
+      { encoding: "utf-8", env: { ...process.env, GEMINI_CONVERSATION_ID: id } });
+    const writeCohortChild = (id, parent) => writeTr(id, [
+      { step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE",
+        content: `[Message] timestamp=2026-11-16T00:00:05Z sender=${parent} priority=MESSAGE_PRIORITY_HIGH content=Assigned ${id}` },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: `Report from ${id}` }
+    ]);
+    const nestedB = "nested-open-cohort-b";
+    writeCohortChild(nestedB, auditB);
+    for (const id of [auditB, nestedB]) {
+      const allowed = hookOwn(id);
+      assert.equal(allowed.decision, "allow", allowed.reason);
+      const read = cliOwn(id);
+      assert.equal(read.status, 0, read.stderr);
+      assert.equal(JSON.parse(read.stdout).convId, id);
+      assert.notEqual(cliOwn(id).status, 0, "An unrelated cohort grant is still single-use");
+    }
+    assert.equal(hookOwn(bigChildA).decision, "deny");
+    assert.notEqual(cliOwn(bigChildA).status, 0);
+    writeTr("invalid-cohort-root", [{ step_index: 0, type: "PLANNER_RESPONSE", content: "No host lineage" }]);
+    writeCohortChild("cycle-cohort-parent", "cycle-cohort-child");
+    for (let i = 0; i < 8; i++) writeCohortChild(`deep-cohort-${i}`, i === 7 ? pB : `deep-cohort-${i + 1}`);
+    for (const [id, parent] of [["missing-root-child", "missing-cohort-root"], ["invalid-root-child", "invalid-cohort-root"],
+      ["cycle-cohort-child", "cycle-cohort-parent"], ["depth-root-child", "deep-cohort-0"]]) {
+      writeCohortChild(id, parent);
+      assert.equal(hookOwn(id).decision, "deny", `Unresolved ancestry for ${id} must remain closed`);
+    }
     runHook({ conversationId: pB, toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript access --off" } } });
     spawnSync(process.execPath, [path.resolve(repoRoot, "bin/agy-context.mjs"), "transcript", "access", "--off"], { encoding: "utf-8", env: process.env });
 
@@ -1629,6 +1677,49 @@ console.log("\n--- Group H: Multi-Root, Lineage Chunking, Cross-Swarm Isolation 
     assert.equal(sharedCoreLineage.parentConvId, pA);
     assert.equal(sharedCoreLineage.rosterName, "audit-live");
     assert.equal(sharedCoreLineage.launchDirective, "allow");
+    const brainParent = path.dirname(cliBrainRoot);
+    const aliasRoot = path.join(cliProfile, "lineage-alias");
+    fs.symlinkSync(brainParent, aliasRoot, process.platform === "win32" ? "junction" : "dir");
+    const aliasedTranscript = path.join(aliasRoot, path.relative(brainParent, liveBoardTrPath));
+    assert.deepEqual(inspectTranscriptLineageFromFile(aliasedTranscript), sharedCoreLineage,
+      "Lineage must accept an alias above the selected brain root");
+    const otherExpectedPath = path.join(fs.realpathSync.native(cliBrainRoot), cliRestricted, ".system_generated", "logs", "transcript.jsonl");
+    assert.equal(inspectTranscriptLineageFromFile(aliasedTranscript, { expectedPath: otherExpectedPath }).lineageStatus,
+      "indeterminate", "A legitimate root alias must not override the expected transcript");
+
+    const bindingPolicy = path.join(cliStateDir, "transcript-access.json");
+    fs.writeFileSync(bindingPolicy, JSON.stringify({ policies: {
+      [pA]: { mode: "allowlist", allow: [allowlistExpChild], updatedAt: Date.now() }
+    } }), { flag: "wx" });
+    const bindingEnv = { ...cliEnv, GEMINI_CONVERSATION_ID: allowlistExpChild };
+    const selectedFile = fs.realpathSync.native(liveBoardTrPath);
+    const hookReadFile = (file) => runHook({
+      conversationId: allowlistExpChild,
+      transcriptPath: path.join(allowlistExpLogs, "transcript.jsonl"),
+      toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript read --file "${file}"` } }
+    }, bindingEnv);
+    const readBoundFile = (file) => spawnSync(process.execPath, [
+      path.join(repoRoot, "bin/agy-context.mjs"), "transcript", "read", "--file", file
+    ], { encoding: "utf8", env: bindingEnv });
+    const readGrants = () => fs.readdirSync(grantsDir).filter((name) => name.startsWith("grant-"))
+      .map((name) => JSON.parse(fs.readFileSync(path.join(grantsDir, name), "utf8")))
+      .filter((grant) => grant.callerConvId === allowlistExpChild && grant.subcommand === "read");
+    for (const file of [selectedFile, aliasedTranscript]) {
+      assert.equal(hookReadFile(file).decision, "allow");
+      assert.deepEqual(readGrants().map((grant) => grant.targetConvId), [liveBoardWorker]);
+      const consumed = readBoundFile(file);
+      assert.equal(consumed.status, 0, consumed.stderr);
+      assert.notEqual(readBoundFile(file).status, 0, "Explicit-file grant must be single-use");
+    }
+    assert.equal(hookReadFile(selectedFile).decision, "allow");
+    assert.match(readBoundFile(otherExpectedPath).stderr, /Capability grant target mismatch/);
+    const rootFile = path.join(cliBrainRoot, "no-conversation.jsonl");
+    fs.writeFileSync(rootFile, "{}\n");
+    const beforeUnbound = readGrants();
+    assert.equal(hookReadFile(rootFile).decision, "deny");
+    assert.deepEqual(readGrants(), beforeUnbound, "An unbound explicit file must not publish a grant");
+    fs.unlinkSync(bindingPolicy);
+
     const hookBoardWorkerRes = runHook(
       {
         conversationId: liveBoardWorker,
@@ -3291,6 +3382,39 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
       path.join(bigUserLogs, "transcript.jsonl"),
       JSON.stringify({ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "A".repeat(540 * 1024) }) + "\n"
     );
+    const corruptProfile = path.join(w0Dir, "corrupt-policy-profile");
+    const corruptState = path.join(corruptProfile, path.relative(hermetic.profileDir, stateDir));
+    fs.mkdirSync(corruptState, { recursive: true });
+    const corruptPolicy = path.join(corruptState, "transcript-access.json");
+    const corruptEnv = { ...process.env, AGY_TEST_PROFILE_DIR: corruptProfile };
+    const topLevelLog = path.join(bigUserLogs, "transcript.jsonl");
+    const workspaceFile = path.join(repoRoot, "package.json");
+    const updatedAt = Date.now();
+    for (const bytes of ["{", "[]", ...[
+      { mode: "unknown", updatedAt },
+      { mode: "deny", updatedAt, allow: 5 },
+      { mode: "deny", updatedAt: "invalid" }
+    ].map((policy) => JSON.stringify({ policies: { [bigUserConv]: policy } }))]) {
+      fs.writeFileSync(corruptPolicy, bytes);
+      const check = (name, args) => runHook({ conversationId: bigUserConv, transcriptPath: topLevelLog,
+        toolCall: { name, args } }, corruptEnv);
+      for (const [name, args] of [
+        ["read_file", { Path: workspaceFile, StartLine: 1, EndLine: 2 }],
+        ["edit_file", { Path: workspaceFile, Target: "x", Replacement: "y" }],
+        ["write_file", { Path: path.join(repoRoot, "workspace-document.md"), Content: "workspace" }],
+        ["run_command", { CommandLine: "echo workspace" }],
+        ["run_command", { CommandLine: "npm run build" }]
+      ]) assert.equal(check(name, args).decision, "allow", `${name} must remain available for ${bytes}`);
+      for (const CommandLine of [`agy-context transcript health --id ${bigUserConv}`, "agy-context transcript access --reset"]) {
+        const denied = check("run_command", { CommandLine });
+        assert.equal(denied.decision, "deny");
+        assert.match(denied.reason, /repair or restore the policy file/);
+      }
+      assert.equal(check("read_file", { Path: topLevelLog, StartLine: 1, EndLine: 1 }).decision, "deny");
+      assert.equal(check("edit_file", { Path: corruptPolicy, Target: "x", Replacement: "y" }).decision, "deny");
+      assert.equal(check("run_command", { CommandLine: "agy-context uninstall" }).decision, "deny");
+    }
+
     const policyFile = path.join(stateDir, "transcript-access.json");
     const prevPolicy = fs.existsSync(policyFile) ? fs.readFileSync(policyFile, "utf-8") : null;
     try {
@@ -3309,6 +3433,49 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
         toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript health --id ${bigUserConv}`, WaitMsBeforeAsync: 5000 } }
       });
       assert.equal(bigUserRes.decision, "allow", "Top-level USER_INPUT >512 KiB must not inherit another session's deny policy (FRIC-SEC-001)");
+      const stateFile = path.join(stateDir, `agy-session-${bigUserConv}.json`);
+      const session = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      assert.equal(session.lineage.lineageVersion, 3);
+      assert.equal(session.lineage.lineageStatus, "ok");
+      const stateIdentity = () => {
+        const fd = fs.openSync(stateFile, "r");
+        try {
+          const { ino, mtimeMs } = fs.fstatSync(fd);
+          return [ino, mtimeMs];
+        } finally { fs.closeSync(fd); }
+      };
+      const freshIdentity = stateIdentity();
+      assert.equal(runHook({ conversationId: bigUserConv, toolCall: {
+        name: "run_command", args: { CommandLine: "echo reuse" }
+      } }).decision, "allow");
+      assert.deepEqual(stateIdentity(), freshIdentity);
+      session.lastSeenTime -= 241000;
+      fs.writeFileSync(stateFile, JSON.stringify(session));
+      assert.equal(runHook({ conversationId: bigUserConv, toolCall: {
+        name: "run_command", args: { CommandLine: "echo refresh" }
+      } }).decision, "allow");
+      assert.ok(JSON.parse(fs.readFileSync(stateFile, "utf8")).lastSeenTime > session.lastSeenTime);
+
+      const compact = path.join(bigUserLogs, "transcript.jsonl");
+      const full = path.join(bigUserLogs, "transcript_full.jsonl");
+      fs.renameSync(compact, full);
+      const call = (CommandLine) => runHook({ conversationId: bigUserConv, toolCall: {
+        name: "run_command", args: { CommandLine, WaitMsBeforeAsync: 5000 }
+      } });
+      assert.equal(call(`agy-context transcript health --id ${bigUserConv}`).decision, "allow", "Full log fallback keeps parsed identity");
+      for (const invalid of ['{"unfinished":', "invalid header\n", '{"content":"' + "x".repeat(8 * 1024 * 1024)]) {
+        fs.writeFileSync(compact, invalid);
+        const health = call(`agy-context transcript health --id ${isoParent}`);
+        assert.ok(["deny", "force_ask"].includes(health.decision));
+        assert.match(health.reason, /indeterminate-state/);
+        const reset = call("agy-context transcript access --reset");
+        assert.ok(["deny", "force_ask"].includes(reset.decision));
+        assert.match(reset.reason, /Only the parent\/coordinator/);
+      }
+      fs.unlinkSync(compact);
+      fs.mkdirSync(compact);
+      assert.match(call(`agy-context transcript health --id ${isoParent}`).reason, /indeterminate-state/, "Nonregular compact log cannot fall through to a good full log");
+
     } finally {
       if (prevPolicy !== null) fs.writeFileSync(policyFile, prevPolicy);
       else try { fs.unlinkSync(policyFile); } catch {}
@@ -3366,7 +3533,43 @@ console.log("\n--- Group M: Wave 1 Parallel Lock Concurrency, Stateless Fast-Pat
   assert.equal(afterParallel.taskBackoff["task-par-2"]?.pollCount, 1, "Parallel write must preserve task-par-2 state");
   assert.equal(afterParallel.taskBackoff["task-par-3"]?.pollCount, 2, "Parallel write must preserve task-par-3 state");
   assert.equal(afterParallel.recentHookCalls, undefined, "Decision A2: recentHookCalls must not be written");
-  assert.equal(fs.existsSync(path.join(stateDir, `agy-session-${concConv}.lock`)), false, "Session lockfile must be cleaned up on exit");
+  const lock = path.join(getCanonicalStateDir(), `agy-session-${concConv}.lock`);
+  assert.equal(fs.existsSync(lock), false, "Session lockfile must be cleaned up on exit");
+  const { withStateLock } = await import("../lib/path-guards.mjs");
+  withStateLock(lock, () => {
+    const before = fs.readFileSync(concSessionPath);
+    const old = new Date(Date.now() - 7000);
+    fs.utimesSync(lock, old, old);
+    const busy = runHook({ conversationId: concConv, toolCall: {
+      name: "run_command", args: { CommandLine: "echo locked" }
+    } });
+    assert.equal(busy.decision, "deny");
+    assert.ok(busy.reason.includes(lock), `Expected lock path ${lock} in denial: ${busy.reason}`);
+    assert.match(busy.reason, /confirm all relevant writers have stopped/);
+    assert.deepEqual(fs.readFileSync(concSessionPath), before);
+    assert.equal(fs.existsSync(lock), true);
+  });
+  assert.equal(fs.existsSync(lock), false);
+
+  withStateLock(lock, () => {
+    const marker = fs.readFileSync(lock, "utf8");
+    withStateLock(lock, () => assert.equal(fs.readFileSync(lock, "utf8"), marker));
+    assert.equal(fs.readFileSync(lock, "utf8"), marker, "Nested return must preserve the outer lock");
+    fs.renameSync(lock, lock + ".old");
+    fs.writeFileSync(lock, "foreign", { flag: "wx" });
+  });
+  assert.equal(fs.readFileSync(lock, "utf8"), "foreign", "Release must preserve an observed replacement");
+  fs.unlinkSync(lock);
+  fs.unlinkSync(lock + ".old");
+
+  const malformed = JSON.stringify({ ...afterParallel, pollCount: "invalid" });
+  fs.writeFileSync(concSessionPath, malformed);
+  try {
+    const result = runHook({ conversationId: concConv, toolCall: { name: "run_command", args: { CommandLine: "echo state-check" } } });
+    assert.equal(result.decision, "deny");
+    assert.match(result.reason, /Invalid hook session record/);
+    assert.equal(fs.readFileSync(concSessionPath, "utf8"), malformed);
+  } finally { fs.writeFileSync(concSessionPath, JSON.stringify(afterParallel)); }
 
   // M.2: FRIC-RUN-008 - Stateless read_file allow skips session-file writes completely
   const statelessConv = "conv-w1-stateless-read";
@@ -4105,7 +4308,7 @@ console.log("\n--- Group P: v2.1.2 Boost Pass Regressions ---");
       assert.equal(res.decision, "deny", `Protected mutation / exec smuggling must stay denied: ${deniedBoostMut}`);
     }
 
-    // P.6: Stateless run_command skip, PR13-RUN-004 Check #1 wording, PR13-RUN-007 bare numeric TaskId, PR13-RUN-008 auto-canceled timer
+    // P.6: Named shell caller state, PR13-RUN-004 Check #1 wording, PR13-RUN-007 bare numeric TaskId, PR13-RUN-008 auto-canceled timer
     const statelessRunConv = "conv-boost-stateless-run";
     const statelessRunFile = path.join(stateDir, `agy-session-${statelessRunConv}.json`);
     try { fs.unlinkSync(statelessRunFile); } catch {}
@@ -4114,7 +4317,9 @@ console.log("\n--- Group P: v2.1.2 Boost Pass Regressions ---");
       toolCall: { name: "run_command", args: { CommandLine: "echo boost-ok", WaitMsBeforeAsync: 5000 } }
     });
     assert.equal(statelessRunRes.decision, "allow");
-    assert.equal(fs.existsSync(statelessRunFile), false, "Truly stateless run_command allow must skip session JSON disk write");
+    const firstShellState = JSON.parse(fs.readFileSync(statelessRunFile, "utf8"));
+    assert.equal(firstShellState.conversationId, statelessRunConv);
+    assert.equal(firstShellState.lineage.lineageStatus, "missing", "Named shell callers publish first-use state without asserting lineage");
 
     // PR13-RUN-004 Check #1 wording on untouched RUNNING task & PR13-RUN-007 bare numeric TaskId symmetry
     const runTaskConv = "conv-boost-run-pr13";
@@ -4439,6 +4644,21 @@ console.log("\n--- Group Q: Wave 3 Hardening & Bug-Fix Regressions ---");
       "deny",
       "Finding #7 + Round 2 CodeContent fix: restricted child write_to_file with CodeContent reading transcript.jsonl must deny"
     );
+
+    for (const CommandLine of ["ANTIGRAVITY_CONVERSATION_ID=other echo test", "unset ANTIGRAVITY_CONVERSATION_ID", "env -u ANTIGRAVITY_CONVERSATION_ID echo test"]) {
+      const result = runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "run_command", args: { CommandLine } } });
+      assert.equal(result.decision, "deny", CommandLine);
+      assert.match(result.reason, /environment variables/i);
+    }
+    assert.equal(runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "write_to_file", args: {
+      TargetFile: "scratch/identity.mjs", CodeContent: 'delete process.env.ANTIGRAVITY_CONVERSATION_ID;'
+    } } }).decision, "deny", "Native identity is protected in child scripts");
+    for (const CommandLine of ["GEMINI_CONVERSATION_ID=other printf '%s' ok", "env -u ANTIGRAVITY_CONVERSATION_ID Write-Output ok"]) {
+      assert.equal(runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "run_command", args: { CommandLine } } }).decision, "deny", CommandLine);
+    }
+    for (const CommandLine of ["FOO=1 echo 'ANTIGRAVITY_CONVERSATION_ID=other .system_generated'", "TZ=UTC printf '%s\\n' 'GEMINI_CONVERSATION_ID=x transcript.jsonl'", "NO_COLOR=1 Write-Output 'unset ANTIGRAVITY_CONVERSATION_ID'"]) {
+      assert.equal(runHook({ conversationId: qChild, cwd: qDir, toolCall: { name: "run_command", args: { CommandLine } } }).decision, "allow", CommandLine);
+    }
 
     // Q.5: Finding #1 - Direct mutation of ~/.gemini/config/node.cmd denied
     assert.equal(
@@ -5391,6 +5611,21 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       assert.match(res.overwrite?.CommandLine || "", expectedRe, `U.4 must still delegate '${cmd}' on Vitest 3.2.7, got: ${res.overwrite?.CommandLine}`);
     }
 
+    const vitestPkg = path.join(v5Proj, "node_modules", "vitest");
+    const manifest = path.join(vitestPkg, "package.json");
+    const v5Run = { cwd: v5Proj, toolCall: { name: "run_command", args: { CommandLine: "vitest run", WaitMsBeforeAsync: 5000 } } };
+    fs.writeFileSync(manifest, JSON.stringify({ version: "5.1.1", padding: "x".repeat(65536) }));
+    assert.match(runHook(v5Run, cleanPathEnv).overwrite?.CommandLine || "", /^rtk vitest\b/);
+    fs.unlinkSync(manifest);
+    fs.mkdirSync(manifest);
+    assert.match(runHook(v5Run, cleanPathEnv).overwrite?.CommandLine || "", /^rtk vitest\b/);
+    fs.rmdirSync(manifest);
+    fs.writeFileSync(manifest, JSON.stringify({ version: "5.1.1" }));
+    const realVitest = vitestPkg + "-real";
+    fs.renameSync(vitestPkg, realVitest);
+    fs.symlinkSync(realVitest, vitestPkg, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(runHook(v5Run, cleanPathEnv).overwrite?.CommandLine, undefined);
+
     // RTK 1.2.0 shim unlocks Vitest 5 delegation
     const rtk12Bin = path.join(uTmpDir, "rtk-1-2-0-bin");
     createRtkShim(rtk12Bin, "1.2.0");
@@ -5462,6 +5697,376 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
   assert.equal(outlineFlagsRes.decision, "allow", `RUN-001 outline with --roles/--query/--last-turns must allow, got: ${outlineFlagsRes.reason}`);
 
   console.log("✓ Group V: Day-One audit regressions (SEC-001 namespaced .bak, SEC-003 linear guard, RUN-001 outline flags) verified");
+}
+
+// --- Group W: v2.2.2 Leading Redirection & macOS BSD sed -I Guard Regressions ---
+{
+  const wConv = "w-redir-sed-001";
+  const protectedHooks = "~/.gemini/config/plugins/agy-context-saver/hooks.json";
+  const safeFile = path.join(hermetic.profileDir, "safe-notes.txt");
+  fs.writeFileSync(safeFile, "hello\n");
+
+  for (const deniedCmd of [
+    `2>/dev/null rm ${protectedHooks}`,
+    `2> /dev/null rm ${protectedHooks}`,
+    `</dev/null rm ${protectedHooks}`,
+    `2>&- rm ${protectedHooks}`,
+    `rm ${protectedHooks} 2>/dev/null`,
+    `echo pwn > ${protectedHooks}`,
+    `2>/dev/null gh pr checks --watch`,
+    `2> /dev/null gh pr checks --watch`,
+    `</dev/null gh pr checks --watch`,
+    `</dev/null gh run watch`,
+    `gh 2>/dev/null pr checks --watch`,
+    `sed -I s/x/y/ ${protectedHooks}`,
+    `sed -I '' s/x/y/ ${protectedHooks}`,
+    `sed -I .bak -e 's/x/y/' ${protectedHooks}`,
+    `sed -nI.bak 's/x/y/' ${protectedHooks}`,
+    `sed -I s/x/y/ -- ${protectedHooks}`,
+    `sed --in 's/x/y/' ${protectedHooks}`,
+    `sed --in-p=.bak 's/x/y/' ${protectedHooks}`,
+    `sed -i --expr='s/x/y/' ${protectedHooks}`,
+    `sed -i --e 's/x/y/' ${protectedHooks}`,
+    `sed -i --fi=/tmp/s.sed ${protectedHooks}`,
+    `sed -i --f 's/x/y/' ${protectedHooks}`,
+    `sed -i --expr='s/x/y/' ${protectedHooks} "${safeFile}"`,
+    `sed -i --e 's/x/y/' ${protectedHooks} "${safeFile}"`,
+    `sed -i --ex 's/x/y/' ${protectedHooks} "${safeFile}"`,
+    `sed -i --fi=/tmp/s.sed ${protectedHooks} "${safeFile}"`,
+    `sed -i --f /tmp/s.sed ${protectedHooks} "${safeFile}"`,
+    `sed -l -i '' 's/x/y/' ${protectedHooks}`,
+    `sed -l -I '' 's/x/y/' ${protectedHooks}`,
+    `sed -li '' 's/x/y/' ${protectedHooks}`,
+    `sed -l 80 -i 's/x/y/' ${protectedHooks}`,
+    `sed --line-length 80 -i 's/x/y/' ${protectedHooks}`,
+    `sed -e 's/x/y/' -I -e ${protectedHooks}`,
+    `sed -e 's/x/y/' -i -e ${protectedHooks}`
+  ]) {
+    const res = runHook({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: deniedCmd, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(res.decision, "deny", `v2.2.2 guard must deny: ${deniedCmd}`);
+  }
+
+  // Classification-only normalization: safe commands with leading redirects or `--` before `-I` must allow without rewriting CommandLine
+  for (const allowedCmd of [
+    `2>/dev/null cat "${safeFile}"`,
+    `2> /dev/null head -n 5 "${safeFile}"`,
+    `</dev/null gh pr checks`,
+    `sed -n 's/x/y/p' -- -I "${safeFile}"`,
+    `sed -e '-I' "${safeFile}"`
+  ]) {
+    const res = runHook({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: allowedCmd, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(res.decision, "allow", `v2.2.2 safe control must allow: ${allowedCmd} (got ${res.reason})`);
+    assert.equal(res.overwrite?.CommandLine, undefined, `v2.2.2 normalization must not rewrite CommandLine: ${allowedCmd}`);
+  }
+
+  for (const deniedCmd of [
+    `2>>/dev/null rm ${protectedHooks}`,
+    `2>> /dev/null rm ${protectedHooks}`,
+    `2>&1 rm ${protectedHooks}`,
+    `0<&0 rm ${protectedHooks}`,
+    `<&0 rm ${protectedHooks}`,
+    `>&2 rm ${protectedHooks}`,
+    `&>/dev/null rm ${protectedHooks}`,
+    `&>>/dev/null rm ${protectedHooks}`,
+    `2>|/dev/null rm ${protectedHooks}`,
+    `<>/dev/null rm ${protectedHooks}`,
+    `2>>/dev/null gh pr checks --watch`
+  ]) {
+    const res = runHook({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: deniedCmd, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(res.decision, "deny", `v2.2.2 operator regression must deny: ${deniedCmd}`);
+  }
+
+  for (const count of [25, 500]) {
+    const deniedCmd = `${"2>/dev/null ".repeat(count)}rm ${protectedHooks}`;
+    const res = runHook({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: deniedCmd, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(res.decision, "deny", `v2.2.2 must not fail open after ${count} leading redirects`);
+  }
+
+  const { splitShellSegments, tokenizeShellWordsDetailed, stripLeadingShellPrefixes } = await import("../scripts/hook/shell-guard.mjs");
+  const protectedPluginDir = "~/.gemini/config/plugins/agy-context-saver";
+  for (const deniedCoreCmd of [
+    `cp -t ${protectedPluginDir} "${safeFile}"`,
+    `cp -t${protectedPluginDir} "${safeFile}"`,
+    `cp -rft ${protectedPluginDir} "${safeFile}"`,
+    `cp --target-directory=${protectedPluginDir} "${safeFile}"`,
+    `cp --target-dir=${protectedPluginDir} "${safeFile}"`,
+    `cp "${safeFile}" ${protectedHooks} -S .bak`,
+    `ln -s -t ${protectedPluginDir} "${safeFile}"`,
+    `ln -st${protectedPluginDir} "${safeFile}"`,
+    `ln -s --target-dir=${protectedPluginDir} "${safeFile}"`,
+    `mv -t ${protectedPluginDir} "${safeFile}"`,
+    `mv -t${protectedPluginDir} "${safeFile}"`,
+    `mv --target-directory=${protectedPluginDir} "${safeFile}"`,
+    `mv --target-dir=${protectedPluginDir} "${safeFile}"`,
+    `install -t ${protectedPluginDir} "${safeFile}"`,
+    `install -t${protectedPluginDir} "${safeFile}"`,
+    `install --target-dir=${protectedPluginDir} "${safeFile}"`,
+    `install -m 0644 "${safeFile}" ${protectedHooks}`,
+    `install -d ${protectedPluginDir} /tmp/agy-ok-dir`,
+    `install -d -S ${protectedPluginDir}`,
+    `install --dir ${protectedPluginDir}`,
+    `install "${safeFile}" ${protectedHooks} -m 0644`,
+    `install -S.t/tmp/agy-fake-dir "${safeFile}" ${protectedHooks}`,
+    `install -bS.t/tmp/agy-fake-dir "${safeFile}" ${protectedHooks}`,
+    `install -St /tmp/agy-fake-dir ${protectedHooks}`,
+    `install -Sd ${protectedPluginDir}`,
+    `install -S .bak "${safeFile}" ${protectedHooks}`,
+    `install -S "${safeFile}" ${protectedHooks}`,
+    `install -S -t /tmp/agy-fake-dir "${safeFile}" ${protectedHooks}`,
+    `install -t ${protectedPluginDir} -S .bak "${safeFile}"`,
+    `install -T mytags "${safeFile}" ${protectedHooks}`,
+    `install -T -t /tmp/agy-fake-dir "${safeFile}" ${protectedPluginDir}`,
+    `install "${safeFile}" ${protectedHooks} -S .bak`,
+    `install -Tt${protectedPluginDir} "${safeFile}"`,
+    `install -T.t/tmp/agy-fake-dir "${safeFile}" ${protectedHooks}`,
+    `install -g -t /tmp/agy-fake-dir "${safeFile}" ${protectedHooks}`,
+    `install --strip-program -t "${safeFile}" ${protectedHooks}`,
+    `install "${safeFile}" ${protectedHooks} --mode 0644`,
+    `install "${safeFile}" ${protectedHooks} -Q`,
+    `install -M ${protectedHooks} "${safeFile}" /tmp/agy-ok-dst`,
+    `cp "${safeFile}" ${protectedHooks} -v`,
+    `cp "${safeFile}" ${protectedHooks} --archive`,
+    `cp "${safeFile}" -t /tmp/agy-fake-dir ${protectedPluginDir}`,
+    `cp ${protectedHooks} "${safeFile}" -Q`,
+    `cp ${protectedHooks} "${safeFile}" --unknown-flag`,
+    `cp -t /tmp/agy-fake-dir -Q "${safeFile}" ${protectedHooks}`,
+    `mv ${protectedHooks} "${safeFile}" -v`,
+    `ln -s ${protectedHooks} "${safeFile}" -v`
+  ]) {
+    const res = runHook({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: deniedCoreCmd, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(res.decision, "deny", `v2.2.2 Coreutils guard must deny: ${deniedCoreCmd}`);
+  }
+
+  // Implicit 1-operand `ln` destination in protected cwd must deny
+  const implicitLnRes = runHook({
+    conversationId: wConv,
+    cwd: path.join(hermetic.profileDir, ".gemini", "config"),
+    toolCall: { name: "run_command", args: { CommandLine: `ln -sf "/tmp/hooks.json"`, WaitMsBeforeAsync: 5000 } }
+  });
+  assert.equal(implicitLnRes.decision, "deny", "v2.2.2 1-operand ln implicit ./hooks.json in ~/.gemini/config must deny");
+
+  // Numeric filename under benchmarks/ with BSD sed -l must trigger benchmark force_ask (never discarded as GNU -l arg)
+  const benchTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-bench-sed-l-"));
+  try {
+    fs.mkdirSync(path.join(benchTmp, "benchmarks"), { recursive: true });
+    fs.writeFileSync(path.join(benchTmp, "benchmarks", "1"), "score=1\n");
+    fs.writeFileSync(path.join(benchTmp, "safe.txt"), "ok\n");
+    const numSedRes = runHook({
+      conversationId: wConv,
+      cwd: path.join(benchTmp, "benchmarks"),
+      toolCall: { name: "run_command", args: { CommandLine: `sed -i '' -e 's/1/2/' -l 1`, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(numSedRes.decision, "force_ask", "v2.2.2 BSD sed -l before numeric filename '1' in benchmarks/ must force_ask");
+    const lnSafeBench = runHook({
+      conversationId: wConv,
+      cwd: benchTmp,
+      toolCall: { name: "run_command", args: { CommandLine: `ln -s benchmarks/1 "${safeFile}-ln"`, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(lnSafeBench.decision, "allow", "FRIC-RUN-009 ln -s benchmarks/1 <outside> must stay allowed");
+    const cpSafeBenchTrailing = runHook({
+      conversationId: wConv,
+      cwd: benchTmp,
+      toolCall: { name: "run_command", args: { CommandLine: `cp benchmarks/1 "${safeFile}-cp" -v`, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(cpSafeBenchTrailing.decision, "allow", "ACS-R2-B1 cp benchmarks/1 <outside> -v must allow without benchmark force_ask");
+    for (const benchInstallCmd of [
+      `install -b -S .bak benchmarks/1 "${safeFile}-inst1"`,
+      `install -T benchmarks/1 "${safeFile}-inst2"`
+    ]) {
+      const instBenchRes = runHook({
+        conversationId: wConv,
+        cwd: benchTmp,
+        toolCall: { name: "run_command", args: { CommandLine: benchInstallCmd, WaitMsBeforeAsync: 5000 } }
+      });
+      assert.equal(instBenchRes.decision, "allow", `ACS-9 safe benchmark source install must allow: ${benchInstallCmd}`);
+    }
+    for (const safeSedOrCp of [
+      `sed -i 's/hooks.json/x/' "${safeFile}"`,
+      `sed -i -e 's/hooks.json/x/' "${safeFile}"`,
+      `sed -i --expr='s/hooks.json/x/' "${safeFile}"`,
+      `sed -n --expr='s/x/y/p' ${protectedHooks}`,
+      `cp ${protectedHooks} "${safeFile}"`,
+      `cp ${protectedHooks} "${safeFile}" -v`,
+      `cp ${protectedHooks} "${safeFile}" --archive`,
+      `cp ${protectedHooks} "${safeFile}" --keep-directory-symlink`,
+      `cp ${protectedHooks} "${safeFile}" -S .bak`,
+      `cp ${protectedHooks} -t /tmp/agy-safe-dir`,
+      `install -S.bak ${protectedHooks} "${safeFile}"`,
+      `install -b -S .bak ${protectedHooks} "${safeFile}"`,
+      `install -S .bak ${protectedHooks} "${safeFile}"`,
+      `install -T ${protectedHooks} "${safeFile}"`,
+      `install -S ${protectedHooks} "${safeFile}"`,
+      `install ${protectedHooks} "${safeFile}" -S .bak`,
+      `install ${protectedHooks} "${safeFile}" -T`,
+      `install -t /tmp/agy-safe-dir -S .bak ${protectedHooks}`,
+      `install ${protectedHooks} "${safeFile}" -m 0644`,
+      `install ${protectedHooks} "${safeFile}" --mode 0644`
+    ]) {
+      const safeRes = runHook({
+        conversationId: wConv,
+        toolCall: { name: "run_command", args: { CommandLine: safeSedOrCp, WaitMsBeforeAsync: 5000 } }
+      });
+      assert.equal(safeRes.decision, "allow", `v2.2.2 benign control must allow: ${safeSedOrCp} (got ${safeRes.decision}: ${safeRes.reason})`);
+    }
+    if (process.platform === "linux" || process.platform === "darwin") {
+      const natSrc = path.join(benchTmp, "nat-src"), natDst = path.join(benchTmp, "nat-dst");
+      fs.writeFileSync(natSrc, "src\n", { mode: 0o444 });
+      fs.writeFileSync(natDst, "old\n");
+      const nativeEnv = { ...process.env };
+      delete nativeEnv.VERSION_CONTROL;
+      delete nativeEnv.SIMPLE_BACKUP_SUFFIX;
+      const nativeOpts = { env: nativeEnv };
+      if (process.platform === "linux") {
+        assert.equal(spawnSync("install", ["-b", "-S", ".bak", natSrc, natDst], nativeOpts).status, 0);
+        assert.equal(fs.readFileSync(natDst, "utf8") + fs.readFileSync(`${natDst}.bak`, "utf8"), "src\nold\n");
+        assert.equal(spawnSync("install", ["-T", natSrc, `${natDst}-t`], nativeOpts).status, 0);
+        assert.ok(spawnSync("install", ["-S", natSrc, `${natDst}-bad`], nativeOpts).status !== 0 && !fs.existsSync(`${natDst}-bad`));
+      } else {
+        const fakeGnuBin = path.join(benchTmp, "gnubin");
+        fs.mkdirSync(fakeGnuBin, { recursive: true });
+        fs.writeFileSync(path.join(fakeGnuBin, "install"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+        const bsdOpts = { env: { ...nativeEnv, PATH: `${fakeGnuBin}${path.delimiter}${nativeEnv.PATH || ""}` } };
+        const bsdInstall = "/usr/bin/install";
+        assert.equal(spawnSync("install", ["-S", natSrc, natDst], bsdOpts).status, 99);
+        assert.ok(spawnSync(bsdInstall, ["-S", natSrc, natDst], bsdOpts).status === 0 && fs.readFileSync(natDst, "utf8") === "src\n");
+        assert.ok(spawnSync(bsdInstall, ["-b", "-S", ".bak", natSrc, `${natDst}-nodir`], bsdOpts).status !== 0 && spawnSync(bsdInstall, ["-T", natSrc, `${natDst}-t`], bsdOpts).status !== 0 && !fs.existsSync(`${natDst}-t`));
+      }
+      assert.equal(fs.readFileSync(natSrc, "utf8"), "src\n");
+    }
+  } finally {
+    fs.rmSync(benchTmp, { recursive: true, force: true });
+  }
+
+  // Leading & trailing allowed stderr redirects on agy-context transcript vs denied redirects/wrappers
+  for (const allowedTranscriptCmd of [
+    `2>/dev/null agy-context transcript list`,
+    `2> /dev/null agy-context transcript list`,
+    `2>&1 agy-context transcript list`,
+    `agy-context transcript list 2>/dev/null`
+  ]) {
+    const res = runHook({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: allowedTranscriptCmd, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(res.decision, "allow", `v2.2.2 allowed stderr redirect on agy-context transcript must allow: ${allowedTranscriptCmd} (got ${res.reason})`);
+  }
+  {
+    // Off-PATH agy-context shim rewrite must preserve leading 2>/dev/null across POSIX and Windows
+    const emptyOffPathBin = fs.mkdtempSync(path.join(os.tmpdir(), "agy-empty-bin-"));
+    const shimBinDir = path.join(hermetic.profileDir, ".gemini", "antigravity", "bin");
+    fs.mkdirSync(shimBinDir, { recursive: true });
+    const shimPath = path.join(shimBinDir, process.platform === "win32" ? "agy-context.cmd" : "agy-context");
+    fs.writeFileSync(shimPath, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", { mode: 0o755 });
+    try {
+      const offPathEnv = withEnvPath(emptyOffPathBin, { ...process.env });
+      const offPathRes = runHook(
+        {
+          conversationId: wConv,
+          toolCall: { name: "run_command", args: { CommandLine: "2>/dev/null agy-context transcript list", WaitMsBeforeAsync: 5000 } }
+        },
+        offPathEnv
+      );
+      assert.equal(offPathRes.decision, "allow", `Off-PATH agy-context with leading 2>/dev/null must allow (got ${offPathRes.reason})`);
+      assert.match(offPathRes.overwrite?.CommandLine || "", /^2>\/dev\/null\s+.*agy-context/, "Off-PATH shim rewrite must preserve leading 2>/dev/null");
+    } finally {
+      fs.rmSync(shimPath, { force: true });
+      fs.rmSync(emptyOffPathBin, { recursive: true, force: true });
+    }
+  }
+  for (const deniedTranscriptCmd of [
+    `</dev/null agy-context transcript list`,
+    `>/tmp/agy-out.txt agy-context transcript list`,
+    `2>>/tmp/agy-err.txt agy-context transcript list`,
+    `&>/dev/null agy-context transcript list`,
+    `FOO=1 2>/dev/null agy-context transcript list`,
+    `sudo 2>/dev/null agy-context transcript list`,
+    `(2>/dev/null agy-context transcript list)`
+  ]) {
+    const res = runHook({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: deniedTranscriptCmd, WaitMsBeforeAsync: 5000 } }
+    });
+    assert.equal(res.decision, "deny", `v2.2.2 disallowed redirect/wrapper on agy-context transcript must deny: ${deniedTranscriptCmd}`);
+  }
+
+  assert.equal(typeof tokenizeShellWordsDetailed, "function", "shell-guard must export tokenizeShellWordsDetailed");
+  assert.equal(typeof stripLeadingShellPrefixes, "function", "shell-guard must export stripLeadingShellPrefixes");
+  for (const count of [1000, 10000]) {
+    const sizedCmd = `${"2>/dev/null ".repeat(count)}rm ${protectedHooks}`;
+    const tStart = performance.now();
+    const segs = splitShellSegments(sizedCmd);
+    const toks = tokenizeShellWordsDetailed(segs[0].text);
+    const cmdIdx = stripLeadingShellPrefixes(toks, 0);
+    const elapsed = performance.now() - tStart;
+    assert.equal(segs.length, 1);
+    assert.equal(cmdIdx, count * 2);
+    assert.equal(toks[cmdIdx]?.value, "rm");
+    assert.ok(elapsed < 150, `v2.2.2 in-process redirect tokenization+stripping at N=${count} must stay linear (${elapsed.toFixed(1)}ms >= 150ms)`);
+  }
+  const perfCmd = `${"2>/dev/null ".repeat(10000)}rm ${protectedHooks}`;
+
+  const perfStart = performance.now();
+  const perfRes = runHook({
+    conversationId: wConv,
+    toolCall: { name: "run_command", args: { CommandLine: perfCmd, WaitMsBeforeAsync: 5000 } }
+  });
+  const perfMs = performance.now() - perfStart;
+  assert.equal(perfRes.decision, "deny", "v2.2.2 must deny after 10,000 leading redirects");
+  assert.ok(perfMs < 2500, `v2.2.2 redirect stripping subprocess must stay bounded (${perfMs.toFixed(1)}ms >= 2500ms)`);
+
+  // Verify >64 KiB chunked pipe delivery (macOS non-blocking pipe EAGAIN regression) reaches shell-guard for both deny and allow
+  const runChunkedHook = (commandLine) => {
+    const payload = Buffer.from(JSON.stringify({
+      conversationId: wConv,
+      toolCall: { name: "run_command", args: { CommandLine: commandLine, WaitMsBeforeAsync: 5000 } }
+    }), "utf-8");
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [hookScript], { env: process.env });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += d; });
+      child.stderr.on("data", (d) => { stderr += d; });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code !== 0) return reject(new Error(`Chunked hook exited ${code}: ${stderr}`));
+        try { resolve(JSON.parse(stdout.trim())); } catch (e) { reject(e); }
+      });
+      let offset = 0;
+      const stepBytes = 8192;
+      const writeNext = () => {
+        if (offset >= payload.length) {
+          child.stdin.end();
+          return;
+        }
+        const slice = payload.subarray(offset, Math.min(offset + stepBytes, payload.length));
+        offset += slice.length;
+        child.stdin.write(slice, () => setTimeout(writeNext, 2));
+      };
+      writeNext();
+    });
+  };
+  const chunkedRes = await runChunkedHook(perfCmd);
+  assert.equal(chunkedRes.decision, "deny", "v2.2.2 must deny >64 KiB chunked stdin payloads without EAGAIN fail-open");
+  assert.match(chunkedRes.reason || "", /Shell mutation of protected Antigravity hook/, "Chunked deny must come from shell-guard mutation check, not router stdin parse error");
+  const chunkedSafeRes = await runChunkedHook(`${"2>/dev/null ".repeat(10000)}cat "${safeFile}"`);
+  assert.equal(chunkedSafeRes.decision, "allow", `v2.2.2 benign >64 KiB chunked stdin payload must allow (got ${chunkedSafeRes.reason})`);
+
+  console.log("✓ Group W: v2.2.2 leading-redirection normalization and macOS BSD sed -I parsing verified");
 }
 
 hermetic.cleanup();

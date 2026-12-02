@@ -319,7 +319,6 @@ export async function setupHermeticTestEnv(options = {}) {
       const shimDir = path.join(profileDir, "rtk-shim-bin");
       createRtkShim(shimDir, "1.1.0");
       prependToPath(shimDir);
-      rtkInfo = findExistingRtk({ silent: true });
     } else if (rtkInfo.isLocal && rtkInfo.path) {
       prependToPath(path.dirname(rtkInfo.path));
     }

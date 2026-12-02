@@ -36,13 +36,15 @@ import {
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
 import { findGoverningPolicyForCaller } from "../lib/access-policy.mjs";
-import { isProtectedInternalOutPath } from "../lib/path-guards.mjs";
+import { isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, realOrNull } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
 import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cliScript = path.resolve(__dirname, "../bin/agy-context.mjs");
+delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+delete process.env.GEMINI_CONVERSATION_ID;
 
 const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-transcript-test-"));
 const brainDir = path.join(tempHome, ".gemini", "antigravity", "brain");
@@ -504,7 +506,7 @@ try {
 
     // 2. Parent sets mode=deny via PreToolUse mutation grant
     recordTranscriptHookGrant({ callerConvId: "parent-owner", subcommand: "access", mode: "open", isMutation: true });
-    const lockRes = runCli(["transcript", "access", "--off", "--json"]);
+    const lockRes = runCli(["transcript", "access", "--off", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: "parent-owner" });
     assert.equal(lockRes.status, 0, "Authorized parent transcript access --off must succeed");
     const lockJson = JSON.parse(lockRes.stdout);
     assert.equal(lockJson.mode, "deny");
@@ -608,7 +610,7 @@ try {
 
     // 6. Parent resets policy back to OPEN
     recordTranscriptHookGrant({ callerConvId: "parent-owner", subcommand: "access", mode: "open", isMutation: true });
-    const unlockRes = runCli(["transcript", "access", "--on", "--json"]);
+    const unlockRes = runCli(["transcript", "access", "--on", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: "parent-owner" });
     assert.equal(unlockRes.status, 0, "Authorized parent transcript access --on must succeed");
     const unlockJson = JSON.parse(unlockRes.stdout);
     assert.equal(unlockJson.mode, "open");
@@ -751,7 +753,7 @@ try {
       );
 
       // Self-only caller on antigravity-cli/brain using --file must succeed via hook grant + extractConvId
-      manageTranscriptAccessPolicy({ callerConvId: "owner-cli", mode: "self-only" });
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-cli", mode: "self-only" });
       recordTranscriptHookGrant({ callerConvId: altConv, subcommand: "read", targetConvId: altConv, mode: "self-only" });
       const prevEnvConv = process.env.GEMINI_CONVERSATION_ID;
       process.env.GEMINI_CONVERSATION_ID = altConv;
@@ -875,6 +877,21 @@ try {
       assert.equal(byConv.get(swarmChildB).brainRoot, "antigravity-cli");
       assert.equal(byConv.get(subChildC).sessionKind, "subagent");
       assert.equal(byConv.has(unrelatedChild), false);
+
+      const countLog = path.join(brainDir, swarmChildA, ".system_generated", "logs", "transcript.jsonl");
+      const ordinaryRealpath = fs.realpathSync;
+      const canonicalLog = normalizeWinDevicePath(ordinaryRealpath.native(countLog));
+      try {
+        fs.realpathSync = Object.assign(() => { throw new Error("Unexpected ordinary realpath"); }, { native: ordinaryRealpath.native });
+        assert.equal(realOrNull(countLog), canonicalLog);
+        assert.equal(isContainedInDir(canonicalLog, brainDir), true);
+      } finally { fs.realpathSync = ordinaryRealpath; }
+      const countBefore = fs.readFileSync(countLog);
+      try {
+        fs.appendFileSync(countLog, JSON.stringify({ content: "x".repeat(3 * 1024 * 1024) }) + "\n \t\n{}");
+        const listed = listTranscriptConversations({ parentId: parentUuid, includeLineage: true });
+        assert.equal(listed.conversations.find(row => row.conversationId === swarmChildA).stepCount, 4);
+      } finally { fs.writeFileSync(countLog, countBefore); }
 
       const lineageText = runCli(["transcript", "list", "--parent", parentUuid, "--lineage"], multiEnv);
       assert.equal(lineageText.status, 0, lineageText.stderr);
@@ -1049,7 +1066,7 @@ try {
       }
 
       // Positional comma-separated multi-id export under active policy binds sorted multi: grant key
-      manageTranscriptAccessPolicy({ callerConvId: "owner-exp", mode: "self-only" });
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-exp", mode: "self-only" });
       recordTranscriptHookGrant({
         callerConvId: "owner-exp",
         subcommand: "export",
@@ -1065,7 +1082,7 @@ try {
       manageTranscriptAccessPolicy({ on: true, _testAuthorizedOwner: "owner-exp" });
 
       // 5. Under active policy restriction, export --parent / --id require matching PreToolUse grant (L39)
-      manageTranscriptAccessPolicy({ callerConvId: "owner-exp", mode: "self-only" });
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-exp", mode: "self-only" });
       const blockedExportNoGrant = runCli(["transcript", "export", "--parent", parentUuid, "--sanitized"], multiEnv);
       assert.notEqual(blockedExportNoGrant.status, 0, "export without PreToolUse grant must fail closed under policy");
 
@@ -1196,10 +1213,10 @@ try {
         assert.equal(listedLive.total, 4, "list --parent must find all 4 swarm workers despite leading board notifications (ACS-LIVE-SVC-001)");
 
         // 7. ACS-PR4-SVC-001: Direct ESM listTranscriptConversations() must enforce verifyTranscriptCoreAccess under active policy
-        manageTranscriptAccessPolicy({ callerConvId: "owner-list-svc", mode: "self-only" });
+        manageTranscriptAccessPolicy({ _testAuthorizedOwner: "owner-list-svc", mode: "self-only" });
         const deniedDirectList = listTranscriptConversations({ parentId: liveCoordId, includeLineage: true });
         assert.equal(deniedDirectList.isError, true, "Direct listTranscriptConversations() must fail closed without 'list' grant (ACS-PR4-SVC-001)");
-        recordTranscriptHookGrant({ callerConvId: "owner-list-svc", subcommand: "list", mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: "owner-list-svc", subcommand: "list", targetConvId: "parent:" + liveCoordId, mode: "open" });
         const allowedDirectList = listTranscriptConversations({ parentId: liveCoordId, includeLineage: true });
         assert.equal(allowedDirectList.total, 4, "Direct listTranscriptConversations() must succeed once with 'list' grant");
         const reusedDirectList = listTranscriptConversations({ parentId: liveCoordId, includeLineage: true });
@@ -1966,7 +1983,31 @@ try {
         global: { lastSeenTime: nowMs },
         lineage: { isChildSession: true, parentConvId: coordA, launchDirective: "deny" }
       }));
-      createdStatePaths.push(writeStateFile("agy-session-malformed-99.json", "{broken json"));
+      const malformedSession = writeStateFile("agy-session-malformed-99.json", "{broken json");
+      try {
+        assert.throws(() => formatTranscriptAccessStatus(), SyntaxError);
+        assert.match(runCli(["status"]).stdout, /Transcript Access Policy: OPEN \(parent CLI policy\) \| Launch restrictions: UNAVAILABLE \(/);
+        const ownerEnv = { ...testEnv, GEMINI_CONVERSATION_ID: coordA };
+        for (const [flag, mode] of [["--off", "deny"], ["--reset", "open"]]) {
+          recordTranscriptHookGrant({ callerConvId: coordA, subcommand: "access", isMutation: true });
+          const result = runCli(["transcript", "access", flag, "--json"], ownerEnv);
+          assert.equal(result.status, 0, result.stderr);
+          const status = JSON.parse(result.stdout);
+          assert.equal(status.mode, mode);
+          assert.equal(status.launchRestrictions, null);
+          assert.ok(status.launchRestrictionsError);
+          recordTranscriptHookGrant({ callerConvId: coordA, subcommand: "access", isMutation: true });
+          const text = runCli(["transcript", "access", flag], ownerEnv);
+          assert.equal(text.status, 0, text.stderr);
+          assert.match(text.stdout, /Launch restrictions: UNAVAILABLE/);
+          assert.doesNotMatch(text.stdout, /all sessions permitted/);
+          assert.ok(runCli(["status"]).stdout.includes(`Transcript Access Policy: ${mode === "deny" ? `DENY (owner: ${coordA})` : "OPEN (parent CLI policy)"} | Launch restrictions: UNAVAILABLE (`));
+          const stored = JSON.parse(fs.readFileSync(path.join(l46StateDir, "transcript-access.json"), "utf8"));
+          assert.equal(stored.policies[coordA]?.mode, mode === "deny" ? mode : undefined);
+          assert.equal(fs.readFileSync(malformedSession, "utf8"), "{broken json");
+        }
+        assert.notEqual(runCli(["transcript", "list", "--json"], { ...ownerEnv, GEMINI_CONVERSATION_ID: "malformed-99" }).status, 0);
+      } finally { fs.unlinkSync(malformedSession); }
       const outsideSymTarget = path.join(tempHome, "outside-session.json");
       fs.writeFileSync(outsideSymTarget, JSON.stringify({ lastSeenTime: nowMs, lineage: { isChildSession: true, parentConvId: coordA, launchDirective: "deny" } }));
       const symStatePath = path.join(l46StateDir, "agy-session-symlinked.json");
@@ -1975,13 +2016,18 @@ try {
         createdStatePaths.push(symStatePath);
       } catch {}
 
-      // Unscoped scan includes both cohorts (coordA deny+self-only + coordB deny = 3), ignoring allow/stale/top/legacy/corrupt/symlink
+      if (createdStatePaths.includes(symStatePath)) {
+        assert.throws(() => scanRecentLaunchRestrictions(), /regular file/);
+        fs.unlinkSync(symStatePath);
+      }
+
+      // Unscoped scan includes both cohorts (coordA deny+self-only + coordB deny = 3).
       const unscopedScan = scanRecentLaunchRestrictions();
       assert.equal(unscopedScan.restrictedCount, 3, "unscoped scan must find only valid recent deny/self-only children");
       assert.equal(unscopedScan.denyCount, 2);
       assert.equal(unscopedScan.selfOnlyCount, 1);
 
-      // Owner-scoped scan isolates coordA's 2 restricted children (excludes coordB, excludes allow/stale/top/legacy/corrupt/symlink)
+      // Owner-scoped scan isolates coordA's 2 restricted children (excludes coordB, allow, stale, top and legacy)
       const scopedScan = scanRecentLaunchRestrictions({ ownerId: coordA });
       assert.equal(scopedScan.scope, "recent-child-sessions");
       assert.equal(scopedScan.windowMs, ACTIVE_SWARM_WINDOW_MS);
@@ -3170,6 +3216,24 @@ try {
       assert.equal(badStep.isError, true);
       const survivingRead2 = await readTranscript({ conversationId: t4Parent, lastTurns: 1 });
       assert.ok(!survivingRead2.isError, "Internal export/step error paths must pass { subcommand } and never steal a pending read grant");
+
+      const nativeChild = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: t4Child };
+      const readParent = ["transcript", "read", "--id", t4Parent, "--json"];
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "read", targetConvId: t4Parent, mode: "open" });
+      for (const env of [nativeChild, { ...nativeChild, GEMINI_CONVERSATION_ID: t4Parent },
+        { ...nativeChild, ANTIGRAVITY_CONVERSATION_ID: "../invalid" }]) {
+        assert.notEqual(runCli(readParent, env).status, 0, "Unverified native identity must not authorize reading");
+        assert.notEqual(runCli(["transcript", "access", "--reset"], env).status, 0);
+      }
+      assert.equal(runCli(readParent).status, 0, "Rejected identities must not consume the parent's grant");
+      fs.writeFileSync(t4ChildState, JSON.stringify({ lineage: { parentConvId: t4Parent, isChildSession: true, launchDirective: "self-only" } }));
+      for (const env of [nativeChild, { ...nativeChild, GEMINI_CONVERSATION_ID: t4Child }]) {
+        recordTranscriptHookGrant({ callerConvId: t4Child, subcommand: "read", targetConvId: t4Child, mode: "self-only" });
+        const current = runCli(["transcript", "read", "--id", "current", "--json"], env);
+        assert.equal(current.status, 0, current.stderr);
+        assert.equal(JSON.parse(current.stdout).convId, t4Child);
+        assert.notEqual(runCli(["transcript", "read", "--id", "current"], env).status, 0, "Native grant is single-use");
+      }
     } finally {
       if (prevEnvConv !== undefined) process.env.GEMINI_CONVERSATION_ID = prevEnvConv;
       try { fs.unlinkSync(t4ChildState); } catch {}
@@ -3349,7 +3413,8 @@ try {
     const stateDir = getStateDir();
     fs.mkdirSync(stateDir, { recursive: true });
     const expiredJson = path.join(stateDir, "agy-session-expired-pt004.json");
-    const expiredLock = path.join(stateDir, "agy-session-expired-pt004.lock");
+    const expiredLock = path.join(stateDir, "agy-session-busy-pt004.lock");
+    const busyJson = path.join(stateDir, "agy-session-busy-pt004.json");
     const freshJson = path.join(stateDir, "agy-session-fresh-pt004.json");
     const govStateJson = path.join(stateDir, "agy-session-governance-state.json");
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
@@ -3358,6 +3423,8 @@ try {
     fs.utimesSync(expiredJson, twoHoursAgo, twoHoursAgo);
     fs.writeFileSync(expiredLock, "123:0\n", "utf-8");
     fs.utimesSync(expiredLock, twoHoursAgo, twoHoursAgo);
+    fs.writeFileSync(busyJson, "{}", "utf-8");
+    fs.utimesSync(busyJson, twoHoursAgo, twoHoursAgo);
     fs.writeFileSync(govStateJson, JSON.stringify({ global: { pollCount: 0 } }), "utf-8");
     fs.utimesSync(govStateJson, twoHoursAgo, twoHoursAgo);
     fs.writeFileSync(freshJson, JSON.stringify({
@@ -3369,12 +3436,13 @@ try {
     try {
       const scanRes = scanRecentLaunchRestrictions();
       assert.equal(fs.existsSync(expiredJson), false, "PT-RUN-004: expired agy-session-*.json (>1h) must be unlinked");
-      assert.equal(fs.existsSync(expiredLock), false, "PT-RUN-004: expired agy-session-*.lock (>1h) must be unlinked");
+      assert.equal(fs.existsSync(expiredLock), true, "PT-RUN-004: lock age alone must never authorize unlink");
+      assert.equal(fs.existsSync(busyJson), true, "PT-RUN-004: expired JSON under an occupied lock must be preserved");
       assert.equal(fs.existsSync(freshJson), true, "PT-RUN-004: fresh agy-session-*.json must be preserved");
       assert.equal(fs.existsSync(govStateJson), true, "PT-RUN-004: agy-session-governance-state.json must never be unlinked");
       assert.ok(scanRes.sessions.some((s) => s.conversationId === "fresh-pt004"), "PT-RUN-004: fresh restricted child must be reported");
     } finally {
-      for (const f of [expiredJson, expiredLock, freshJson]) { try { fs.unlinkSync(f); } catch {} }
+      for (const f of [expiredJson, expiredLock, busyJson, freshJson]) { try { fs.unlinkSync(f); } catch {} }
     }
 
     // PT-INFO-001: health / list / access --help consume matching grants (without stealing mismatched grants)
@@ -3587,6 +3655,11 @@ try {
     });
     assert.equal(parentCurHealth.status, 0, parentCurHealth.stderr);
     assert.equal(JSON.parse(parentCurHealth.stdout).parentFilter, cohortParent);
+    for (const sub of ["list", "health"]) {
+      const native = runCli(["transcript", sub, "--parent", "current", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: cohortParent });
+      assert.equal(native.status, 0, native.stderr);
+      assert.equal(JSON.parse(native.stdout).parentFilter, cohortParent);
+    }
 
     // Validation error checks for cohort health
     for (const badArgs of [
@@ -3613,6 +3686,35 @@ try {
     const noEnvHealth = { ...testEnv };
     delete noEnvHealth.GEMINI_CONVERSATION_ID;
     try {
+      const expiredFiles = Array.from({ length: 70 }, (_, i) => path.join(stateDir, `agy-session-a5-expired-${i}.json`));
+      const expiredAt = new Date(Date.now() - 600000);
+      try {
+        for (const file of expiredFiles) {
+          fs.writeFileSync(file, "{}", { flag: "wx" });
+          fs.utimesSync(file, expiredAt, expiredAt);
+        }
+        const list = ["transcript", "list", "--json"];
+        const scoped = [...list, "--parent", cohortParent];
+        for (const args of [list, scoped, ["transcript", "health", "--id", cohortParent],
+          ["transcript", "access", "--self-only"]]) {
+          assert.notEqual(runCli(args, noEnvHealth).status, 0, args.join(" "));
+        }
+        assert.notEqual(runCli(list, { ...noEnvHealth, GEMINI_CONVERSATION_ID: cohortWorkerA }).status, 0);
+        for (const [targetConvId, args] of [[null, scoped], [`parent:${cohortParent}`, list], [`parent:${cohortParent}`, scoped]]) {
+          recordTranscriptHookGrant({ callerConvId: cohortParent, subcommand: "list", targetConvId });
+          assert.equal(runCli(args, noEnvHealth).status, targetConvId && args === scoped ? 0 : 1);
+          assert.equal(runCli(args, noEnvHealth).status, 1, "list grant cannot be replayed");
+        }
+        const grant = (callerConvId, targetConvId) => recordTranscriptHookGrant({ callerConvId, targetConvId, subcommand: "list" });
+        const parentKey = `parent:${cohortParent}`;
+        const parentEnv = { ...noEnvHealth, GEMINI_CONVERSATION_ID: cohortParent };
+        grant(cohortParent, parentKey);
+        grant(cohortWorkerA, null);
+        assert.equal(runCli([...list, "--parent", "current", "--limit", "bad"], parentEnv).status, 1);
+        assert.equal(runCli(list, { ...noEnvHealth, GEMINI_CONVERSATION_ID: cohortWorkerA }).status, 0, "error cleanup preserves another caller's grant");
+        assert.equal(runCli(scoped, noEnvHealth).status, 1);
+      } finally { for (const file of expiredFiles) fs.rmSync(file, { force: true }); }
+
       const ungrantedParentHealth = runCli(["transcript", "health", "--parent", cohortParent, "--json"], noEnvHealth);
       assert.equal(ungrantedParentHealth.status, 1, "Tier 4 active child must block ungranted health --parent without GEMINI_CONVERSATION_ID");
 
@@ -3760,6 +3862,257 @@ try {
     assert.equal(getCompiledRegex("\\bfoo\\b").test("foobar"), false, "SEC-004 word boundary \\b negative verified");
     assert.equal(getCompiledRegex("\\bfoo\\b").test("a FOO b"), true, "SEC-004 word boundary \\b positive verified");
 
+    // v2.2.2 RegExp-free getCompiledRegex differential compatibility & cache/limit parity
+    {
+      const diffInputs = [
+        "", "a", "A", "aa", "aaaa", "foo\\bar", "foo\\", "^*", "\\b+", "a+{2}",
+        "(?<1a>x)", "(?<a>x)(?<a>y)", "(?=a)a", "a\\1", "CAFÉ", "café", "Ä", "ö",
+        "\u212a", "k", "K", "\u017f", "s", "S", "π=314", "Π=42", "$a_1=ok",
+        "step\t9\n", "A-5", "a-z", "hello world", "x".repeat(520)
+      ];
+      const supportedPairs = [
+        ["plain_literal", /plain_literal/i],
+        ["k", /k/i],
+        ["s", /s/i],
+        ["\u212a", /\u212a/i],
+        ["\u017f", /\u017f/i],
+        ["caf[é]", /caf[é]/i],
+        ["[ä-ö]", /[ä-ö]/i],
+        ["(?<π>π=\\d+)", /(?<π>π=\d+)/i],
+        ["(?<$a_1>\\$a_1=ok)", /(?<$a_1>\$a_1=ok)/i],
+        ["a*?b", /a*?b/i],
+        ["a+?b", /a+?b/i],
+        ["a??b", /a??b/i],
+        ["a{2,4}?", /a{2,4}?/i],
+        ["step\\t\\d+\\n", /step\t\d+\n/i],
+        ["[\\x41-\\x46]-\\d", /[\x41-\x46]-\d/i],
+        ["[a-\\d]", /[a-\d]/i],
+        ["(?<\\u0061>foo)", /(?<\u0061>foo)/i],
+        ["(?<\\u{61}>foo)", /(?<\u{61}>foo)/i],
+        ["(?<𝒜>foo)", /(?<𝒜>foo)/i],
+        ["(?<\\ud835\\udc9c>foo)", /(?<\ud835\udc9c>foo)/i],
+        ["(?<\\u{1d49c}>foo)", /(?<\u{1d49c}>foo)/i],
+        ["(?:^)?error", /(?:^)?error/i],
+        ["((?:^))?error", /((?:^))?error/i],
+        ["(^)*error", /(^)*error/i],
+        ["(?:\\b)+error", /(?:\b)+error/i],
+        ["(?:^|$)+error", /(?:^|$)+error/i],
+        ["{foo}|error", /\{foo\}|error/i],
+        ["\\{2\\}|error", /\{2\}|error/i]
+      ];
+      for (const [pat, truthRx] of supportedPairs) {
+        const compiled = getCompiledRegex(pat);
+        assert.equal(compiled instanceof RegExp, false);
+        assert.equal(compiled.exec, undefined);
+        assert.equal(compiled.source, pat);
+        assert.equal(compiled.flags, "i");
+        assert.equal(compiled.toString(), `/${pat}/i`);
+        for (const inp of diffInputs) {
+          assert.equal(compiled.test(inp), truthRx.test(inp), `Differential mismatch on pattern ${pat} input ${JSON.stringify(inp)}`);
+        }
+      }
+      const extraDiffInputs = [...diffInputs, "error", "warning", "FOO", "found error", "ordinary error", "{2}", "xy", "z"];
+      for (const [pat, truthRx] of supportedPairs) {
+        const compiled = getCompiledRegex(pat);
+        for (const inp of extraDiffInputs) {
+          assert.equal(compiled.test(inp), truthRx.test(inp), `Extended differential mismatch on ${pat} input ${JSON.stringify(inp)}`);
+        }
+      }
+      // ES2025 alternative-scoped duplicate group names: identical NFA behavior on Node 22 & 24, native oracle gated on runtime support
+      let supportsNativeDupGroups = false;
+      try {
+        supportsNativeDupGroups = new RegExp("(?<a>x)|(?<a>y)", "i").test("y");
+      } catch {}
+      const dupGroupCases = [
+        { pat: "(?<kind>error)|(?<kind>warning)", makeNative: () => new RegExp("(?<kind>error)|(?<kind>warning)", "i"), yes: ["error", "WARNING", "found warning"], no: ["info", ""] },
+        { pat: "(?<a>x)|(?<b>(?<a>y)|(?<a>z))", makeNative: () => new RegExp("(?<a>x)|(?<b>(?<a>y)|(?<a>z))", "i"), yes: ["x", "Y", "z"], no: ["w", ""] },
+        { pat: "(?<a>x)|(?<\\u0061>y)", makeNative: () => new RegExp("(?<a>x)|(?<\\u0061>y)", "i"), yes: ["X", "y"], no: ["z"] },
+        { pat: "(?<a>x)|(?<\\u{61}>y)", makeNative: () => new RegExp("(?<a>x)|(?<\\u{61}>y)", "i"), yes: ["x", "Y"], no: ["z"] },
+        { pat: "(?<𝒜>x)|(?<\\ud835\\udc9c>y)|(?<\\u{1d49c}>z)", makeNative: () => new RegExp("(?<𝒜>x)|(?<\\ud835\\udc9c>y)|(?<\\u{1d49c}>z)", "i"), yes: ["x", "Y", "z"], no: ["w"] },
+        { pat: "((?<a>x)|(?<a>y))+", makeNative: () => new RegExp("((?<a>x)|(?<a>y))+", "i"), yes: ["x", "y", "XY"], no: ["z", ""] }
+      ];
+      for (const { pat, makeNative, yes, no } of dupGroupCases) {
+        const compiled = getCompiledRegex(pat);
+        for (const s of yes) assert.equal(compiled.test(s), true, `ACS-R2-B2 ${pat} must match ${JSON.stringify(s)}`);
+        for (const s of no) assert.equal(compiled.test(s), false, `ACS-R2-B2 ${pat} must reject ${JSON.stringify(s)}`);
+        if (supportsNativeDupGroups) {
+          const nativeRx = makeNative();
+          for (const s of [...yes, ...no, ...extraDiffInputs]) {
+            assert.equal(compiled.test(s), nativeRx.test(s), `ACS-R2-B2 native parity mismatch for ${pat} on ${JSON.stringify(s)}`);
+          }
+        }
+      }
+      // Cyclic zero-width repetitions & deep diamond epsilon split chains must stay bounded without state truncation
+      for (const zeroWidthPat of ["((((^)*)*)*)*!", "((?:\\b)*)*!", "(?:(?:^|$)*)+!"]) {
+        assert.equal(getCompiledRegex(zeroWidthPat).test("a".repeat(2000)), false, `Zero-width repetition ${zeroWidthPat} must terminate cleanly`);
+        assert.equal(getCompiledRegex(zeroWidthPat).test("!"), true, `Zero-width repetition ${zeroWidthPat} must match '!'`);
+      }
+      const deepDiamond = "(?:a?){120}Z";
+      assert.equal(getCompiledRegex(deepDiamond).test("a".repeat(120) + "Z"), true, "Deep epsilon split chain must not truncate pending states");
+      assert.equal(getCompiledRegex(deepDiamond).test("a".repeat(120)), false);
+      // ACS-10: Seven nested transparent group wrappers around a 256-repeat char class must stay within MAX_BUILD_OPS
+      const nestedSeven = "^((((((([a-z]))))))){256}$";
+      assert.equal(getCompiledRegex(nestedSeven).test("a".repeat(256)), true, "ACS-10 7 nested transparent groups x256 must compile as NFA");
+      assert.equal(getCompiledRegex(nestedSeven).test("Z".repeat(256)), true, "ACS-10 7 nested transparent groups x256 must match case-insensitively");
+      assert.equal(getCompiledRegex(nestedSeven).test("a".repeat(255)), false, "ACS-10 7 nested transparent groups x256 must enforce exact 256 count");
+
+      // Malformed, unsupported, or over-limit patterns fall back cleanly to case-insensitive literal match
+      const literalFallbackCases = [
+        "foo\\", "^*", "\\b+", "$?", "(?:^*)", "a**", "a+*", "a?+", "a{2}{3}", "a+?*",
+        "{2}|error", "{2,}|error", "{2,4}|error", "{4,2}|error", "a|{2}", "({2})", "(?:{2})", "(?<a>{2})", "^{2}|error",
+        "(?<1a>x)", "(?<a>x)(?<a>y)", "(?<a>(?<a>x))", "(?<a>x)(?:(?<a>y)|z)", "((?<a>x)|y)(?<a>z)",
+        "(?<a>x)(?<\\u0061>y)", "(?<a>x)(?<\\u{61}>y)", "(?<𝒜>x)(?<\\ud835\\udc9c>y)", "(?<\\u{1d49c}>x)(?<\\ud835\\udc9c>y)",
+        "(?<\ud835\\udc9c>foo)", "(?<\\ud835\udc9c>foo)", "(?<\\u{d835}\\u{dc9c}>foo)", "(?<\\ud835\\u{dc9c}>foo)",
+        "(?<\\x61>foo)", "(?<\\uD800>foo)", "(?<\\uDC00>foo)", "(?<\uD800>foo)", "(?<\uDC00>foo)", "(?<\\u{D800}>foo)", "(?<\\u{110000}>foo)", "(?<\\u{1F600}>foo)",
+        "(?<>x)", "(?=a)a", "(?!a)b", "(a)\\1",
+        "\\p{L}", "\\cA", "a{257}", "x".repeat(513), "(".repeat(300) + "a" + ")".repeat(300)
+      ];
+      for (const pat of literalFallbackCases) {
+        const compiled = getCompiledRegex(pat);
+        assert.equal(compiled instanceof RegExp, false);
+        assert.equal(compiled.exec, undefined);
+        assert.equal(compiled.test(`prefix_${pat.toUpperCase()}_suffix`), true, `Literal fallback must match case-folded literal for ${pat.slice(0, 32)}`);
+        assert.equal(compiled.test("completely_unrelated_input"), false, `Literal fallback must reject unrelated input for ${pat.slice(0, 32)}`);
+      }
+      assert.equal(getCompiledRegex("{2}|error").test("ordinary error"), false, "ACS-R2-B4 {2}|error must not match 'ordinary error'");
+      assert.equal(getCompiledRegex("a|{2}").test("a"), false, "ACS-R2-B4 a|{2} must fall back to literal");
+      assert.equal(getCompiledRegex("k_literal").test("\u212a_literal"), false, "Literal matcher must not fold Kelvin sign to ASCII k");
+      assert.equal(getCompiledRegex("s_literal").test("\u017f_literal"), false, "Literal matcher must not fold Latin small long-s to ASCII s");
+      assert.equal(getCompiledRegex("ss_literal").test("ß_literal"), false, "Literal matcher must not fold sharp-s ß to ASCII ss");
+      assert.equal(getCompiledRegex(""), null);
+      assert.equal(getCompiledRegex(null), null);
+
+      // ACS-R2-F2: KMP literal matcher O(N + M) scaling across both query length M and input length N
+      {
+        const hay10k = " ".repeat(10000);
+        for (const qLen of [64, 512, 2048, 4096]) {
+          const rightPat = " ".repeat(qLen) + "X";
+          const leftPat = "X" + " ".repeat(qLen);
+          const rightRx = getCompiledRegex(rightPat);
+          const leftRx = getCompiledRegex(leftPat);
+          const tM = performance.now();
+          for (let r = 0; r < 50; r++) {
+            assert.equal(rightRx.test(hay10k), false);
+            assert.equal(leftRx.test(hay10k), false);
+          }
+          const elapsedM = performance.now() - tM;
+          assert.ok(elapsedM < 350, `ACS-R2-F2 literal scan at M=${qLen}, N=10000 x50 must stay O(N+M) (${elapsedM.toFixed(1)}ms >= 350ms)`);
+          assert.equal(rightRx.test(" ".repeat(qLen) + "x"), true);
+        }
+        const pat600 = " ".repeat(600) + "X";
+        const rx600 = getCompiledRegex(pat600);
+        const periodicRx = getCompiledRegex("ab".repeat(300) + "c");
+        for (const nLen of [2500, 5000, 10000, 20000]) {
+          const spHay = " ".repeat(nLen);
+          const abHay = "ab".repeat(nLen >> 1);
+          const tN = performance.now();
+          for (let r = 0; r < 50; r++) {
+            assert.equal(rx600.test(spHay), false);
+            assert.equal(periodicRx.test(abHay), false);
+          }
+          const elapsedN = performance.now() - tN;
+          assert.ok(elapsedN < 450, `ACS-R2-F2 literal scan at M=601, N=${nLen} x50 must stay linear (${elapsedN.toFixed(1)}ms >= 450ms)`);
+        }
+        const earlyHay = "ok ".repeat(4) + "ERROR_TOKEN " + "x".repeat(100000);
+        const earlyRx = getCompiledRegex("error_token");
+        const tEarly = performance.now();
+        for (let r = 0; r < 50; r++) assert.equal(earlyRx.test(earlyHay), true);
+        assert.ok(performance.now() - tEarly < 100, "ACS-R2-F2 literal scan must preserve early exit on large fields");
+      }
+      // 100-entry FIFO cache eviction preserves exact matching
+      const firstCached = getCompiledRegex("cache_probe_0");
+      for (let idx = 1; idx <= 110; idx++) {
+        assert.equal(getCompiledRegex(`cache_probe_${idx}`).test(`CACHE_PROBE_${idx}`), true);
+      }
+      assert.equal(firstCached.test("cache_probe_0"), true);
+      assert.equal(getCompiledRegex("cache_probe_0").test("CACHE_PROBE_0"), true);
+    }
+
+    // A5: corrupt policy state stays intact and cannot report an open policy.
+    const policyPath = path.join(getStateDir(), "transcript-access.json");
+    let priorPolicy = null;
+    try { priorPolicy = fs.readFileSync(policyPath); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    const now = Date.now();
+    try {
+      for (const bytes of ["{", "[]", '{"policies":[]}', '{"policies":{"owner":null}}',
+        JSON.stringify({ policies: { owner: { mode: "unknown", updatedAt: now } } }),
+        JSON.stringify({ policies: { owner: { mode: "deny", updatedAt: now, allow: 5 } } }),
+        JSON.stringify({ policies: { owner: { mode: "deny", updatedAt: "bad" } } })]) {
+        fs.writeFileSync(policyPath, bytes);
+        assert.throws(() => formatTranscriptAccessStatus(), /policy state unavailable/i);
+        const reset = runCli(["transcript", "access", "--reset"]);
+        assert.equal(reset.status, 1, reset.stderr);
+        assert.equal(fs.readFileSync(policyPath, "utf8"), bytes);
+      }
+      fs.writeFileSync(policyPath, JSON.stringify({ policies: {
+        "owner-a5": { mode: "allowlist", updatedAt: now, allow: "@audit" },
+        "owner-b5": { mode: "open", updatedAt: now, deny: ["worker"] }
+      } }));
+      manageTranscriptAccessPolicy({ reset: true, _testAuthorizedOwner: "owner-a5" });
+      assert.equal(formatTranscriptAccessStatus().ownerId, "owner-b5");
+      const oldBytes = fs.readFileSync(policyPath);
+      const renameSync = fs.renameSync;
+      try {
+        fs.renameSync = (from, to) => {
+          if (path.basename(to) === "transcript-access.json") throw Object.assign(new Error("test rename failure"), { code: "EIO" });
+          return renameSync(from, to);
+        };
+        assert.throws(() => manageTranscriptAccessPolicy({ off: true, _testAuthorizedOwner: "owner-b5" }), /test rename failure/);
+      } finally { fs.renameSync = renameSync; }
+      assert.deepEqual(fs.readFileSync(policyPath), oldBytes);
+      assert.equal(fs.readdirSync(getStateDir()).some((name) => name.startsWith("transcript-access.json.") && name.endsWith(".tmp")), false);
+      const owners = ["owner-c5", "owner-d5"];
+      const results = await Promise.all(owners.map((owner) => new Promise((resolve, reject) => {
+        recordTranscriptHookGrant({ callerConvId: owner, isMutation: true });
+        const child = spawn(process.execPath, [cliScript, "transcript", "access", "--off"], {
+          env: { ...testEnv, GEMINI_CONVERSATION_ID: owner }, stdio: "ignore"
+        });
+        child.once("error", reject);
+        child.once("close", resolve);
+      })));
+      assert.deepEqual(results, [0, 0]);
+      const persisted = JSON.parse(fs.readFileSync(policyPath, "utf8")).policies;
+      for (const owner of owners) assert.equal(persisted[owner].mode, "deny");
+      assert.deepEqual(persisted["owner-b5"].deny, ["worker"]);
+
+    } finally {
+      if (priorPolicy) fs.writeFileSync(policyPath, priorPolicy);
+      else fs.rmSync(policyPath, { force: true });
+    }
+
+    // A5: stream ceilings count unrelated directory entries and fresh records independently.
+    const scanHome = fs.mkdtempSync(path.join(tempHome, "scan-caps-"));
+    const scanState = path.join(scanHome, path.relative(tempHome, getStateDir()));
+    const scanEnv = { ...testEnv, AGY_TEST_PROFILE_DIR: scanHome };
+    delete scanEnv.GEMINI_CONVERSATION_ID;
+    try {
+      for (const [count, prefix, message] of [[513, "unrelated", /512 entries/], [257, "agy-session-fresh", /256 fresh records/]]) {
+        fs.mkdirSync(scanState, { recursive: true });
+        for (let i = 0; i < count; i++) fs.writeFileSync(path.join(scanState, `${prefix}-${i}.json`), "{}");
+        const res = runCli(["transcript", "list"], scanEnv);
+        assert.equal(res.status, 1);
+        assert.match(res.stderr, message);
+        fs.rmSync(scanState, { recursive: true, force: true });
+      }
+      fs.mkdirSync(scanState);
+      const expired = new Date(Date.now() - 7200000);
+      for (let i = 0; i < 513; i++) {
+        const file = path.join(scanState, `agy-session-expired-${i}.json`);
+        fs.writeFileSync(file, "{}");
+        fs.utimesSync(file, expired, expired);
+      }
+      assert.match(runCli(["transcript", "list"], scanEnv).stderr, /512 entries/);
+      const hook = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/execution-guard-hook.mjs", import.meta.url))], {
+        env: scanEnv, encoding: "utf8", input: JSON.stringify({ conversationId: "scan-pruner",
+          toolCall: { name: "run_command", args: { CommandLine: "echo prune" } } })
+      });
+      assert.equal(JSON.parse(hook.stdout).decision, "allow");
+      const remaining = fs.readdirSync(scanState).filter((name) => name.startsWith("agy-session-expired-")).length;
+      assert.ok(remaining === 1 || remaining === 2, `The 512-entry prune left ${remaining} expired sessions`);
+      assert.equal(runCli(["transcript", "list"], scanEnv).status, 0);
+    } finally { fs.rmSync(scanHome, { recursive: true, force: true }); }
+
     // SEC-006: !transcriptFound does not branch on AGY_TEST_PROFILE_DIR
     const sec006Policy = findGoverningPolicyForCaller(
       { activeOwnerId: "p-owner", policies: { "p-owner": { ownerId: "p-owner", mode: "deny", allow: [], deny: [] } } },
@@ -3807,6 +4160,160 @@ try {
     assert.equal(isProtectedInternalOutPath(path.join(brainDir, r1Conv, "scratch", "logs", "report.md")), false, "RUN-004 scratch/logs/ must be allowed for --out");
     assert.equal(isProtectedInternalOutPath(path.join(brainDir, r1Conv, "logs", "report.md")), true, "RUN-004 direct brain/<id>/logs/ must stay blocked");
     assert.equal(isProtectedInternalOutPath(path.join(brainDir, r1Conv, "scratch", "logs", "..", "..", "logs", "report.md")), true, "RUN-004 traversal out of scratch must stay blocked");
+
+    // ACS-L1: transcript step --json honors textual line slicing, preserves budgets/metadata, and rejects structured slicing
+    fs.writeFileSync(path.join(r1Logs, "transcript_full.jsonl"), [
+      JSON.stringify({
+        step_index: 0,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        thinking: "think-1\nthink-2\nthink-3\nthink-4",
+        content: "line-1\nline-2\nline-3\nline-4\n" + "pad-line\n".repeat(40),
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: "cmd-a1\ncmd-a2\ncmd-a3", StructuredOpt: { nested: true } } },
+          { name: "read_file", args: { Path: "/tmp/demo.txt" } }
+        ]
+      }),
+      JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: "b-1\nb-2\nb-3" })
+    ].join("\n") + "\n");
+    const unslicedContent = JSON.parse(runCli(["transcript", "step", "1", r1Conv, "--field", "content", "--json"]).stdout);
+    assert.equal(unslicedContent.data, "b-1\nb-2\nb-3");
+    assert.equal(Object.hasOwn(unslicedContent, "lineSlice"), false);
+    const headContentRes = runCli(["transcript", "step", "0", r1Conv, "--field", "content", "--head", "2", "--max-chars", "500", "--json"]);
+    assert.equal(headContentRes.status, 0, headContentRes.stderr);
+    assert.ok(Buffer.byteLength(headContentRes.stdout, "utf8") <= 500);
+    assert.deepEqual(JSON.parse(headContentRes.stdout).lineSlice, { startLine: 1, endLine: 2, totalLines: 44, sliced: true });
+    assert.equal(JSON.parse(headContentRes.stdout).data, "line-1\nline-2");
+    const rangeThink = JSON.parse(runCli(["transcript", "step", "0", r1Conv, "--field", "thinking", "--line-start", "2", "--line-end", "3", "--json"]).stdout);
+    assert.equal(rangeThink.data, "think-2\nthink-3");
+    assert.deepEqual(rangeThink.lineSlice, { startLine: 2, endLine: 3, totalLines: 4, sliced: true });
+    const oorContent = JSON.parse(runCli(["transcript", "step", "1", r1Conv, "--field", "content", "--line-start", "99", "--json"]).stdout);
+    assert.equal(oorContent.data, "");
+    assert.deepEqual(oorContent.lineSlice, { startLine: 0, endLine: 0, totalLines: 3, sliced: true });
+    const droppedSliceResult = runCli(["transcript", "step", "0", r1Conv, "--field", "content", "--head", "40", "--max-chars", "450", "--json"]);
+    const stdoutBytes = Buffer.byteLength(droppedSliceResult.stdout ?? "");
+    const diagnostic = JSON.stringify({ status: droppedSliceResult.status, signal: droppedSliceResult.signal,
+      error: droppedSliceResult.error?.message ?? null, stderr: droppedSliceResult.stderr, stdoutBytes });
+    assert.equal(droppedSliceResult.status, 0, diagnostic);
+    assert.ok(stdoutBytes > 0 && stdoutBytes <= 450, diagnostic);
+    const droppedSlice = JSON.parse(droppedSliceResult.stdout);
+    assert.equal(droppedSlice.jsonTruncated, true);
+    assert.equal(droppedSlice.jsonItemsIncluded, 0);
+    assert.equal(droppedSlice.filePath, JSON.parse(headContentRes.stdout).filePath);
+    assert.equal(Object.hasOwn(droppedSlice, "lineSlice"), false);
+    const outPath = path.join(brainDir, r1Conv, "scratch", "batch-slice.json");
+    assert.equal(runCli(["transcript", "step", "0,1", r1Conv, "--field", "content", "--tail", "2", "--json", "--out", outPath]).status, 0);
+    const batchArtifact = JSON.parse(fs.readFileSync(outPath, "utf8"));
+    assert.deepEqual(batchArtifact.steps.map((s) => [s.data, s.lineSlice]), [
+      ["pad-line\npad-line", { startLine: 43, endLine: 44, totalLines: 44, sliced: true }],
+      ["b-2\nb-3", { startLine: 2, endLine: 3, totalLines: 3, sliced: true }]
+    ]);
+    const slicedArg = JSON.parse(runCli(["transcript", "step", "0", r1Conv, "--field", "tool_args:CommandLine", "--head", "2", "--json"]).stdout);
+    assert.equal(slicedArg.data[0].value, "cmd-a1\ncmd-a2");
+    assert.deepEqual(slicedArg.data[0].lineSlice, { startLine: 1, endLine: 2, totalLines: 3, sliced: true });
+    assert.equal(slicedArg.data[1].hasKey, false);
+    for (const badFieldArgs of [[], ["--field", "all"], ["--field", "tool_calls"], ["--field", "tool_args"], ["--field", "tool_args:StructuredOpt"]]) {
+      const badRes = runCli(["transcript", "step", "0", r1Conv, ...badFieldArgs, "--head", "2", "--json"]);
+      assert.notEqual(badRes.status, 0);
+      assert.equal(JSON.parse(badRes.stderr).isError, true);
+    }
+    assert.equal(runCli(["transcript", "step", "0", r1Conv, "--field", "tool_calls", "--head", "2"]).status, 0);
+
+    const longJson = JSON.stringify({ text: "x".repeat(1100) });
+    const astralText = "a".repeat(119) + "😀" + "b".repeat(119) + "😀" + "end";
+    const toolCalls = [
+      { name: "read_file", args: { Path: "notes.md" } },
+      { name: "write_file", args: { Content: "x".repeat(2999) + "é", Empty: "" } }
+    ];
+    const step = (idx, fields) => JSON.stringify({ step_index: idx, source: "MODEL", type: "PLANNER_RESPONSE", ...fields });
+    fs.unlinkSync(path.join(r1Logs, "transcript.jsonl"));
+    fs.writeFileSync(path.join(r1Logs, "transcript_full.jsonl"), [
+      step(2, { content: longJson, thinking: "\r\n    first\r\nsecond", tool_calls: toolCalls }),
+      step(4, { content: astralText, tool_calls: toolCalls }),
+      step(6, { content: "third", tool_calls: toolCalls }),
+      step(8, { tool_calls: [{ name: "write_file", args: { Content: null } }] })
+    ].join("\n") + "\n");
+    const project = (selector, field, ...flags) =>
+      runCli(["transcript", "step", selector, r1Conv, "--field", field, "--json", ...flags]);
+    const batchTail = ["--tail", "1", "--max-chars", "2500"];
+    const twoSteps = project("2,4", "tool_args:Content", ...batchTail);
+    assert.equal(twoSteps.status, 0, twoSteps.stderr);
+    assert.ok(Buffer.byteLength(twoSteps.stdout) <= 2500);
+    const page = JSON.parse(twoSteps.stdout);
+    assert.deepEqual(page.stepIndices, [2, 4]);
+    assert.deepEqual(page.missingSteps, []);
+    assert.equal(page.clamped, false);
+    assert.equal(page.nextCursor, null);
+    assert.deepEqual(page.steps.map(s => s.data[1].value), ["x".repeat(119) + "é", "x".repeat(119) + "é"]);
+    const smallerPage = project("2,3,4,6", "tool_args:Content", "--tail", "1", "--max-chars", "1040");
+    assert.ok(Buffer.byteLength(smallerPage.stdout) <= 1040);
+    const limited = JSON.parse(smallerPage.stdout);
+    assert.equal(limited.jsonTruncated, true);
+    assert.deepEqual(limited.stepIndices, [2]);
+    assert.deepEqual(limited.missingSteps, [3]);
+    assert.equal(limited.nextCursor.step, "4,6");
+    assert.deepEqual(JSON.parse(project(limited.nextCursor.step, "tool_args:Content", ...batchTail).stdout).stepIndices, [4, 6]);
+    assert.equal(project("2,4", "tool_args:Content", ...batchTail, "--out", outPath).status, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(outPath, "utf8")), page);
+    assert.equal(JSON.parse(project("2", "content", "--head", "1").stdout).data, longJson.slice(0, 120));
+    assert.equal(JSON.parse(project("2", "thinking", "--head", "2").stdout).data, "\n    first");
+    for (const [selector, budget] of [["8", "2500"], ["2,4,6,8", "1040"]]) {
+      const bad = project(selector, "tool_args:Content", "--tail", "1", "--max-chars", budget);
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, /require string values/);
+    }
+    assert.equal(JSON.parse(project("2", "tool_args:Empty", "--head", "1").stdout).data[1].value, "");
+    const slices = [1, 2, 3].map(n =>
+      JSON.parse(project("4", "content", "--line-start", String(n), "--line-end", String(n)).stdout));
+    assert.deepEqual(slices.map(s => s.lineSlice.totalLines), [3, 3, 3]);
+    assert.deepEqual(slices.map(s => s.data), ["a".repeat(119) + "😀", "b".repeat(119) + "😀", "end"]);
+    assert.equal(slices.map(s => s.data).join(""), astralText);
+
+    const projectionLog = path.join(r1Logs, "transcript_full.jsonl");
+    const priorLog = fs.readFileSync(projectionLog);
+    fs.appendFileSync(projectionLog, [step(10, { content: JSON.stringify({ payload: "x".repeat(30000) }) + "\nstatus" }),
+      step(11, { content: "short" })].join("\n") + "\n");
+    const priorArtifact = fs.readFileSync(outPath);
+    for (const flags of [["--head", "1"], ["--head", "1", "--out", outPath], []]) {
+      const oversized = project("10,11", "content", "--max-chars", "24000", ...flags);
+      assert.equal(oversized.status, 1, oversized.stdout);
+      assert.match(oversized.stderr, /Step 10 cannot fit the 24000-byte JSON budget.*Narrow the slice/);
+    }
+    assert.deepEqual(fs.readFileSync(outPath), priorArtifact);
+    const narrower = project("10,11,12", "content", "--tail", "1", "--max-chars", "24000");
+    assert.equal(narrower.status, 0, narrower.stderr);
+    assert.ok(Buffer.byteLength(narrower.stdout) <= 24000);
+    assert.deepEqual(JSON.parse(narrower.stdout).stepIndices, [10, 11]);
+    assert.deepEqual(JSON.parse(narrower.stdout).missingSteps, [12]);
+    fs.writeFileSync(projectionLog, priorLog);
+
+    fs.writeFileSync(path.join(r1Logs, "transcript.jsonl"), [
+      step(9, { content: "# Evidence Report\nPartial", truncated_fields: ["content"] }),
+      step(10, { content: "# Evidence Report\nComplete", tool_calls: [{ name: "write_file", args: { Content: "null" } }] })
+    ].join("\n") + "\n");
+    assert.deepEqual(JSON.parse(project("9", "content").stdout).truncated_fields, ["content"]);
+    const projected = JSON.parse(project("9,10", "content").stdout).steps;
+    assert.deepEqual(projected[0].truncated_fields, ["content"]);
+    assert.equal(Object.hasOwn(projected[1], "truncated_fields"), false);
+    assert.match(project("10", "tool_args:Content", "--head", "1").stderr, /require string values/);
+
+    const stdoutErrorModule = [
+      "import { pathToFileURL } from 'node:url';",
+      "const [code, syscall] = JSON.parse(process.env.ACS_TEST_OUTPUT_ERROR);",
+      "process.stdout.write = () => {",
+      "  queueMicrotask(() => process.stdout.emit('error', Object.assign(new Error('simulated stdout error'), { code, syscall })));",
+      "  return true;",
+      "};",
+      "await import(pathToFileURL(process.argv[1]));"
+    ].join("\n");
+    for (const [code, syscall, status] of [["EPIPE", "write", 0], ["ENOTCONN", "write", 0], ["ENOTCONN", "read", 1], ["EIO", "write", 1]]) {
+      const simulated = spawnSync(process.execPath, ["--input-type=module", "-e", stdoutErrorModule, cliScript, "transcript", "list", "--json"], {
+        env: { ...testEnv, ACS_TEST_OUTPUT_ERROR: JSON.stringify([code, syscall]) }, encoding: "utf8"
+      });
+      assert.equal(simulated.status, status, code + " " + syscall + ": " + simulated.stderr);
+      if (status === 0) assert.equal(simulated.stderr, "");
+      else assert.match(simulated.stderr, /simulated stdout error/);
+    }
 
     fs.rmSync(path.join(brainDir, r1Conv), { recursive: true, force: true });
     console.log("✓ Section 17 (SEC-004 ReDoS, SEC-006 auth parity, RUN-001..004 CLI & --out parity) verified");

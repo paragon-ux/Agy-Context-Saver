@@ -145,6 +145,25 @@ try {
     assert.deepEqual(fs.readdirSync(cleanHome), [], `Rejected install-register.mjs ${badArgs.join(' ')} mutated profile`);
   }
   console.log('PASS: unknown flags/positionals on install-register.mjs fail closed without mutating profile (ACS-PR4-SCRIPT-001).');
+
+  const stateHome = path.join(isolatedHome, ...(process.platform === 'win32' ? ['AppData', 'Local'] : ['.local', 'state']), 'agy-context-saver');
+  const policyPath = path.join(stateHome, 'transcript-access.json');
+  const corruptPolicy = '{"policies":';
+  fs.mkdirSync(stateHome, { recursive: true });
+  fs.writeFileSync(policyPath, corruptPolicy);
+  for (const file of ['mcp_config.json', 'config.json']) fs.writeFileSync(path.join(configDir, file), '{}');
+  const invoke = (script, args) => spawnSync(process.execPath, [script, ...args], { cwd: isolatedRepo, env, encoding: 'utf8', timeout: 30000 });
+  for (const args of [['--check'], []]) {
+    const setup = invoke('scripts/install-register.mjs', args);
+    assert.equal(setup.status, 0, setup.stderr);
+    assert.equal(fs.readFileSync(policyPath, 'utf8'), corruptPolicy);
+  }
+  const status = invoke('bin/agy-context.mjs', ['status']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /Transcript Access Policy: UNAVAILABLE.*policy state/i);
+  assert.doesNotMatch(status.stdout, /Transcript Access Policy: OPEN/);
+  for (const args of [['list', '--json'], ['access', '--off']]) assert.notEqual(invoke('bin/agy-context.mjs', ['transcript', ...args]).status, 0);
+  assert.equal(fs.readFileSync(policyPath, 'utf8'), corruptPolicy);
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }

@@ -2,7 +2,7 @@
 
 Google Antigravity stores conversation history as raw JSON Lines files (`.system_generated/logs/transcript.jsonl` and `transcript_full.jsonl`) inside separate session folders for Antigravity Desktop, the `agy` CLI, and Antigravity IDE, without shipping a dedicated transcript tool. Inspecting those logs natively means locating a known session ID on disk, grepping `invoke_subagent` calls to trace child runs, and cross-referencing cut-off outputs between the compact and full log files by hand.
 
-`agy-context transcript` (`v2.2.1`) adds a structured, local-first CLI and `PreToolUse` governance layer on top of those same log files. It handles cross-session discovery, bounded Markdown and JSON summaries, single-pass full-step retrieval, session and team health checks, redacted exports, and parent-controlled child access with zero MCP tool schema overhead.
+`agy-context transcript` (`v2.2.2`) adds a structured, local-first CLI and `PreToolUse` governance layer on top of those same log files. It handles cross-session discovery, bounded Markdown and JSON summaries, single-pass full-step retrieval, session and team health checks, redacted exports, and parent-controlled child access with zero MCP tool schema overhead.
 
 ![Native Antigravity logs compared to the agy-context Transcript CLI](assets/transcript-cli-vs-native.svg)
 
@@ -170,7 +170,7 @@ agy-context transcript step 12,18 --id <worker-id> --field content --head 40
 
 - **`step_index` vs. total log entries after compaction or forks:** `health` and `read` report the total number of logged entries in `transcript.jsonl`, whereas `--start` and `--end` filter by `step_index`. After a `/compact` or a forked conversation, `step_index` values can have gaps or start above zero. Use `--offset` and `--limit` to paginate by log ordinal, and check `outline` or `read --last-turns` to confirm active `step_index` bounds before slicing by range.
 - **Staying under `run_command` spillover on batched `step` calls:** Because `step` defaults to a `24,000`-byte ceiling rather than `9,200` bytes, combining multiple large steps in one call (such as `step 10,42 --field content`) can exceed Antigravity's `~10 KB` stdout spillover threshold. Pair batched `step` calls with `--head` / `--tail`, `--max-chars 9000`, a read-only pipe (`| head -n 80`), or `--out <path>`.
-- **Automatic `--id` binding inside vs. outside Antigravity:** Inside an Antigravity session, `PreToolUse` injects `--id <callerConvId>` automatically whenever `--id` is omitted or set to `current`. In a standalone external terminal (outside `PreToolUse`), pass an explicit conversation UUID whenever two or more sessions were active within the last five minutes and `GEMINI_CONVERSATION_ID` is unset.
+- **Automatic `--id` binding inside vs. outside Antigravity:** Inside an Antigravity session, `PreToolUse` injects `--id <callerConvId>` automatically whenever `--id` is omitted or set to `current`. In a standalone external terminal (outside `PreToolUse`), pass an explicit conversation UUID whenever two or more sessions were active within the last five minutes and both `ANTIGRAVITY_CONVERSATION_ID` and `GEMINI_CONVERSATION_ID` are unset (`agy-context` checks `ANTIGRAVITY_CONVERSATION_ID` first, falls back to `GEMINI_CONVERSATION_ID`, and fails closed if they conflict).
 
 ---
 

@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { quoteForCmd } from "./rtk-run.mjs";
 
+import { openRegularFile, readBoundedFile, withStateLock, writeAtomicFile } from "../lib/path-guards.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const binDir = path.join(repoRoot, "bin");
@@ -134,9 +136,10 @@ export function verifyLocalRtkBinary(binPath, options = {}) {
 
 export function isManagedShimFile(filePath) {
   try {
-    const st = fs.lstatSync(filePath);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > 4096) return false;
-    return fs.readFileSync(filePath, "utf-8").includes(MANAGED_SHIM_MARKER);
+    const opened = openRegularFile(filePath);
+    if (!opened) return false;
+    try { return readBoundedFile(opened, 4096).toString("utf8").includes(MANAGED_SHIM_MARKER); }
+    finally { fs.closeSync(opened.fd); }
   } catch {
     return false;
   }
@@ -352,6 +355,7 @@ export async function ensureRtkInstalled(options = {}) {
   // Stage archive download and extraction in os.tmpdir() so read-only package installs never fail with EACCES
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-rtk-stage-"));
   const archivePath = path.join(stageDir, assetInfo.asset);
+  let verifiedVersion;
   try {
     fs.writeFileSync(archivePath, buffer);
     log(`✓ Downloaded ${Math.round(buffer.length / 1024)} KB. Extracting archive...`);
@@ -371,46 +375,49 @@ export async function ensureRtkInstalled(options = {}) {
       }
     }
 
-    let extractedExe = path.join(stageDir, assetInfo.exeName);
-    if (!fs.existsSync(extractedExe)) {
-      for (const entry of fs.readdirSync(stageDir, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-          const nested = path.join(stageDir, entry.name, assetInfo.exeName);
-          if (fs.existsSync(nested)) {
-            extractedExe = nested;
-            break;
-          }
-        }
+    const root = fs.realpathSync.native(stageDir);
+    const name = assetInfo.exeName;
+    if (!name || name === "." || name === ".." || /[\\/]/.test(name)) throw new Error("Invalid staged RTK binary name");
+    fs.mkdirSync(resolvedTargetBinDir, { recursive: true });
+    const tmpTargetExe = `${targetExe}.${process.pid}.${crypto.randomUUID()}.tmp${platform === "win32" ? ".exe" : ""}`;
+    let extractedExe = path.join(root, name);
+    let opened = openRegularFile(extractedExe, { expectedPath: extractedExe });
+    if (!opened) {
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const directory = path.join(root, entry.name);
+        if (!fs.lstatSync(directory).isDirectory()) throw new Error("Invalid extracted RTK directory");
+        extractedExe = path.join(directory, name);
+        opened = openRegularFile(extractedExe, { expectedPath: extractedExe });
+        if (opened) break;
       }
     }
-    if (!fs.existsSync(extractedExe)) {
-      throw new Error(`Extracted RTK archive did not contain expected binary '${assetInfo.exeName}'.`);
-    }
+    if (!opened) throw new Error(`Extracted RTK archive did not contain expected binary '${name}'.`);
 
-    fs.mkdirSync(resolvedTargetBinDir, { recursive: true });
-    const tmpTargetExe = `${targetExe}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-    fs.copyFileSync(extractedExe, tmpTargetExe);
-    if (platform !== "win32") {
-      try { fs.chmodSync(tmpTargetExe, 0o755); } catch {}
-    }
+    let owned = false;
     try {
-      fs.renameSync(tmpTargetExe, targetExe);
-    } catch {
-      fs.copyFileSync(tmpTargetExe, targetExe);
-      try { fs.unlinkSync(tmpTargetExe); } catch {}
-    }
-    if (platform !== "win32") {
-      try { fs.chmodSync(targetExe, 0o755); } catch {}
-    }
+      try {
+        const after = fs.lstatSync(extractedExe, { bigint: true });
+        if (!after.isFile() || after.dev !== opened.stat.dev || after.ino !== opened.stat.ino) throw new Error("Extracted RTK binary changed");
+        fs.copyFileSync(extractedExe, tmpTargetExe, fs.constants.COPYFILE_EXCL);
+        owned = true;
+      } finally { fs.closeSync(opened.fd); }
+      if (platform !== "win32") fs.chmodSync(tmpTargetExe, 0o755);
+      verifiedVersion = verifyLocalRtkBinary(tmpTargetExe, options);
+      if (!verifiedVersion) throw new Error(`RTK installation verification failed: could not run staged ${tmpTargetExe}`);
+      try { fs.renameSync(tmpTargetExe, targetExe); }
+      catch (error) {
+        if (platform === "win32" && ["EBUSY", "EACCES", "EPERM"].includes(error.code)) {
+          throw new Error(`Could not replace ${targetExe}. Stop any running RTK executable and retry.`, { cause: error });
+        }
+        throw error;
+      }
+      owned = false;
+    } finally { if (owned) { try { fs.unlinkSync(tmpTargetExe); } catch {} } }
   } finally {
     try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
   }
 
-  const verifiedVersion = verifyLocalRtkBinary(targetExe, options);
-  if (!verifiedVersion) {
-    try { fs.unlinkSync(targetExe); } catch {}
-    throw new Error(`RTK installation verification failed: could not run ${targetExe}`);
-  }
   const verified = { path: targetExe, version: verifiedVersion, isLocal: true };
 
   ensureRtkConfigured(options);
@@ -516,16 +523,43 @@ export function ensureRtkConfigured(options = {}) {
   const configPath = getRtkConfigPath(options);
   try {
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
-    if (!fs.existsSync(configPath)) {
-      fs.writeFileSync(configPath, "[hooks]\nsuppress_hook_warning = true\n", "utf-8");
-      log(`✓ Initialized RTK configuration with suppress_hook_warning = true at ${configPath}`);
-      return;
-    }
-    const result = updateRtkConfigToml(fs.readFileSync(configPath, "utf-8"));
-    if (result.changed) {
-      fs.writeFileSync(configPath, result.content, "utf-8");
-      log(`✓ Configured suppress_hook_warning = true in ${configPath}`);
-    }
+    withStateLock(configPath + ".lock", () => {
+      let fd;
+      try { fd = fs.openSync(configPath, "wx", 0o600); }
+      catch (err) { if (err.code !== "EEXIST") throw err; }
+      if (fd !== undefined) {
+        let owned;
+        try {
+          try {
+            owned = fs.fstatSync(fd, { bigint: true });
+            fs.writeFileSync(fd, "[hooks]\nsuppress_hook_warning = true\n", "utf-8");
+          } finally { fs.closeSync(fd); }
+        } catch (err) {
+          const leaf = fs.lstatSync(configPath, { bigint: true, throwIfNoEntry: false });
+          if (owned?.ino && leaf?.isFile() && leaf.dev === owned.dev && leaf.ino === owned.ino) fs.unlinkSync(configPath);
+          throw err;
+        }
+        log(`✓ Initialized RTK configuration with suppress_hook_warning = true at ${configPath}`);
+        return;
+      }
+      const opened = openRegularFile(configPath);
+      if (!opened) throw new Error("Observed RTK configuration disappeared");
+      const { stat } = opened;
+      let result;
+      try {
+        const bytes = readBoundedFile(opened, 256 * 1024);
+        const after = fs.fstatSync(opened.fd, { bigint: true });
+        if (after.size !== stat.size || after.mtimeNs !== stat.mtimeNs) throw new Error("RTK configuration changed during read");
+        result = updateRtkConfigToml(bytes.toString("utf8"));
+      } finally { fs.closeSync(opened.fd); }
+      if (result.changed) {
+        const leaf = fs.lstatSync(configPath, { bigint: true });
+        if (!leaf.isFile() || leaf.dev !== stat.dev || leaf.ino !== stat.ino ||
+            leaf.size !== stat.size || leaf.mtimeNs !== stat.mtimeNs) throw new Error("RTK configuration changed before publication");
+        writeAtomicFile(configPath, result.content, Number(stat.mode & 0o777n));
+        log(`✓ Configured suppress_hook_warning = true in ${configPath}`);
+      }
+    });
   } catch (err) {
     if (!options.silent) console.warn(`[WARN] Could not standardize RTK config: ${err.message}`);
   }

@@ -132,7 +132,13 @@ Checking Agy-Context-Saver installation status...
 Overall Status: HEALTHY & ACTIVE
 ```
 
-When a parent session restricts child transcript inspection via `agy-context transcript access` (for example, `--off`, `--self-only`, or `--mode allowlist`), the `Transcript Access Policy` line reports the active policy mode and owner conversation ID (`DENY (owner: <convId>)` or `SELF-ONLY (owner: <convId>)`).
+When a parent session restricts child transcript inspection via `agy-context transcript access` (for example, `--off`, `--self-only`, or `--mode allowlist`), the `Transcript Access Policy` line reports the active policy mode and owner conversation ID (`DENY (owner: <convId>)` or `SELF-ONLY (owner: <convId>)`). When no parent policy is active (`OPEN`), it reports `OPEN (default)` unless recently active Tier 4 launch-restricted children are present (`OPEN (parent CLI policy) | Recent launch-restricted children: ...`). If scanning child session files fails while the policy store remains readable, `agy-context status` preserves the readable status (`DENY (owner: <convId>)` or `OPEN (parent CLI policy)`) and appends `| Launch restrictions: UNAVAILABLE (<reason>)`; if `<stateDir>/transcript-access.json` itself is corrupt or unreadable, it reports `UNAVAILABLE (policy state: <reason>)`.
+
+### Manual recovery
+
+- `agy-context transcript access --on` and `--reset` remove only the caller's own `policies[ownerId]` entry when `<stateDir>/transcript-access.json` is valid JSON. If the policy file itself becomes corrupt, stop active writers and repair or delete `<stateDir>/transcript-access.json` manually.
+- State lock files (`*.lock`) wait up to `2500ms` on `EEXIST` contention and never auto-evict existing regular lock files. Confirm all active writers have exited before deleting an orphaned `.lock` file manually.
+- `agy-context setup` verifies any newly downloaded `rtk` binary in a staging directory before replacing the installed binary, keeping your existing `rtk` executable intact if verification fails or Windows reports an in-use lock (`EBUSY`, `EACCES`, or `EPERM`). Stop running `rtk` processes and re-run `agy-context setup`.
 
 ---
 

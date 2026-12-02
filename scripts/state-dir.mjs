@@ -26,6 +26,18 @@ export function getStateDir() {
   return path.join(stateHome, "agy-context-saver");
 }
 
+export function getCanonicalStateDir() {
+  const dir = getStateDir();
+  const before = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (!before) return null;
+  const root = fs.realpathSync.native(dir);
+  const after = fs.lstatSync(root, { bigint: true });
+  if (!before.isDirectory() || !after.isDirectory() || !before.ino || before.dev !== after.dev || before.ino !== after.ino) {
+    throw new Error(`Invalid protected state directory: ${dir}`);
+  }
+  return root;
+}
+
 // Files that versions up to 1.7.0 left in the shared temp folder, plus their atomic-write temps.
 const LEGACY_TMP_STATE = /^(agy-session-.+\.json|agy-rtk-rewrite-cache\.json)(\..+\.tmp)?$/;
 

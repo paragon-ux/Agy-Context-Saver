@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver CLI (v2.2.1)
+ * Agy-Context-Saver CLI (v2.2.2)
  *
  * Local-first CLI for streaming transcript inspection, forensic querying,
  * context health diagnostics, and lifecycle management.
@@ -42,16 +42,16 @@ const __dirname = path.dirname(__filename);
 const pkgPath = path.resolve(__dirname, "../package.json");
 
 process.stdout.on("error", (err) => {
-  if (err?.code === "EPIPE") process.exit(0);
+  if (err?.code === "EPIPE" || (err?.code === "ENOTCONN" && err.syscall === "write")) process.exit(0);
   throw err;
 });
 
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    return pkg.version || "2.2.1";
+    return pkg.version || "2.2.2";
   } catch {
-    return "2.2.1";
+    return "2.2.2";
   }
 }
 
@@ -518,17 +518,18 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
       return { content: encode(page, 2), metadata: page };
     }
     const compactCount = fitCount();
+    if (isBatch && compactCount === 0) {
+      throw new Error(`Step ${entries[0].stepIndex} cannot fit the ${maxBytes}-byte JSON budget. Narrow the slice or increase --max-chars.`);
+    }
     const page = build(compactCount);
     const fitted = compactCount === 0
       ? tryFit(page)
       : (fits(encode(page)) ? { content: encode(page), metadata: page } : null);
     if (fitted) return fitted;
   } else if (payload.stepIndex !== undefined) {
-    // A single step can carry its selected field without duplicating the entire raw step.
-    const { step, data, ...header } = payload;
-    const fitted =
-      (step !== undefined && data !== undefined ? tryFit({ ...header, data, clamped: true, ...meta(1) }) : null) ||
-      tryFit({ ...header, clamped: true, ...meta(0) });
+    const { step, data, lineSlice, ...header } = payload;
+    const trimmed = { ...header, clamped: true, ...meta(0) };
+    const fitted = tryFit(trimmed) || tryFit({ ...trimmed, jsonTruncatedReason: "Output exceeds the byte budget." });
     if (fitted) return fitted;
   }
 
@@ -537,11 +538,10 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
 
 function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
   if (asJson) {
-    if (typeof res._serializedJson === "string") {
-      const { text, _serializedJson, _serializedMarkdown, _summaryDirection, ...payload } = res;
+    const { text, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...payload } = res;
+    if (typeof _serializedJson === "string") {
       return { content: _serializedJson, metadata: payload };
     }
-    const { text, _serializedJson, _serializedMarkdown, _summaryDirection, ...payload } = res;
     return serializeBoundedJsonPayload(payload, maxBytes, { ...pageOptions, summaryDirection: _summaryDirection });
   }
 
@@ -583,7 +583,7 @@ function writeSafeTranscriptOutFile(rawOut, safeOutPath, res, asJson = false, {
   const bytesWritten = Buffer.byteLength(content, "utf8");
   const lineCount = content.length === 0 ? 0 : (content.split("\n").length - (content.endsWith("\n") ? 1 : 0));
   if (asJson) {
-    const { text, steps, items, sessions, step, data, _serializedJson, _serializedMarkdown, _summaryDirection, ...compactMeta } = metadata ?? res;
+    const { text, steps, items, sessions, step, data, _serializedJson, _serializedMarkdown, _summaryDirection, _hasNonTextTarget, ...compactMeta } = metadata ?? res;
     console.log(JSON.stringify({ ...compactMeta, outputPath: safeOutPath, lineCount, bytesWritten, charsWritten: content.length }, null, 2));
   } else {
     const msg = typeof customMessage === "function" ? customMessage({ lineCount, bytesWritten, safeOutPath }) : customMessage;
@@ -598,8 +598,14 @@ function emitTranscriptResult(res, asJson, rawOut, safeOutPath, options) {
 }
 
 function parseTranscriptSubcommand(sub, rest, spec) {
-  pendingErrorGrantContext = { subcommand: sub, targetConvId: null };
+  const isList = sub === "list" || sub === "ls";
+  pendingErrorGrantContext = { subcommand: sub, targetConvId: isList ? "" : null };
   const { opts, positional } = parseFlags(rest, spec);
+  if (isList) {
+    const parent = String(opts.parent ?? "").trim();
+    const resolved = parent.toLowerCase() === "current" ? process.env.GEMINI_CONVERSATION_ID?.trim() : parent;
+    pendingErrorGrantContext.targetConvId = resolved ? `parent:${resolved}` : opts.parent === undefined ? null : "";
+  }
   if (opts.help) {
     assertCleanHelp(opts, positional);
     consumeTranscriptAccessGrant({ subcommand: sub });
@@ -757,11 +763,27 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error("Missing required flag '--step <N|N,M|N-M>' (or '--start N --end M') for 'transcript step'.");
     }
     const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts, { stepMode: true });
+    const effectiveField = String(opts.field || "all").trim() || "all";
+    const hasLineSlice = [headLines, tailLines, lineStart, lineEnd].some((n) => n !== undefined);
+    const isTextualField = ["content", "thinking"].includes(effectiveField) ||
+      (effectiveField.startsWith("tool_args:") && effectiveField.slice("tool_args:".length).trim() !== "");
+    if (opts.json && hasLineSlice && !isTextualField) {
+      emitError(
+        `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' cannot slice structured field '${effectiveField}'; use '--field content', '--field thinking', or string-valued '--field tool_args:<Key>', or omit '--json'.`,
+        true
+      );
+    }
     const res = await getStepDetail({
       conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
-      field: opts.field || "all", headLines, tailLines, lineStart, lineEnd,
+      field: effectiveField, headLines, tailLines, lineStart, lineEnd, slicedJson: Boolean(opts.json && hasLineSlice),
       full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
     });
+    if (opts.json && hasLineSlice && res._hasNonTextTarget) {
+      emitError(
+        `Line-slicing flags (--head/--tail/--line-start/--line-end) with '--json' require string values in '${effectiveField}', but encountered a non-string value.`,
+        true
+      );
+    }
     emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
       label: "transcript step", maxBytes: effectiveMaxChars ?? (isFull ? MAX_DEEP_OUTPUT_CHARS : MAX_FIELD_CHARS)
     });
