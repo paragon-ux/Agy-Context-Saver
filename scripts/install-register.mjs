@@ -1177,7 +1177,7 @@ export function runStatus(options = {}) {
   const hookStatusLabel = hook.corrupt
     ? `CORRUPT (${hook.error})`
     : hook.registered
-      ? "ACTIVE (global hooks.json)"
+      ? (!config.enabled && !config.corrupt ? "PAUSED (plugin disabled in config.json)" : "ACTIVE (global hooks.json)")
       : hook.globalHookRegistered && !hook.scriptExists
         ? `MISSING HOOK SCRIPT (${pluginHookScript}; re-run agy-context setup)`
         : "NOT REGISTERED";
@@ -1247,7 +1247,7 @@ Commands & Options:
   --status, status [--json]    Check live integration status (plugin, hook, CLI shim, RTK >= 1.1.0, MCP cleanup)
   --check, -c                  Run read-only pre-flight validation check without writing changes
   --uninstall, uninstall       Remove governor hook, plugin link, CLI shims, and legacy MCP configs/schemas
-  --restore-backups            Restore original configuration backup files (*.bak) (standalone or during uninstall)
+  --restore-backups            Merge managed hook and MCP entries from validated backups
   --allow-degraded             Allow installation to proceed even if RTK optimizer provisioning fails
   --help, -h, help             Show this help message
   (no arguments)               Synchronize and verify v${PACKAGE_VERSION} CLI-first installation

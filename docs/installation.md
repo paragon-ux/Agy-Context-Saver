@@ -116,7 +116,7 @@ agy-context status
 npm run status
 ```
 
-Output:
+`status` exits 0 for a complete installation and 1 when a component is missing, disabled, or out of sync. Output:
 ```text
 Checking Agy-Context-Saver installation status...
 
@@ -172,5 +172,5 @@ node scripts/install-register.mjs --uninstall --restore-backups
 ### Child Session Lifecycle & Governance Protection
 
 To prevent restricted subagents or `/swarm` workers from disabling governance mid-run, `PreToolUse` blocks restricted child sessions from:
-- Running plugin lifecycle commands (`setup`, `install`, `uninstall`, `restore-backups`, `--setup`, `--install`, `--uninstall`, `--restore-backups`) via `agy-context` or `scripts/install-register.mjs`.
+- Running mutating lifecycle commands via `agy-context` or `scripts/install-register.mjs`. For the installer entry point, running it without arguments installs the plugin.
 - Mutating installed or repository governance files (`~/.gemini/config/plugins/agy-context-saver/`, `~/.gemini/config/hooks.json`, and `<stateDir>/transcript-access.json`) via file tools or shell writes.

@@ -151,6 +151,16 @@ const installScript = path.resolve(__dirname, "../scripts/install-register.mjs")
 const completeDirectStatus = spawnSync(process.execPath, [installScript, "--status"], { encoding: "utf-8" });
 assert.equal(completeDirectStatus.status, 0, "install-register.mjs --status on complete profile must exit 0");
 
+const disabledConfig = path.join(geminiConfigDir, "config.json");
+fs.writeFileSync(disabledConfig, JSON.stringify({ plugins: { "agy-context-saver": { enabled: false } } }));
+try {
+  const disabledStatus = spawnSync(process.execPath, [cliScript, "status"], { encoding: "utf8" });
+  assert.equal(disabledStatus.status, 1);
+  assert.match(disabledStatus.stdout, /Execution Governor Hook \(agy-context-saver\): PAUSED/);
+} finally {
+  fs.unlinkSync(disabledConfig);
+}
+
 const badRestoreArgs = spawnSync(process.execPath, [cliScript, "restore-backups", "--bogus-flag"], { encoding: "utf-8" });
 assert.notEqual(badRestoreArgs.status, 0, "restore-backups must reject unknown flags");
 const badRestorePos = spawnSync(process.execPath, [cliScript, "restore-backups", "extra"], { encoding: "utf-8" });

@@ -128,7 +128,7 @@ const SUBCOMMAND_HELP = {
       "  --mode <compact|full>  Read transcript.jsonl (default) or transcript_full.jsonl",
       "  --last-turns <N>       Trailing turns to show (default: 3; aliases: --last, --tail)",
       "  --offset <N>           0-indexed forward step offset for pagination",
-      "  --limit <N>            Maximum steps to return (default: 50, max: 200; 500 in outline)",
+      "  --limit <N>            Page size (50 default, 200 max); outline: 500 or 2000 with --full/--out",
       "  --outline, --summary   Delegate to 1-line-per-step outline (accepts --start, --end)",
       "  --include-tools        Include tool names/args in outline mode",
       "  --full-args            Show untruncated tool arguments in outline mode",
@@ -258,7 +258,7 @@ const SUBCOMMAND_HELP = {
   uninstall: {
     title: "uninstall",
     usage: "agy-context uninstall [options]",
-    body: ["  --restore-backups      Restore pre-install .bak hook and MCP configuration files"],
+    body: ["  --restore-backups      Merge managed hook and MCP entries from validated backups"],
     examples: ["agy-context uninstall", "agy-context uninstall --restore-backups"]
   },
   "restore-backups": {
