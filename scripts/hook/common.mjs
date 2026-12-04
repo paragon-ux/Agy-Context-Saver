@@ -261,8 +261,11 @@ export function isProtectedInternalStatePath(rawPath, cwd = "") {
   return expandAndResolvePathVariants(rawPath, cwd).some(isProtectedInternalState);
 }
 
-const AGY_PROTECTED_SOURCE_RE =
-  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:transcript-core|access-policy|path-guards|backoff)\.mjs|bin\/agy-context\.mjs)$/i;
+const AGY_GUARD_SOURCE_RE =
+  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:access-policy|path-guards|backoff)\.mjs)$/i;
+const AGY_FEATURE_SOURCE_RE = /(?:^|\/)(?:lib\/transcript-core\.mjs|bin\/agy-context\.mjs)$/i;
+
+export const featureEditPrompt = (file) => `Restricted child session is editing '${file}' (Agy-Context-Saver feature code). Confirm to allow.`;
 
 export function isInsideAgyContextSaverRepo(resolvedPath) {
   if (!resolvedPath || typeof resolvedPath !== "string") return false;
@@ -295,7 +298,7 @@ export function isInsideAgyContextSaverRepo(resolvedPath) {
 }
 
 export function isProtectedGovernanceFileMutationPath(rawPath, convId = "global", ctx = {}) {
-  if (!rawPath || typeof rawPath !== "string") return false;
+  if (!rawPath || typeof rawPath !== "string") return null;
   const cwd = ctx?.cwd || "";
   for (const v of expandAndResolvePathVariants(rawPath, cwd)) {
     const norm = v.replace(/\\/g, "/");
@@ -304,15 +307,22 @@ export function isProtectedGovernanceFileMutationPath(rawPath, convId = "global"
       /\/\.gemini\/config\/scripts\/execution-guard-hook\.mjs$/i.test(norm) ||
       /\/\.gemini\/config\/plugins\/agy-context-saver(?:$|\/)/i.test(norm) ||
       /\/\.gemini\/antigravity(?:-cli|-ide)?\/bin\/agy-context(?:-saver)?(?:\.(?:cmd|exe|bat))?$/i.test(norm)
-    ) return true;
+    ) return "runtime";
   }
+  let featureSource = false;
   if (evaluateCallerTranscriptAccess(convId, ctx).isRestrictedChild) {
     const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
     for (const cand of [resolved, resolveRealOrAncestorPath(resolved, { cwd })]) {
-      if (AGY_PROTECTED_SOURCE_RE.test(cand.replace(/\\/g, "/")) && isInsideAgyContextSaverRepo(cand)) return true;
+      const norm = cand.replace(/\\/g, "/");
+      const guard = AGY_GUARD_SOURCE_RE.test(norm);
+      const feature = AGY_FEATURE_SOURCE_RE.test(norm);
+      if ((guard || feature) && isInsideAgyContextSaverRepo(cand)) {
+        if (guard) return "guard-source";
+        featureSource = true;
+      }
     }
   }
-  return false;
+  return featureSource ? "feature-source" : null;
 }
 
 const USER_EDITABLE_GEMINI_CONFIG_RE =

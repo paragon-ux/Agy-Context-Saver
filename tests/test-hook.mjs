@@ -586,6 +586,38 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
   }
   console.log("✓ Transcript denials agree on the filter list and output destinations");
 
+  // Child source edits prompt for feature code and still deny guard mutations.
+  {
+    const child = "mutation-boundary-child";
+    const logs = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain", child, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, "transcript.jsonl"), JSON.stringify({
+      step_index: 0, type: "SYSTEM_MESSAGE",
+      content: "[Message] sender=mutation-parent priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\nChild task"
+    }) + "\n");
+    const run = (conversationId, name, args) => runHook({ conversationId, cwd: repoRoot, toolCall: { name, args } });
+    for (const file of ["lib/transcript-core.mjs", "bin/agy-context.mjs"]) {
+      for (const [name, args] of [
+        ["edit_file", { Path: file, Target: "before", Replacement: "after" }],
+        ["run_command", { CommandLine: `printf a >> ${file}` }]
+      ]) {
+        const result = run(child, name, args);
+        assert.equal(result.decision, "force_ask", file);
+        assert.match(result.reason, /feature code.*Confirm to allow/);
+        assert.equal(run("mutation-parent", name, args).decision, "allow", file);
+      }
+    }
+    for (const [name, args] of [
+      ["write_file", { Path: "scripts/hook/new.mjs", Content: "export {};" }],
+      ["edit_file", { Path: "lib/access-policy.mjs", Target: "before", Replacement: "after" }],
+      ["run_command", { CommandLine: "printf a >> lib/transcript-core.mjs; printf a >> lib/access-policy.mjs" }]
+    ]) {
+      assert.equal(run(child, name, args).decision, "deny", name);
+      assert.equal(run("mutation-parent", name, args).decision, "allow", name);
+    }
+  }
+  console.log("✓ Restricted children need confirmation for feature edits and cannot edit guards");
+
   // Benign markdown documentation heredoc writing to scratch report MUST still be ALLOWED
   const benignReportHeredoc = runHook({
     toolCall: {

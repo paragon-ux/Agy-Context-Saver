@@ -49,6 +49,7 @@ import {
   isProtectedInternalState,
   isInsideAgyContextSaverRepo,
   isProtectedGovernanceFileMutationPath,
+  featureEditPrompt,
   isUserEditableGeminiConfigPath,
   isProtectedGovernanceDirPath,
   isProtectedBenchmarkFilePath,
@@ -989,7 +990,10 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
       if (isDirVerb && isProtectedGovernanceDirPath(tok, cwd)) {
         return { decision: "deny", reason: "Antigravity Execution Governance: Shell mutation of protected Antigravity hook, shim, or governance source files is strictly prohibited." };
       }
-      if (isProtectedGovernanceFileMutationPath(tok, convId, ctx)) {
+      const mutation = isProtectedGovernanceFileMutationPath(tok, convId, ctx);
+      if (mutation === "feature-source") {
+        record({ decision: "force_ask", reason: featureEditPrompt(tok) });
+      } else if (mutation) {
         if (!isDestructive && isUserEditableGeminiConfigPath(tok, convId, ctx)) {
           record({ decision: "force_ask", reason: `[GEMINI CONFIG MUTATION] Shell edit to Antigravity user configuration '${tok}' requires explicit user confirmation.` });
         } else {

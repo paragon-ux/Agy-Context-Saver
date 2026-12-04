@@ -27,6 +27,7 @@ import {
   isProtectedInternalStatePath,
   hasInlineTranscriptCoreInvocation,
   isProtectedGovernanceFileMutationPath,
+  featureEditPrompt,
   isUserEditableGeminiConfigPath,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
@@ -409,11 +410,15 @@ export function handleMutationTool(ctx) {
   const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
 
   let userConfigConfirmTarget = null;
+  let featureConfirmTarget = null;
   for (const targetFile of targetFiles) {
     if (isProtectedInternalStatePath(targetFile, cwd) && !isOwnSwarmPlanPath(targetFile, convId, ctx)) {
       respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx) });
     }
-    if (isProtectedGovernanceFileMutationPath(targetFile, convId, ctx)) {
+    const mutation = isProtectedGovernanceFileMutationPath(targetFile, convId, ctx);
+    if (mutation === "feature-source") {
+      featureConfirmTarget ??= targetFile;
+    } else if (mutation) {
       if (isUserEditableGeminiConfigPath(targetFile, convId, ctx)) {
         if (!userConfigConfirmTarget) userConfigConfirmTarget = targetFile;
       } else {
@@ -452,6 +457,9 @@ export function handleMutationTool(ctx) {
     }
   }
 
+  if (featureConfirmTarget) {
+    respond({ decision: "force_ask", reason: featureEditPrompt(featureConfirmTarget) });
+  }
   if (userConfigConfirmTarget) {
     respond({
       decision: "force_ask",
