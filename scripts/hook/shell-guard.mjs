@@ -1545,6 +1545,8 @@ function filterProseFlags(detailed, subIdx, allTokens, envPrefix, shouldSkipPair
   return kept.join(" ");
 }
 
+const GIT_GLOBAL_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+
 function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
   const allTokens = getSegTokens(seg);
   const { prefix: envPrefix, body } = splitEnvPrefix(seg.text, allTokens);
@@ -1573,16 +1575,16 @@ function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
 
   // git commit/tag (-m) and git log/rev-list/shortlog (--grep/-S/-G)
   const gitBase = rtkBase("git");
+  const gitSubIdx = gitBase !== -1 ? skipGlobal(gitBase + 1, GIT_GLOBAL_VALUE_FLAGS) : -1;
+  const gitSub = gitSubIdx !== -1 && gitSubIdx < detailed.length ? normalizeCmdName(detailed[gitSubIdx].value) : "";
   if (gitBase !== -1) {
-    const subIdx = skipGlobal(gitBase + 1, new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]));
-    const gitSub = subIdx < detailed.length ? normalizeCmdName(detailed[subIdx].value) : "";
     if (gitSub === "commit" || gitSub === "tag") {
       const preRe = gitSub === "commit" ? /^-[apsnvqezoih]*m$/ : /^-[asfdvin]*m$/;
       const inlRe = gitSub === "commit" ? /^-[apsnvqezoih]*m.+/ : /^-[asfdvin]*m.+/;
-      return filterProseFlags(detailed, subIdx, allTokens, envPrefix, (v) => v === "-m" || v === "--message" || preRe.test(v), (v) => v.startsWith("--message=") || (!v.startsWith("--") && inlRe.test(v)));
+      return filterProseFlags(detailed, gitSubIdx, allTokens, envPrefix, (v) => v === "-m" || v === "--message" || preRe.test(v), (v) => v.startsWith("--message=") || (!v.startsWith("--") && inlRe.test(v)));
     }
     if (["log", "rev-list", "shortlog"].includes(gitSub)) {
-      return filterProseFlags(detailed, subIdx, allTokens, envPrefix, (v) => v === "--grep" || v === "-S" || v === "-G", (v) => v.startsWith("--grep=") || ((v.startsWith("-S") || v.startsWith("-G")) && v.length > 2));
+      return filterProseFlags(detailed, gitSubIdx, allTokens, envPrefix, (v) => v === "--grep" || v === "-S" || v === "-G", (v) => v.startsWith("--grep=") || ((v.startsWith("-S") || v.startsWith("-G")) && v.length > 2));
     }
   }
 
@@ -1616,7 +1618,8 @@ function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
   // Search commands (`grep`, `rg`, `git grep`, `rtk grep/rg`): skip pattern, inspect only target paths / -f files / redirects
   let argStart = -1;
   if (SEARCH_COMMANDS.has(cmd0)) argStart = 1;
-  else if ((cmd0 === "rtk" && (cmd1 === "grep" || cmd1 === "rg")) || (cmd0 === "git" && cmd1 === "grep")) argStart = 2;
+  else if (gitSub === "grep") argStart = gitSubIdx + 1;
+  else if (cmd0 === "rtk" && (cmd1 === "grep" || cmd1 === "rg")) argStart = 2;
   else if (cmd0 === "node" && detailed[1] && isTrustedLocalRtkLauncherPath(detailed[1].value) && (cmd2 === "grep" || cmd2 === "rg")) argStart = 3;
 
   if (argStart !== -1) {
@@ -1900,7 +1903,7 @@ const RTK_HIGH_ROI_SUBCMDS = {
 };
 const RTK_HIGH_ROI_PKG_RUN_SCRIPTS = new Set(["lint"]);
 const RTK_RUNNER_VALUE_FLAGS = {
-  git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]),
+  git: GIT_GLOBAL_VALUE_FLAGS,
   npm: new Set(["--prefix", "-C", "--cwd", "--workspace", "-w"]),
   pnpm: new Set(["--dir", "-C", "--filter", "-F", "--prefix"]),
   bun: new Set(["--cwd"]),

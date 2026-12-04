@@ -435,6 +435,20 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
     assert.equal(outBypass.decision, "deny", `Dangerous chained/escape command must be DENIED: ${dangerous}`);
   }
 
+  // Git global flags preserve the pattern exemption, including under rtk.
+  for (const [command, expected] of [
+    [`git -C "${repoRoot}" grep -n -c "transcript_full.jsonl" -- lib/transcript-core.mjs`, "allow"],
+    ['git -c core.safecrlf=false grep -n "transcript.jsonl" -- lib', "allow"],
+    [`git --no-pager -C "${repoRoot}" grep "transcript.jsonl"`, "allow"],
+    [`rtk git -C "${repoRoot}" grep "transcript.jsonl"`, "allow"],
+    [`git -C "${repoRoot}" grep x -- "${validBrainTranscript}"`, "deny"],
+    [`git -C "${repoRoot}" grep -f "${validBrainTranscript}" x`, "deny"]
+  ]) {
+    const result = runHook({ toolCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(result.decision, expected, command);
+  }
+  console.log("✓ Git global flags preserve grep pattern exemptions and protected operands");
+
   // Benign markdown documentation heredoc writing to scratch report MUST still be ALLOWED
   const benignReportHeredoc = runHook({
     toolCall: {
