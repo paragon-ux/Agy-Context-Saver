@@ -5,6 +5,25 @@ All notable changes to `Agy-Context-Saver` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Run syntax checks before test suites and print an explicit status message when configuration disables the execution guard.
+
+### Changed
+
+- Allow single-shot `read_file` calls without line bounds on the caller's own non-symlink `.system_generated/steps/<step>/output.txt` spillovers and completed `tasks/<id>.log` files up to 800 lines and 45 KiB, and raise the bounded slice limit on larger spillovers and completed task logs from 150 lines to 800 lines across `read_file`, `head`, `tail`, and `rtk read`.
+- Raise default `agy-context transcript` step and field output budgets from 24,000 bytes to 45,000 bytes while keeping the 9,200-byte inline summary ceiling and 512 KB `--full`/`--out` ceiling.
+- Show match-centered snippets and up to 25 inline matches by default in `agy-context transcript query`, keep `outline` tool lists compact unless `--full-args` is passed, widen `--full` summary previews to 400 characters, and document piping (`| rg/jq/head/tail`) for `< 10 KiB` inline queries alongside direct `read_file` inspection for `10-45 KiB` `output.txt` spills.
+- Ask for user confirmation when restricted child sessions edit the transcript CLI, and allow filename references inside test fixtures.
+
+### Fixed
+
+- Deduplicate repeated `step_index` records before computing `matchedCount` in `agy-context transcript query` so duplicate log entries do not report false truncation, and omit redundant `--full` hints when `transcript read --full` clamps at a custom ceiling.
+- Show clipped `transcript read` windows, provide recovery commands, and restore compacted steps on explicit pages. Preserve Git search patterns and align transcript command checks and denial hints across all hook paths.
+- Ask for confirmation when the guard cannot load or crashes. Existing installs may show an unregistered hook in `npm run status` until you rerun setup.
+
 ## [2.2.3] - 2026-12-03
 
 ### Changed

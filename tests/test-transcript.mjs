@@ -96,6 +96,98 @@ try {
     console.log(`✓ CircularRingBuffer bounded 500-step log with lastTurns=0 to ${resZero.selectedSteps} steps`);
   }
 
+  {
+    const writeFixture = (id, length, stepsPerTurn) => {
+      const logs = path.join(brainDir, id, ".system_generated", "logs");
+      fs.mkdirSync(logs, { recursive: true });
+      const steps = Array.from({ length }, (_, step_index) => ({
+        step_index,
+        type: step_index % stepsPerTurn === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+        content: `Transcript window step ${step_index}`
+      }));
+      for (const name of ["transcript.jsonl", "transcript_full.jsonl"]) {
+        fs.writeFileSync(path.join(logs, name), steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
+      }
+    };
+    const cliRead = (id, ...flags) => {
+      const result = runCli(["transcript", "read", "--id", id, ...flags]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const sparse = "aaaaaaaa-0000-4000-8000-00000000000a";
+    const dense = "bbbbbbbb-0000-4000-8000-00000000000b";
+    writeFixture(sparse, 120, 40);
+    writeFixture(dense, 50, 10);
+    const clipped = cliRead(sparse, "--last-turns", "3");
+    assert.match(clipped, /showing last 3 turns, clipped to 100 steps.*--offset\/--limit/);
+    assert.match(clipped, /Transcript window step 20\b/);
+    const intact = cliRead(dense, "--last-turns", "3");
+    assert.match(intact, /showing last 3 turns\)/);
+    assert.equal(JSON.parse(cliRead(dense, "--last-turns", "3", "--json")).steps[0].step_index, 20);
+    assert.match(cliRead(sparse, "--last-turns", "1", "--full"), /Transcript window step 80\b/);
+    console.log("✓ Streaming turns distinguish an intact window from a clipped one");
+  }
+
+  {
+    const id = "cccccccc-0000-4000-8000-00000000000c";
+    const logs = path.join(brainDir, id, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    const body = (length) => "line of tool output\n".repeat(Math.ceil(length / 20)).slice(0, length - 1) + "x";
+    const fullSteps = [14000, 5000, 2000, 30000].map((length, offset) => ({
+      step_index: 100 + offset * 2, type: "VIEW_FILE", content: body(length)
+    }));
+    const writeSteps = (file, steps) => fs.writeFileSync(path.join(logs, file), steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
+    const page = (offset, ...flags) => {
+      const result = runCli(["transcript", "read", "--id", id, "--offset", String(offset), "--limit", "1", ...flags]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const compactSteps = fullSteps.map((step) => step.content.length <= 3000 ? step : ({
+      ...step, content: body(3000), truncated_fields: ["content"]
+    }));
+    writeSteps("transcript.jsonl", compactSteps);
+    const marker = (out) => out.match(/\[Content Truncated[^\]]+\]/)?.[0];
+    const recover = (step) => `full text: agy-context transcript step ${step} --id ${id} --field content --full`;
+    assert.equal(marker(page(1)), `[Content Truncated; record also compacted upstream; ${recover(102)}]`);
+    assert.equal(marker(page(2)), `[Content Truncated (1250 chars omitted); ${recover(104)}]`);
+    writeSteps("transcript_full.jsonl", fullSteps);
+    assert.equal(marker(page(0, "--mode", "full")), `[Content Truncated (8000 chars omitted); ${recover(100)}]`);
+    assert.equal(marker(page(0, "--mode", "full", "--full")), undefined);
+    const query = runCli(["transcript", "query", "--id", id, "--mode", "full", "--start", "100", "--end", "100", "tool output"]);
+    assert.equal(query.status, 0, query.stderr);
+    assert.ok(marker(query.stdout)?.includes(recover(100)), query.stdout);
+    console.log("✓ Read and query truncation markers identify the recoverable field and step");
+    const overflow = page(3, "--mode", "full", "--max-chars", "3000");
+    assert.ok(overflow.includes(`[Block truncated to inline ceiling; full step: agy-context transcript step 106 --id ${id} --field all --full]`));
+    assert.ok(Buffer.byteLength(overflow) <= 3000);
+    console.log("✓ Oversized read blocks name the full-step recovery command within the byte ceiling");
+    const restored = page(1);
+    assert.ok(restored.includes(body(5000)), "explicit page should contain the restored tool output");
+    assert.equal(marker(restored), undefined);
+    assert.equal(JSON.parse(page(1, "--json")).steps[0].content, body(5000));
+    const overview = runCli(["transcript", "read", "--id", id, "--last-turns", "3"]);
+    assert.equal(overview.status, 0, overview.stderr);
+    assert.ok(overview.stdout.includes(`[Content Truncated; record also compacted upstream; ${recover(102)}]`));
+    console.log("✓ Explicit pages restore compacted steps while the overview stays a preview");
+    const matches = Array.from({ length: 100 }, (_, step_index) => ({
+      step_index,
+      type: "PLANNER_RESPONSE",
+      content: body(4800) + `\ncontext before match\nverify marker ${step_index}\ncontext after match\n` + body(1400)
+    }));
+    writeSteps("transcript_full.jsonl", matches);
+    const snippets = runCli(["transcript", "query", "--id", id, "--mode", "full", "--limit", "100", "verify marker"]);
+    assert.equal(snippets.status, 0, snippets.stderr);
+    const shown = Number(snippets.stdout.match(/Matched Steps: 100 \(showing (\d+)\)/)?.[1]);
+    assert.ok(shown > 5, `expected more than 5 snippets, saw ${shown}`);
+    assert.equal([...snippets.stdout.matchAll(/context before match\nverify marker \d+\ncontext after match/g)].length, shown);
+    assert.match(snippets.stdout, /agy-context transcript step \d+ --id .*--field content --full/);
+    assert.match(snippets.stdout, /--end \d+/);
+    const regexSnippets = runCli(["transcript", "query", "--id", id, "--mode", "full", "VERIFY\\s+marker\\s+\\d+"]);
+    assert.equal(regexSnippets.status, 0, regexSnippets.stderr);
+    assert.match(regexSnippets.stdout, /context before match\nverify marker \d+\ncontext after match/);
+    console.log("✓ Inline queries show centered, pageable snippets for long matches");
+  }
+
   // ==========================================================================
   // 2. ACS-MCP-04: Media/CRLF Stripping Before Slicing, Safe Base64, Line Clamp
   // ==========================================================================
@@ -2660,6 +2752,10 @@ try {
     };
     fs.writeFileSync(path.join(normLogs, "transcript.jsonl"), normCompactSteps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
     fs.writeFileSync(path.join(normLogs, "transcript_full.jsonl"), normFullSteps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
+    const compactOnlyConv = "conv-pr8-normalization-compact-only";
+    const compactOnlyLogs = path.join(brainDir, compactOnlyConv, ".system_generated", "logs");
+    fs.mkdirSync(compactOnlyLogs, { recursive: true });
+    fs.copyFileSync(path.join(normLogs, "transcript.jsonl"), path.join(compactOnlyLogs, "transcript.jsonl"));
 
     // 11.1 cleanMessageContent & Markdown rendering: CRLF, <thinking>, Created At deduping, single-line JSON pretty-print
     const cleanedCrlf = cleanMessageContent("a\r\nb\rc\r\n\r\n\r\nd", 500);
@@ -2685,7 +2781,7 @@ try {
     assert.equal(step2Full.stdout.includes("[line clamped]"), false, "step --full must not line-clamp non-JSON lines");
     assert.equal(step2Full.stdout.includes("Created At: 2026-11-17"), false, "step --full must strip leading Created At headers after prefixes");
 
-    const step1Read = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--include-thinking"]);
+    const step1Read = runCli(["transcript", "read", compactOnlyConv, "--mode", "compact", "--offset", "1", "--limit", "1", "--include-thinking"]);
     assert.equal(step1Read.status, 0, step1Read.stderr);
     assert.equal(step1Read.stdout.includes("\r"), false);
     assert.ok(step1Read.stdout.includes("> Paragraph one.\n> \n> Paragraph two.\n> </thinking>"), "thinking block must collapse extra blank lines and trim trailing newlines before </thinking>");
@@ -2713,7 +2809,7 @@ try {
     assert.match(step1Thinking.stdout, /Paragraph one\.\n\nParagraph two\.$/m);
 
     // 11.3 Compact --json normalization decodes 1-layer compact args & containers + keeps _fileOrd, while full-source native literals stay intact
-    const compactStep1Json = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
+    const compactStep1Json = runCli(["transcript", "read", compactOnlyConv, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
     assert.equal(compactStep1Json.status, 0, compactStep1Json.stderr);
     const cs1 = JSON.parse(compactStep1Json.stdout);
     assert.equal(cs1.steps[0]._fileOrd, 1);
@@ -2738,6 +2834,15 @@ try {
       [{ AllowMultiple: false, StartLine: 10, TargetContent: "foo\nbar" }],
       "nested compact JSON containers must decode recursively"
     );
+
+    const hydratedPage = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
+    assert.equal(hydratedPage.status, 0, hydratedPage.stderr);
+    const [hydratedStep] = JSON.parse(hydratedPage.stdout).steps;
+    assert.equal(hydratedStep._fileOrd, 1);
+    assert.deepEqual(hydratedStep.tool_calls, [{
+      name: "write_file",
+      args: { ...normFullSteps[1].tool_calls[0].args, Content: "[1, 2, 3]\nLine 2\n\n\nLine 3" }
+    }]);
 
     const fullStep1Json = runCli(["transcript", "step", "1", convNorm, "--full", "--json"]);
     assert.equal(fullStep1Json.status, 0, fullStep1Json.stderr);
@@ -4314,6 +4419,57 @@ try {
       if (status === 0) assert.equal(simulated.stderr, "");
       else assert.match(simulated.stderr, /simulated stdout error/);
     }
+
+    // Relaxed 45,000-byte step ceiling, 25-match inline query default, duplicate step_index deduplication, and read --full footer
+    const capConv = "r1-relaxed-caps";
+    const capLogs = path.join(brainDir, capConv, ".system_generated", "logs");
+    fs.mkdirSync(capLogs, { recursive: true });
+    const mediumPayload = Array.from({ length: 60 }, (_, idx) => `line_${idx}_${"m".repeat(500)}`).join("\n") + "\nTAIL_30KB_OK";
+    const capEntries = [
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: mediumPayload }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", content: "dup_tok first" }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", content: "dup_tok second" }),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        JSON.stringify({
+          step_index: 10 + idx,
+          type: "PLANNER_RESPONSE",
+          content: `inline_match_tok_${idx} ${"z".repeat(260)} PREVIEW_320_MARK`,
+          ...(idx === 0
+            ? {
+                tool_calls: Array.from({ length: 8 }, (__, tIdx) => ({
+                  name: `tool_${tIdx}`,
+                  args: { Path: `/very/long/workspace/path/segment_${tIdx}/target_${idx}.mjs` }
+                }))
+              }
+            : {})
+        })
+      )
+    ];
+    fs.writeFileSync(path.join(capLogs, "transcript.jsonl"), capEntries.join("\n") + "\n");
+    fs.writeFileSync(path.join(capLogs, "transcript_full.jsonl"), capEntries.join("\n") + "\n");
+
+    const mediumStepRes = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content"]);
+    assert.equal(mediumStepRes.status, 0, mediumStepRes.stderr);
+    assert.match(mediumStepRes.stdout, /TAIL_30KB_OK/, "30 KB step content must fit inside the 45,000-byte default ceiling without --full");
+
+    const inlineQuery12 = runCli(["transcript", "query", "inline_match_tok_", "--id", capConv]);
+    assert.equal(inlineQuery12.status, 0, inlineQuery12.stderr);
+    assert.match(inlineQuery12.stdout, /Matched Steps:\s+12\s+\(showing 12\)/, "Default inline query must show >5 snippet matches when within 9.2 KB");
+
+    const dupQuery = runCli(["transcript", "query", "dup_tok", "--id", capConv, "--json"]);
+    assert.equal(dupQuery.status, 0, dupQuery.stderr);
+    const dupParsed = JSON.parse(dupQuery.stdout);
+    assert.equal(dupParsed.matchedCount, 1, "Duplicate step_index records within ring capacity must not inflate matchedCount");
+    assert.equal(dupParsed.clamped, false, "Deduplicated step_index collision must not set clamped: true");
+
+    const fullSummaryPreview = runCli(["transcript", "outline", "--id", capConv, "--full"]);
+    assert.equal(fullSummaryPreview.status, 0, fullSummaryPreview.stderr);
+    assert.match(fullSummaryPreview.stdout, /PREVIEW_320_MARK/, "outline --full must expand summary content preview to 400 chars");
+
+    const readFullClampFooter = runCli(["transcript", "read", "--id", capConv, "--mode", "full", "--full", "--max-chars", "1500"]);
+    assert.equal(readFullClampFooter.status, 0, readFullClampFooter.stderr);
+    assert.equal(readFullClampFooter.stdout.includes("/ `--full` /"), false, "read --full clamp footer must not redundantly suggest --full");
+    fs.rmSync(path.join(brainDir, capConv), { recursive: true, force: true });
 
     fs.rmSync(path.join(brainDir, r1Conv), { recursive: true, force: true });
     console.log("✓ Section 17 (SEC-004 ReDoS, SEC-006 auth parity, RUN-001..004 CLI & --out parity) verified");

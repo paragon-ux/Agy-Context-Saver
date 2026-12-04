@@ -174,8 +174,70 @@ try {
     conversationId: convLive,
     toolCall: { name: "read_file", args: { Path: liveLog.replace(/\\/g, "/") } }
   });
-  assert.equal(rfCompleted.decision, "deny");
-  assert.match(rfCompleted.reason, /rtk read/);
+  assert.equal(rfCompleted.decision, "allow", "Single-shot read_file on <=800L & <=45 KiB COMPLETED task log must allow");
+
+  const smallSpillDir = path.join(convDir, "steps", "102");
+  fs.mkdirSync(smallSpillDir, { recursive: true });
+  const smallSpillPath = path.join(smallSpillDir, "output.txt");
+  fs.writeFileSync(smallSpillPath, "spill line 1\nspill line 2\n", "utf-8");
+  assert.equal(
+    invokeHook({
+      conversationId: convLive,
+      toolCall: { name: "read_file", args: { Path: smallSpillPath.replace(/\\/g, "/") } }
+    }).decision,
+    "allow",
+    "Single-shot read_file on own <=800L & <=45 KiB step spillover must allow"
+  );
+  assert.equal(
+    invokeHook({
+      conversationId: convLive,
+      toolCall: { name: "read_file", args: { Path: smallSpillPath.replace(/\\/g, "/"), ByteOffset: 0 } }
+    }).decision,
+    "deny",
+    "Omitted-bounds read_file with ByteOffset on step spillover must deny"
+  );
+  const tallSpillDir = path.join(convDir, "steps", "104");
+  fs.mkdirSync(tallSpillDir, { recursive: true });
+  const tallSpillPath = path.join(tallSpillDir, "output.txt");
+  fs.writeFileSync(tallSpillPath, "a\n".repeat(805), "utf-8");
+  assert.equal(
+    invokeHook({
+      conversationId: convLive,
+      toolCall: { name: "read_file", args: { Path: tallSpillPath.replace(/\\/g, "/") } }
+    }).decision,
+    "deny",
+    "Omitted-bounds read_file on >800-line step spillover must deny even below 45 KiB"
+  );
+  assert.equal(
+    invokeHook({
+      conversationId: convLive,
+      toolCall: { name: "read_file", args: { Path: tallSpillPath.replace(/\\/g, "/"), StartLine: 1, EndLine: 800 } }
+    }).decision,
+    "allow",
+    "800-line read_file slice on >800-line step spillover must allow"
+  );
+  assert.equal(
+    invokeHook({
+      conversationId: convLive,
+      toolCall: { name: "read_file", args: { Path: tallSpillPath.replace(/\\/g, "/"), StartLine: 1, EndLine: 801 } }
+    }).decision,
+    "deny",
+    "801-line read_file slice on step spillover must deny"
+  );
+  if (process.platform !== "win32") {
+    const symSpillDir = path.join(convDir, "steps", "105");
+    fs.mkdirSync(symSpillDir, { recursive: true });
+    const symSpillPath = path.join(symSpillDir, "output.txt");
+    fs.symlinkSync(smallSpillPath, symSpillPath);
+    assert.equal(
+      invokeHook({
+        conversationId: convLive,
+        toolCall: { name: "read_file", args: { Path: symSpillPath.replace(/\\/g, "/") } }
+      }).decision,
+      "deny",
+      "Symlinked internal step spillover must deny single-shot read_file"
+    );
+  }
 
   const cmdCompleted = invokeHook({
     conversationId: convLive,
@@ -223,8 +285,8 @@ try {
     toolCall: { name: "run_command", args: { CommandLine: `cat ${bigLogTok}`, WaitMsBeforeAsync: 5000 } }
   });
   assert.equal(cmdBigCat.decision, "deny");
-  assert.match(cmdBigCat.reason, /--head-lines 150/);
-  assert.match(cmdBigCat.reason, /--tail-lines 150/);
+  assert.match(cmdBigCat.reason, /--head-lines 800/);
+  assert.match(cmdBigCat.reason, /--tail-lines 800/);
 
   const cmdBigHead = invokeHook({
     conversationId: convLive,
@@ -247,8 +309,8 @@ try {
     toolCall: { name: "run_command", args: { CommandLine: "cat tasks/task-live-big.log", WaitMsBeforeAsync: 5000 } }
   });
   assert.equal(cmdRelBigCat.decision, "deny");
-  assert.match(cmdRelBigCat.reason, /--head-lines 150/);
-  assert.match(cmdRelBigCat.reason, /--tail-lines 150/);
+  assert.match(cmdRelBigCat.reason, /--head-lines 800/);
+  assert.match(cmdRelBigCat.reason, /--tail-lines 800/);
 
   const cmdRelBigHead = invokeHook({
     conversationId: convLive,
@@ -268,8 +330,8 @@ try {
     toolCall: { name: "run_command", args: { CommandLine: "cat .system_generated/steps/103/output.txt", WaitMsBeforeAsync: 5000 } }
   });
   assert.equal(cmdRelBigSpillCat.decision, "deny");
-  assert.match(cmdRelBigSpillCat.reason, /--head-lines 150/);
-  assert.match(cmdRelBigSpillCat.reason, /--tail-lines 150/);
+  assert.match(cmdRelBigSpillCat.reason, /--head-lines 800/);
+  assert.match(cmdRelBigSpillCat.reason, /--tail-lines 800/);
 
   const cmdRelBigSpillTail = invokeHook({
     conversationId: convLive,
@@ -292,8 +354,8 @@ try {
     toolCall: { name: "read_file", args: { Path: bigLogTok } }
   });
   assert.equal(rfBigCompletedUnbounded.decision, "deny");
-  assert.match(rfBigCompletedUnbounded.reason, /--tail-lines 150/);
-  assert.match(rfBigCompletedUnbounded.reason, /--head-lines 150/);
+  assert.match(rfBigCompletedUnbounded.reason, /--tail-lines 800/);
+  assert.match(rfBigCompletedUnbounded.reason, /--head-lines 800/);
 
   const rfBigSpillUnbounded = invokeHook({
     conversationId: convLive,
@@ -301,8 +363,8 @@ try {
     toolCall: { name: "read_file", args: { Path: ".system_generated/steps/103/output.txt" } }
   });
   assert.equal(rfBigSpillUnbounded.decision, "deny");
-  assert.match(rfBigSpillUnbounded.reason, /--tail-lines 150/);
-  assert.match(rfBigSpillUnbounded.reason, /--head-lines 150/);
+  assert.match(rfBigSpillUnbounded.reason, /--tail-lines 800/);
+  assert.match(rfBigSpillUnbounded.reason, /--head-lines 800/);
 
   // PR9-TEST-001: tail -n 50 on <=45 KiB completed log allowed; UNKNOWN task logs deny auto-rewrites and allow explicit rtk read
   const cmdCompletedTail = invokeHook({
@@ -433,7 +495,7 @@ try {
     toolCall: { name: "run_command", args: { CommandLine: `cat ~/.gemini/antigravity/brain/${convTilde}/.system_generated/tasks/task-big-til.log`, WaitMsBeforeAsync: 5000 } }
   });
   assert.equal(tildeBigCat.decision, "deny");
-  assert.match(tildeBigCat.reason, /--head-lines 150/);
+  assert.match(tildeBigCat.reason, /--head-lines 800/);
 
   const relCrossRun = invokeHook({
     conversationId: "conv-other-caller-2",
@@ -462,7 +524,7 @@ try {
       toolCall: { name: "run_command", args: { CommandLine: `cat ./${convLive}/.system_generated/steps/103/output.txt`, WaitMsBeforeAsync: 5000 } }
     });
     assert.equal(dotSlashSpillBig.decision, "deny", `Leading ./ >45 KiB spillover must deny from cwd=${hookCwd}`);
-    assert.match(dotSlashSpillBig.reason, /--head-lines 150/);
+    assert.match(dotSlashSpillBig.reason, /--head-lines 800/);
   }
 
   // Non-task-prefixed filename (tasks/custom.log)
@@ -517,7 +579,7 @@ try {
     toolCall: { name: "read_file", args: { Path: spaceLog } }
   });
   assert.equal(rfSpaceCompleted.decision, "deny");
-  assert.match(rfSpaceCompleted.reason, /--tail-lines 150/);
+  assert.match(rfSpaceCompleted.reason, /--tail-lines 800/);
 
   // Legacy task log > 5m quiet without markers falls back to completed
   const legacyLog = path.join(convDir, "tasks", "task-legacy-99.log");
@@ -573,13 +635,13 @@ try {
       });
       assert.equal(degradedCatDone.decision, "deny", "Degraded mode must deny unbounded cat on completed task log");
       assert.equal(degradedCatDone.reason.includes("rtk read"), false, "Degraded denial must not recommend missing rtk read");
-      assert.match(degradedCatDone.reason, /head -n 150|tail -n 150/);
+      assert.match(degradedCatDone.reason, /head -n 800|tail -n 800/);
 
       const degradedOversizedHead = invokeDegraded({
         conversationId: convLive,
-        toolCall: { name: "run_command", args: { CommandLine: "head -n 200 tasks/task-legacy-99.log", WaitMsBeforeAsync: 5000 } }
+        toolCall: { name: "run_command", args: { CommandLine: "head -n 801 tasks/task-legacy-99.log", WaitMsBeforeAsync: 5000 } }
       });
-      assert.equal(degradedOversizedHead.decision, "deny", "Degraded mode must deny head -n >150 on completed task log");
+      assert.equal(degradedOversizedHead.decision, "deny", "Degraded mode must deny head -n >800 on completed task log");
 
       const degradedPlusTail = invokeDegraded({
         conversationId: convLive,
@@ -594,35 +656,41 @@ try {
       assert.equal(degradedRunningTask.decision, "deny", "Degraded mode must still deny actively RUNNING task logs");
       assert.match(degradedRunningTask.reason, /actively RUNNING/);
 
-      const degradedRfDone = invokeDegraded({
+      const degradedRfSmallDone = invokeDegraded({
         conversationId: convLive,
         toolCall: { name: "read_file", args: { Path: legacyLog } }
       });
+      assert.equal(degradedRfSmallDone.decision, "allow", "Degraded mode must allow single-shot read_file on <=800L & <=45 KiB completed task log");
+
+      const degradedRfDone = invokeDegraded({
+        conversationId: convLive,
+        toolCall: { name: "read_file", args: { Path: bigLog } }
+      });
       assert.equal(degradedRfDone.decision, "deny");
       assert.equal(degradedRfDone.reason.includes("rtk read"), false, "Degraded read_file denial must not recommend rtk read");
-      assert.match(degradedRfDone.reason, /tail -n 150/);
+      assert.match(degradedRfDone.reason, /tail -n 800/);
       assert.match(degradedRfDone.reason, /bounded slice.*read_file/i, "Degraded unbounded read_file denial must recommend bounded read_file (UX-ACS-R2-002)");
 
-      // UX-ACS-R2-002: Degraded mode allows bounded read_file (<= 150 lines) on COMPLETED task logs (Windows ARM64 safe harbor)
-      // while strictly denying oversized slices (> 150 lines), RUNNING logs, and UNKNOWN logs
+      // UX-ACS-R2-002: Degraded mode allows bounded read_file (<= 800 lines) on COMPLETED task logs (Windows ARM64 safe harbor)
+      // while strictly denying oversized slices (> 800 lines), RUNNING logs, and UNKNOWN logs
       const degradedRfBoundedDone = invokeDegraded({
         conversationId: convLive,
-        toolCall: { name: "read_file", args: { Path: legacyLog, StartLine: 1, EndLine: 150 } }
+        toolCall: { name: "read_file", args: { Path: bigLog, StartLine: 1, EndLine: 800 } }
       });
       assert.equal(
         degradedRfBoundedDone.decision,
         "allow",
-        "Degraded mode must allow bounded read_file (<= 150 lines) on completed task log (UX-ACS-R2-002)"
+        "Degraded mode must allow bounded read_file (<= 800 lines) on completed task log (UX-ACS-R2-002)"
       );
 
       const degradedRfOversizedDone = invokeDegraded({
         conversationId: convLive,
-        toolCall: { name: "read_file", args: { Path: legacyLog, StartLine: 1, EndLine: 200 } }
+        toolCall: { name: "read_file", args: { Path: bigLog, StartLine: 1, EndLine: 801 } }
       });
       assert.equal(
         degradedRfOversizedDone.decision,
         "deny",
-        "Degraded mode must deny read_file slices > 150 lines on completed task log (UX-ACS-R2-002)"
+        "Degraded mode must deny read_file slices > 800 lines on completed task log (UX-ACS-R2-002)"
       );
 
       const degradedRfRunning = invokeDegraded({

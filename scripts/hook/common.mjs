@@ -40,7 +40,7 @@ export { STATE_TTL_MS };
 export const MAX_SAFE_SLICE_LINES = 800;
 export const MAX_SMALL_AUTO_ALLOW_LINES = 800;
 export const MAX_SMALL_AUTO_ALLOW_BYTES = 45 * 1024;
-export const MAX_SPILLOVER_SLICE_LINES = 150;
+export const MAX_SPILLOVER_SLICE_LINES = 800;
 export const MAX_FULL_FILE_LINES = 800;
 export const MAX_FULL_FILE_BYTES = 45 * 1024;
 export const MAX_LINE_COUNT_SCAN_BYTES = 1024 * 1024;
@@ -261,8 +261,13 @@ export function isProtectedInternalStatePath(rawPath, cwd = "") {
   return expandAndResolvePathVariants(rawPath, cwd).some(isProtectedInternalState);
 }
 
-const AGY_PROTECTED_SOURCE_RE =
-  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:transcript-core|access-policy|path-guards|backoff)\.mjs|bin\/agy-context\.mjs)$/i;
+export const CODE_FILE_ACCESS_RE = /\b(?:open|read|readFile|readFileSync|createReadStream|readdir|listdir|scandir|walk|glob|iglob|readlines|Path|subprocess|popen|system|exec|spawn|eval|require|import|from\s+\w+\s+import|__import__|fs\.|os\.|io\.|path\.)\b/i;
+
+const AGY_GUARD_SOURCE_RE =
+  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:access-policy|path-guards|backoff)\.mjs)$/i;
+const AGY_FEATURE_SOURCE_RE = /(?:^|\/)(?:lib\/transcript-core\.mjs|bin\/agy-context\.mjs)$/i;
+
+export const featureEditPrompt = (file) => `Restricted child session is editing '${file}' (Agy-Context-Saver feature code). Confirm to allow.`;
 
 export function isInsideAgyContextSaverRepo(resolvedPath) {
   if (!resolvedPath || typeof resolvedPath !== "string") return false;
@@ -295,7 +300,7 @@ export function isInsideAgyContextSaverRepo(resolvedPath) {
 }
 
 export function isProtectedGovernanceFileMutationPath(rawPath, convId = "global", ctx = {}) {
-  if (!rawPath || typeof rawPath !== "string") return false;
+  if (!rawPath || typeof rawPath !== "string") return null;
   const cwd = ctx?.cwd || "";
   for (const v of expandAndResolvePathVariants(rawPath, cwd)) {
     const norm = v.replace(/\\/g, "/");
@@ -304,15 +309,22 @@ export function isProtectedGovernanceFileMutationPath(rawPath, convId = "global"
       /\/\.gemini\/config\/scripts\/execution-guard-hook\.mjs$/i.test(norm) ||
       /\/\.gemini\/config\/plugins\/agy-context-saver(?:$|\/)/i.test(norm) ||
       /\/\.gemini\/antigravity(?:-cli|-ide)?\/bin\/agy-context(?:-saver)?(?:\.(?:cmd|exe|bat))?$/i.test(norm)
-    ) return true;
+    ) return "runtime";
   }
+  let featureSource = false;
   if (evaluateCallerTranscriptAccess(convId, ctx).isRestrictedChild) {
     const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
     for (const cand of [resolved, resolveRealOrAncestorPath(resolved, { cwd })]) {
-      if (AGY_PROTECTED_SOURCE_RE.test(cand.replace(/\\/g, "/")) && isInsideAgyContextSaverRepo(cand)) return true;
+      const norm = cand.replace(/\\/g, "/");
+      const guard = AGY_GUARD_SOURCE_RE.test(norm);
+      const feature = AGY_FEATURE_SOURCE_RE.test(norm);
+      if ((guard || feature) && isInsideAgyContextSaverRepo(cand)) {
+        if (guard) return "guard-source";
+        featureSource = true;
+      }
     }
   }
-  return false;
+  return featureSource ? "feature-source" : null;
 }
 
 const USER_EDITABLE_GEMINI_CONFIG_RE =
@@ -600,9 +612,12 @@ export function getTaskState(match, convId, ctx = {}) {
   return "UNKNOWN";
 }
 
-function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
+export const TRANSCRIPT_OUT_HINT = "(pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out)";
+
+function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matched = "") {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
-  const taskLine = "- To inspect background tasks: Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>). Do not read internal task logs.";
+  const matchedLine = matched ? `\n- Matched: '${matched}'. If this is a search pattern or message text rather than a file path, rewrite it without that literal filename.` : "";
+  const taskLine = "- To inspect background tasks: Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>). Do not read internal task logs." + matchedLine;
   if (!accessEval.allowed) {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
@@ -613,16 +628,16 @@ function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
   if (accessEval.mode === "self-only") {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
-      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript' (read-only '|' ok; no '&&'/';'): 'outline'/'query'/'read'/'step --id ${convId} --full' ('--out <path>' if >9 KB raw) via run_command.\n` +
+      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript' (read-only '|' ok; no '&&'/';'): 'outline'/'query'/'read'/'step --id ${convId} --full' ${TRANSCRIPT_OUT_HINT} via run_command.\n` +
       taskLine
     );
   }
   return (
     `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n` +
-    "- To inspect conversation transcripts: Run 'agy-context transcript' (read-only '|' ok; no '&&'/';') via run_command: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ('--out <path>' if >9 KB raw).\n" +
+    `- To inspect conversation transcripts: Run 'agy-context transcript' (read-only '|' ok; no '&&'/';') via run_command: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.\n` +
     taskLine
   );
 }
 
-export const buildInternalStateShellDenial = (convId = "global", ctx = {}) => buildInternalStateDenial("shell access", convId, ctx);
-export const buildInternalStateToolDenial = (convId = "global", ctx = {}) => buildInternalStateDenial("access", convId, ctx);
+export const buildInternalStateShellDenial = (convId = "global", ctx = {}, matched = "") => buildInternalStateDenial("shell access", convId, ctx, matched);
+export const buildInternalStateToolDenial = (convId = "global", ctx = {}, matched = "") => buildInternalStateDenial("access", convId, ctx, matched);
