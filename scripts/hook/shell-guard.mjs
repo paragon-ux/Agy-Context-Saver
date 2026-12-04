@@ -47,6 +47,7 @@ import {
   getCallerLineage,
   evaluateCallerTranscriptAccess,
   isProtectedInternalState,
+  CODE_FILE_ACCESS_RE,
   isInsideAgyContextSaverRepo,
   isProtectedGovernanceFileMutationPath,
   featureEditPrompt,
@@ -1660,7 +1661,6 @@ function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
   return unquoted && unquoted !== seg.text ? `${seg.text}\n${unquoted}` : seg.text;
 }
 
-const CODE_FILE_ACCESS_RE = /\b(?:open|read|readFile|readFileSync|createReadStream|readdir|listdir|scandir|walk|glob|iglob|readlines|Path|subprocess|popen|system|exec|spawn|eval|require|import|from\s+\w+\s+import|__import__|fs\.|os\.|io\.|path\.)\b/i;
 
 function collectInspectableTexts(segments, depth = 0) {
   if (depth > 4) return [];

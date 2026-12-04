@@ -615,6 +615,16 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
       assert.equal(run(child, name, args).decision, "deny", name);
       assert.equal(run("mutation-parent", name, args).decision, "allow", name);
     }
+    for (const [file, content, expected] of [
+      ["tests/new-fixture.mjs", "const f = 'transcript.jsonl';", "allow"],
+      ["tests/read-fixture.mjs", `fs.readFileSync(${JSON.stringify(path.join(logs, "transcript.jsonl"))})`, "deny"],
+      ["tests/cli-fixture.mjs", "require('child_process').execSync('agy-context transcript list');", "deny"],
+      ["tests/read-fixture.sh", "cat .system_generated/logs/transcript.jsonl", "deny"]
+    ]) {
+      const args = { Path: file, Content: content };
+      assert.equal(run(child, "write_file", args).decision, expected, file);
+      assert.equal(run("mutation-parent", "write_file", args).decision, "allow", file);
+    }
   }
   console.log("✓ Restricted children need confirmation for feature edits and cannot edit guards");
 

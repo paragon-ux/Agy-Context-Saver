@@ -24,6 +24,7 @@ import {
   isExecutableScriptPath,
   evaluateCallerTranscriptAccess,
   isProtectedInternalState,
+  CODE_FILE_ACCESS_RE,
   isProtectedInternalStatePath,
   hasInlineTranscriptCoreInvocation,
   isProtectedGovernanceFileMutationPath,
@@ -389,9 +390,11 @@ export async function handleInspectionTool(ctx) {
   respond({ decision: "allow" });
 }
 
+const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:cat|head|tail|less|more|dd|sed|awk|grep|rg|cut|sort|type|get-content)\s|(?:^|\s)<[^<]/i;
+
 function getRestrictedChildScriptBlockReason(body) {
   if (!body || typeof body !== "string") return null;
-  if (isProtectedInternalState(body)) return "internal-state";
+  if (isProtectedInternalState(body) && (CODE_FILE_ACCESS_RE.test(body) || SHELL_FILE_ACCESS_RE.test(body))) return "internal-state";
   if (hasInlineTranscriptCoreInvocation(body)) {
     return "inline-transcript-core";
   }
