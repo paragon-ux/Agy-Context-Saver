@@ -161,6 +161,14 @@ try {
     assert.ok(overflow.includes(`[Block truncated to inline ceiling; full step: agy-context transcript step 106 --id ${id} --field all --full]`));
     assert.ok(Buffer.byteLength(overflow) <= 3000);
     console.log("✓ Oversized read blocks name the full-step recovery command within the byte ceiling");
+    const restored = page(1);
+    assert.ok(restored.includes(body(5000)), "explicit page should contain the restored tool output");
+    assert.equal(marker(restored), undefined);
+    assert.equal(JSON.parse(page(1, "--json")).steps[0].content, body(5000));
+    const overview = runCli(["transcript", "read", "--id", id, "--last-turns", "3"]);
+    assert.equal(overview.status, 0, overview.stderr);
+    assert.ok(overview.stdout.includes(`[Content Truncated; record also compacted upstream; ${recover(102)}]`));
+    console.log("✓ Explicit pages restore compacted steps while the overview stays a preview");
   }
 
   // ==========================================================================
@@ -2727,6 +2735,10 @@ try {
     };
     fs.writeFileSync(path.join(normLogs, "transcript.jsonl"), normCompactSteps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
     fs.writeFileSync(path.join(normLogs, "transcript_full.jsonl"), normFullSteps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
+    const compactOnlyConv = "conv-pr8-normalization-compact-only";
+    const compactOnlyLogs = path.join(brainDir, compactOnlyConv, ".system_generated", "logs");
+    fs.mkdirSync(compactOnlyLogs, { recursive: true });
+    fs.copyFileSync(path.join(normLogs, "transcript.jsonl"), path.join(compactOnlyLogs, "transcript.jsonl"));
 
     // 11.1 cleanMessageContent & Markdown rendering: CRLF, <thinking>, Created At deduping, single-line JSON pretty-print
     const cleanedCrlf = cleanMessageContent("a\r\nb\rc\r\n\r\n\r\nd", 500);
@@ -2752,7 +2764,7 @@ try {
     assert.equal(step2Full.stdout.includes("[line clamped]"), false, "step --full must not line-clamp non-JSON lines");
     assert.equal(step2Full.stdout.includes("Created At: 2026-11-17"), false, "step --full must strip leading Created At headers after prefixes");
 
-    const step1Read = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--include-thinking"]);
+    const step1Read = runCli(["transcript", "read", compactOnlyConv, "--mode", "compact", "--offset", "1", "--limit", "1", "--include-thinking"]);
     assert.equal(step1Read.status, 0, step1Read.stderr);
     assert.equal(step1Read.stdout.includes("\r"), false);
     assert.ok(step1Read.stdout.includes("> Paragraph one.\n> \n> Paragraph two.\n> </thinking>"), "thinking block must collapse extra blank lines and trim trailing newlines before </thinking>");
@@ -2780,7 +2792,7 @@ try {
     assert.match(step1Thinking.stdout, /Paragraph one\.\n\nParagraph two\.$/m);
 
     // 11.3 Compact --json normalization decodes 1-layer compact args & containers + keeps _fileOrd, while full-source native literals stay intact
-    const compactStep1Json = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
+    const compactStep1Json = runCli(["transcript", "read", compactOnlyConv, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
     assert.equal(compactStep1Json.status, 0, compactStep1Json.stderr);
     const cs1 = JSON.parse(compactStep1Json.stdout);
     assert.equal(cs1.steps[0]._fileOrd, 1);
@@ -2805,6 +2817,15 @@ try {
       [{ AllowMultiple: false, StartLine: 10, TargetContent: "foo\nbar" }],
       "nested compact JSON containers must decode recursively"
     );
+
+    const hydratedPage = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
+    assert.equal(hydratedPage.status, 0, hydratedPage.stderr);
+    const [hydratedStep] = JSON.parse(hydratedPage.stdout).steps;
+    assert.equal(hydratedStep._fileOrd, 1);
+    assert.deepEqual(hydratedStep.tool_calls, [{
+      name: "write_file",
+      args: { ...normFullSteps[1].tool_calls[0].args, Content: "[1, 2, 3]\nLine 2\n\n\nLine 3" }
+    }]);
 
     const fullStep1Json = runCli(["transcript", "step", "1", convNorm, "--full", "--json"]);
     assert.equal(fullStep1Json.status, 0, fullStep1Json.stderr);
