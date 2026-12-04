@@ -128,6 +128,37 @@ try {
     console.log("✓ Streaming turns distinguish an intact window from a clipped one");
   }
 
+  {
+    const id = "cccccccc-0000-4000-8000-00000000000c";
+    const logs = path.join(brainDir, id, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    const body = (length) => "line of tool output\n".repeat(Math.ceil(length / 20)).slice(0, length - 1) + "x";
+    const fullSteps = [14000, 5000, 2000, 30000].map((length, offset) => ({
+      step_index: 100 + offset * 2, type: "VIEW_FILE", content: body(length)
+    }));
+    const writeSteps = (file, steps) => fs.writeFileSync(path.join(logs, file), steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
+    const page = (offset, ...flags) => {
+      const result = runCli(["transcript", "read", "--id", id, "--offset", String(offset), "--limit", "1", ...flags]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const compactSteps = fullSteps.map((step) => step.content.length <= 3000 ? step : ({
+      ...step, content: body(3000), truncated_fields: ["content"]
+    }));
+    writeSteps("transcript.jsonl", compactSteps);
+    const marker = (out) => out.match(/\[Content Truncated[^\]]+\]/)?.[0];
+    const recover = (step) => `full text: agy-context transcript step ${step} --id ${id} --field content --full`;
+    assert.equal(marker(page(1)), `[Content Truncated; record also compacted upstream; ${recover(102)}]`);
+    assert.equal(marker(page(2)), `[Content Truncated (1250 chars omitted); ${recover(104)}]`);
+    writeSteps("transcript_full.jsonl", fullSteps);
+    assert.equal(marker(page(0, "--mode", "full")), `[Content Truncated (8000 chars omitted); ${recover(100)}]`);
+    assert.equal(marker(page(0, "--mode", "full", "--full")), undefined);
+    const query = runCli(["transcript", "query", "--id", id, "--mode", "full", "--start", "100", "--end", "100", "tool output"]);
+    assert.equal(query.status, 0, query.stderr);
+    assert.ok(marker(query.stdout)?.includes(recover(100)), query.stdout);
+    console.log("✓ Read and query truncation markers identify the recoverable field and step");
+  }
+
   // ==========================================================================
   // 2. ACS-MCP-04: Media/CRLF Stripping Before Slicing, Safe Base64, Line Clamp
   // ==========================================================================
