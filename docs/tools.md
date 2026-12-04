@@ -1,6 +1,6 @@
 # CLI & Hook Reference
 
-`Agy-Context-Saver` (`v2.2.2`) provides the `agy-context` CLI (`bin/agy-context.mjs`, installed to `~/.gemini/antigravity/bin/agy-context`) and the single global `agy-context-saver` `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), paired with **RTK (`>= 1.1.0`)** via the Narrow High-ROI Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`).
+`Agy-Context-Saver` (`v2.2.3`) provides the `agy-context` CLI (`bin/agy-context.mjs`, installed to `~/.gemini/antigravity/bin/agy-context`) and the single global `agy-context-saver` `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), paired with **RTK (`>= 1.1.0`)** via the Narrow High-ROI Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`).
 
 For a side-by-side comparison and workflow guide contrasting `agy-context transcript` with inspecting native Antigravity JSONL logs directly, see [Transcript CLI vs. Native Antigravity](transcript-cli.md).
 
@@ -14,9 +14,9 @@ Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace p
 
 | Target | Enforced Guardrail |
 | :--- | :--- |
-| **Workspace files ($\le 800\text{L}$ & $\le 45\text{ KiB}$) & media** | Files $\le 800$ lines and $\le 45\text{ KiB}$, safe multimodal media (`.png`, `.jpg`, `.webp`, `.pdf`, audio/video), and Antigravity special files (`SKILL.md`, `AGENTS.md`, own brain artifacts, own non-symlink `.system_generated/swarm/plan.json`, `swarm_view/`, `.gemini/config/`) need no line bounds. |
-| **Large workspace files ($> 800\text{L}$ or $> 45\text{ KiB}$)** | Omitted bounds are denied; pass explicit `StartLine` and/or `EndLine` ($\le 800$ lines, EOF-clamped via $1\text{ MiB}$ newline scan, single-bound supported) to `read_file` / `view_file` (batch parallel $\le 800\text{L}$ slices in one turn when full coverage is needed). `read_many_files` and `ByteOffset`-only reads are denied. |
-| **Spillovers & completed task logs** | Both `.system_generated/steps/<step>/output.txt` spillovers and `COMPLETED` `tasks/<taskId>.log` files allow bounded `read_file` ($\le 150\text{L}$) or single unchained `rtk read <path>` (`cat` and single unquoted forward-slash `head -n <N>` / `tail -n <N>` auto-rewrite via `rtk`; `--head-lines 150` / `--tail-lines 150` required above `45 KiB`; `RUNNING` task logs are always denied). |
+| **Workspace files ($\le 800\text{L}$ & $\le 45\text{ KiB}$) & media** | Files $\le 800$ lines and $\le 45\text{ KiB}$, safe multimodal media (`.png`, `.jpg`, `.webp`, `.pdf`, audio/video), and Antigravity special files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, customization rules/skills, Antigravity MCP files, permitted brain artifacts, own non-symlink `.system_generated/swarm/plan.json`, `swarm_view/`, `.gemini/config/`) need no line bounds. |
+| **Large workspace files ($> 800\text{L}$ or $> 45\text{ KiB}$)** | Omitted bounds are denied; pass explicit `StartLine` and/or `EndLine` ($\le 800$ lines, EOF-clamped via $1\text{ MiB}$ newline scan, single-bound supported) to `read_file` / `view_file` (batch parallel $\le 800\text{L}$ slices in one turn when full coverage is needed). `read_many_files` is denied. Ordinary files require line bounds when using `ByteOffset`. |
+| **Spillovers & completed task logs** | Both `.system_generated/steps/<step>/output.txt` spillovers and `COMPLETED` `tasks/<taskId>.log` files allow `read_file` with both line bounds spanning at most 150 lines or single unchained `rtk read <path>` (`cat` and single unquoted forward-slash `head -n <N>` / `tail -n <N>` auto-rewrite via `rtk`; `--head-lines 150` / `--tail-lines 150` required above `45 KiB`; `RUNNING` task logs are always denied). Without RTK, use a single bounded `head -n 150` or `tail -n 150` command. |
 
 ---
 
@@ -101,11 +101,11 @@ Searches conversation transcripts by regex or substring, hydrating truncated fie
 | :--- | :---: | :---: | :--- |
 | `<pattern>` / `--query` | `<regex>` | `""` | Case-insensitive regex or substring pattern (first positional arg or `--query`). |
 | `[<id>]` / `--id` | `<uuid>` | Active / auto | Conversation UUID (second positional arg or `--id`). |
-| `--roles` | `<csv>` | `all` | Comma-separated filter: `user`, `assistant`, `subagent`, `tool`, `system`, `generic`, `error`, or `all`. |
+| `--roles` | `<csv>` | `all` (`assistant` for `tools`) | Comma-separated filter: `user`, `assistant`, `subagent`, `tool`, `system`, `generic`, `error`, or `all`. |
 | `--mode` | `auto \| compact \| full` | `auto` | `auto` scans `transcript.jsonl` and hydrates `truncated_fields` from `transcript_full.jsonl` when matched. |
 | `--start` / `--end` | `<N>` | `(none)` | Inclusive `step_index` bounds. |
 | `--last-turns` | `<N>` | `(none)` | Restrict search to the last `N` turns (aliases: `--last`, `--tail`). |
-| `--limit` | `<N>` | `5` (`100` w/ `--summary`, `500` w/ `--full` or explicit range/`tools`, `2000` on `outline`/`tools` w/ `--full`/`--out`) | Maximum matching steps to return. |
+| `--limit` | `<N>` | `5` (`25` with `--field`, `100` with `--summary`, `500` with `--full`) | Maximum matching steps. An explicit range can raise the default. The `outline`, `summary`, and `tools` aliases default to 500, or 2,000 with `--full` or `--out`. |
 | `--summary` / `--outline` | `(none)` | `false` | Print compact 1-line timeline bullets with `[ERROR]`, `[spill: steps/<N>]`, and `[tools: ...]` tags (or compact `{ step_index, type, role, created_at, status, summary }` items with `--json`); `--full` enables the `512 KB` / `500`-step budget while keeping individual bullets compact unless `--full-args` is passed. |
 | `--include-tools` | `(none)` | `false` (`true` on `grep`/`search`/`find`/`tools`) | Search and display tool call names and arguments. |
 | `--full-args` | `(none)` | `false` | Print full tool call arguments (unclamping `LARGE_BODY_ARG_KEYS` when combined with `--full`). |
@@ -207,7 +207,7 @@ Manages parent transcript access policies for child subagents (`define_subagent`
 | `--status` / `status` | `(none)` | Default if no flags | Show active policy mode, owner session ID, allow/deny lists, remaining TTL, and recent `launchRestrictions`. |
 | `--off` / `--deny-children` / `off` | `(none)` | `false` | Set cohort default mode to `deny` for all child sessions. |
 | `--on` / `--reset` / `on` / `reset` | `(none)` | `false` | Clear the caller's parent CLI policy (`policies[ownerId]`) and restore `open` cohort default; child Tier 4 launch directives stay enforced and visible under `launchRestrictions`. `--reset` cannot clear a corrupt `transcript-access.json` file; stop active writers and repair or delete the file manually. |
-| `--self-only` / `self-only` | `(none)` | `false` | Restrict children to their own `--id <callerConvId>` transcript (`list`/`ls` and `--file` blocked). |
+| `--self-only` / `self-only` | `(none)` | `false` | Restrict children to their own transcript. `list`/`ls` is blocked and `--file` must resolve within the caller's own session. |
 | `--mode` | `open \| allowlist \| self-only \| deny` | `open` | Set explicit cohort default mode. |
 | `--allow` | `<id,@roster*...>` | `(none)` | Comma-separated allowed conversation IDs or `@roster*` prefix globs (switches `open` to `allowlist`). |
 | `--deny` | `<id,@roster*...>` | `(none)` | Comma-separated denied conversation IDs or `@roster*` prefix globs. |

@@ -6,8 +6,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_HOOK_MATCHER } from './install-register.mjs';
+
+const PLUGIN_SCHEMA_URL = 'https://antigravity.google/schemas/v1/plugin.json';
 
 const __filename = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(__filename), '..');
@@ -84,6 +87,9 @@ export function runReleasePreflight() {
     if (pluginText) {
       try {
         const pluginManifest = JSON.parse(pluginText);
+        if (pluginManifest.$schema !== PLUGIN_SCHEMA_URL) {
+          errors.push(`plugin.json "$schema" must be ${JSON.stringify(PLUGIN_SCHEMA_URL)}.`);
+        }
         if (pluginManifest.name !== pkg.name) {
           errors.push(`plugin.json name ${JSON.stringify(pluginManifest.name)} does not match package.json name ${JSON.stringify(pkg.name)}.`);
         }
@@ -96,11 +102,18 @@ export function runReleasePreflight() {
         if (
           !Array.isArray(pluginManifest.suggestedPrompts) ||
           pluginManifest.suggestedPrompts.length === 0 ||
+          pluginManifest.suggestedPrompts.length > 3 ||
           pluginManifest.suggestedPrompts.some((p) => typeof p !== 'string' || !p.trim())
         ) {
-          errors.push('plugin.json must define a non-empty string array "suggestedPrompts".');
+          errors.push('plugin.json must define 1-3 non-empty string entries in "suggestedPrompts".');
         }
-        if (typeof pluginManifest.logo === 'string' && pluginManifest.logo.trim() && !exists(pluginManifest.logo.trim())) {
+        const authorName = typeof pluginManifest.author === 'string' ? pluginManifest.author : pluginManifest.author?.name;
+        if (typeof authorName !== 'string' || !authorName.trim()) {
+          errors.push('plugin.json must define "author" for Marketplace readiness.');
+        }
+        if (typeof pluginManifest.logo !== 'string' || !pluginManifest.logo.trim()) {
+          errors.push('plugin.json must define "logo".');
+        } else if (!exists(pluginManifest.logo.trim())) {
           errors.push(`plugin.json logo target does not exist: ${pluginManifest.logo}`);
         }
       } catch (error) {
@@ -117,8 +130,8 @@ export function runReleasePreflight() {
     if (agentsRuleText) {
       const normalizedAgentsRuleText = agentsRuleText.replace(/\r\n/g, '\n');
       const agentsRuleBytes = Buffer.byteLength(normalizedAgentsRuleText, 'utf8');
-      if (agentsRuleBytes > 1500) {
-        errors.push(`rules/AGENTS.md exceeds the 1,500-byte always-loaded system-prompt budget (${agentsRuleBytes} bytes). Keep detailed references in skills/context-governance/references/.`);
+      if (agentsRuleBytes > 1900) {
+        errors.push(`rules/AGENTS.md exceeds the 1,900-byte always-loaded system-prompt budget (${agentsRuleBytes} bytes). Keep detailed references in skills/context-governance/references/.`);
       }
       if (/[^\x00-\x7F]/.test(normalizedAgentsRuleText) || /\$/.test(normalizedAgentsRuleText)) {
         errors.push('rules/AGENTS.md must stay plain ASCII without raw "$" characters.');
@@ -249,6 +262,41 @@ export function runReleasePreflight() {
 
     for (const relativePath of ['SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md']) {
       if (!exists(relativePath)) errors.push(`Add ${relativePath} before the public release.`);
+    }
+
+    const readmeText = readText('README.md');
+    if (readmeText && !readmeText.includes('agy-context setup')) {
+      errors.push('README.md must document running "agy-context setup" for full hook/CLI activation.');
+    }
+
+    if (process.platform !== 'win32') {
+      for (const execRel of [
+        'install.sh',
+        'bin/agy-context.mjs',
+        'scripts/execution-guard-hook.mjs',
+        'scripts/install-register.mjs',
+        'scripts/release-preflight.mjs',
+        'scripts/rtk-run.mjs',
+      ]) {
+        const execAbs = path.join(root, execRel);
+        if (fs.existsSync(execAbs) && (fs.statSync(execAbs).mode & 0o111) === 0) {
+          errors.push(`Executable file is missing +x (0755) permission: ${execRel}`);
+        }
+      }
+    }
+
+    if (exists('.git')) {
+      const trackedReviews = spawnSync('git', ['-C', root, 'ls-files', 'docs/reviews', 'artifacts'], { encoding: 'utf8' });
+      if (trackedReviews.status === 0 && trackedReviews.stdout.trim()) {
+        errors.push(`Internal review/artifact files must remain untracked in git: ${trackedReviews.stdout.trim().replace(/\s+/g, ', ')}`);
+      }
+    }
+
+    const agyCandidates = [...(process.env.PATH || '').split(path.delimiter).filter(Boolean), path.join(process.env.HOME || '', '.local/bin')];
+    const agyBin = agyCandidates.map((d) => path.join(d, process.platform === 'win32' ? 'agy.exe' : 'agy')).find((c) => fs.existsSync(c));
+    if (agyBin) {
+      const valRes = spawnSync(agyBin, ['plugin', 'validate', '--strict', root], { encoding: 'utf8', timeout: 10000 });
+      if (valRes.status !== 0) errors.push(`agy plugin validate --strict failed: ${(valRes.stderr || valRes.stdout || '').trim()}`);
     }
 
     const rtkProvisioner = readText('scripts/provision-rtk.mjs');

@@ -15,7 +15,7 @@
   </defs>
 
   <!-- Outer Shield Outline -->
-  <path d="M 64 12 C 86 24 104 28 108 30 C 108 64 96 98 64 116 C 32 98 20 64 20 30 C 24 28 42 24 64 12 Z" 
+  <path d="M 64 15 C 85 26 101 30 105 32 C 105 64 94 96 64 113 C 34 96 23 64 23 32 C 27 30 43 26 64 15 Z"
         fill="none" 
         stroke="url(#shieldGrad)" 
         stroke-width="5" 
@@ -23,7 +23,7 @@
         filter="url(#glow)" />
 
   <!-- Inner Protective Plate -->
-  <path d="M 64 22 C 82 32 94 35 98 37 C 98 65 88 92 64 106 C 40 92 30 65 30 37 C 34 35 46 32 64 22 Z" 
+  <path d="M 64 24 C 81 33 92 36 96 38 C 96 65 86 90 64 104 C 42 90 32 65 32 38 C 36 36 47 33 64 24 Z"
         fill="url(#shieldGrad)" 
         fill-opacity="0.12" 
         stroke="url(#coreGrad)" 

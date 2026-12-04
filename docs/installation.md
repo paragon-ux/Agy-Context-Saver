@@ -24,8 +24,8 @@ npx --package=agy-context-saver agy-context setup
 ```
 
 This command performs five steps:
-1. Links or copies the package into your active Antigravity plugins directory (`~/.gemini/config/plugins/agy-context-saver`) and registers a single `agy-context-saver` `PreToolUse` hook in global `~/.gemini/config/hooks.json` pointing directly into `~/.gemini/config/plugins/agy-context-saver/scripts/execution-guard-hook.mjs` (the plugin's `hooks.json` is `{}` so sessions spawn 1 Node process per governed tool call with full coverage across top-level sessions, subagents, and `/swarm` workers). Global `hooks.json` invokes `node` directly without creating a Windows `~/.gemini/config/node.cmd` wrapper, and `setup` automatically removes any legacy `~/.gemini/config/scripts/execution-guard-hook.mjs` mirror or legacy managed Windows `node.cmd` wrapper (restoring `node.cmd.bak` if present) left over from earlier v2.x releases.
-2. Prunes legacy `execution-guard` entries from global `hooks.json` after creating a namespaced `hooks.json.agy-context-saver.bak` backup (restores validate JSON and key-merge without clobbering other installed plugins' hooks or MCP servers).
+1. Links or copies the package into your active Antigravity plugins directory (`~/.gemini/config/plugins/agy-context-saver`) and registers a single `agy-context-saver` `PreToolUse` hook in global `~/.gemini/config/hooks.json` pointing directly into `~/.gemini/config/plugins/agy-context-saver/scripts/execution-guard-hook.mjs` (the plugin's `hooks.json` is `{}` so sessions spawn 1 Node process per governed tool call with full coverage across top-level sessions, subagents, and `/swarm` workers). Disabling `agy-context-saver` in Antigravity Customizations (or via `agy plugin disable agy-context-saver`) pauses the hook automatically, and the global command falls back cleanly to `{"decision":"allow"}` if the plugin directory is uninstalled from the UI or CLI. Global `hooks.json` invokes `node` directly without creating a Windows `~/.gemini/config/node.cmd` wrapper, and `setup` automatically removes any legacy `~/.gemini/config/scripts/execution-guard-hook.mjs` mirror or legacy managed Windows `node.cmd` wrapper (restoring `node.cmd.bak` if present) left over from earlier v2.x releases.
+2. Prunes legacy `execution-guard` entries from global `hooks.json` after creating a namespaced `0600` `hooks.json.agy-context-saver.bak` backup (restores validate JSON and key-merge without clobbering other installed plugins' hooks or MCP servers).
 3. Retires default MCP registration by removing legacy `agy-context-saver*` keys from `mcp_config.json` and sweeping stale schema caches under `~/.gemini/antigravity/mcp/agy-context-saver*` while preserving all third-party MCP servers.
 4. Installs executable `agy-context` and `agy-context-saver` shims into `~/.gemini/antigravity/bin/` (plus a managed `rtk` shim when local plugin-bundled `rtk` is provisioned and no compatible `rtk` is on `PATH`).
 5. Verifies `rtk >= 1.1.0` and sets `suppress_hook_warning = true` in RTK's configuration without touching global Git settings.
@@ -101,7 +101,6 @@ You can also run the platform installer scripts directly:
 
 === "macOS / Linux (Bash)"
     ```bash
-    chmod +x install.sh
     ./install.sh
     ```
 
@@ -117,7 +116,7 @@ agy-context status
 npm run status
 ```
 
-Output:
+`status` exits 0 for a complete installation and 1 when a component is missing, disabled, or out of sync. Output:
 ```text
 Checking Agy-Context-Saver installation status...
 
@@ -173,5 +172,5 @@ node scripts/install-register.mjs --uninstall --restore-backups
 ### Child Session Lifecycle & Governance Protection
 
 To prevent restricted subagents or `/swarm` workers from disabling governance mid-run, `PreToolUse` blocks restricted child sessions from:
-- Running plugin lifecycle commands (`setup`, `install`, `uninstall`, `restore-backups`, `--setup`, `--install`, `--uninstall`, `--restore-backups`) via `agy-context` or `scripts/install-register.mjs`.
+- Running mutating lifecycle commands via `agy-context` or `scripts/install-register.mjs`. For the installer entry point, running it without arguments installs the plugin.
 - Mutating installed or repository governance files (`~/.gemini/config/plugins/agy-context-saver/`, `~/.gemini/config/hooks.json`, and `<stateDir>/transcript-access.json`) via file tools or shell writes.
