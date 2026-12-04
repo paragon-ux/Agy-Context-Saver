@@ -44,6 +44,7 @@ try {
 console.log("--- 1. Plugin Link, Single Hook & MCP Retirement Verification ---");
 assert.ok(fs.existsSync(pluginDest), `Native plugin link missing at ${pluginDest}`);
 assert.ok(fs.existsSync(pluginHooksPath), `Plugin hooks.json missing at ${pluginHooksPath}`);
+assert.equal(fs.existsSync(path.join(geminiConfigDir, "config.json")), false, "Fresh setup must not create config.json unless re-enabling disabled entry");
 
 const pluginHooks = JSON.parse(fs.readFileSync(pluginHooksPath, "utf-8"));
 assert.deepEqual(pluginHooks, {}, "Plugin hooks.json must be empty '{}' under Decision A2 single-surface registration");
@@ -426,6 +427,9 @@ assert.equal(JSON.parse(completeDirectJson.stdout).isComplete, true);
       const installedShim = path.join(profile, ".gemini", "antigravity", "bin", "agy-context");
       ok(shim(pkgShim, "setup"));
       assert.ok(fs.lstatSync(installed).isDirectory(), "npm setup must make a persistent plugin copy");
+      for (const hiddenRel of [".git", "scratch", "site", "tests", "artifacts", "docs/plans", "docs/reviews"]) {
+        assert.equal(fs.existsSync(path.join(installed, hiddenRel)), false, `Copy install must exclude ${hiddenRel}`);
+      }
       const marker = path.join(installed, "preserve-on-repeat.txt");
       fs.writeFileSync(marker, "installed source");
       const globalHooksFile = path.join(cfg, "hooks.json");
@@ -482,6 +486,20 @@ assert.equal(JSON.parse(completeDirectJson.stdout).isComplete, true);
     } finally {
       fs.rmSync(testRoot, { recursive: true, force: true });
     }
+  }
+
+  // Verify deleted pluginDest fails open cleanly and re-install restores complete state
+  {
+    fs.rmSync(pluginDest, { recursive: true, force: true });
+    const uninstallAllow = process.platform === "win32"
+      ? spawnSync(process.env.ComSpec || process.env.COMSPEC || "cmd.exe", ["/d", "/s", "/c", `"${hookCmd}"`], {
+          input: hookPayload, encoding: "utf-8", windowsVerbatimArguments: true
+        })
+      : spawnSync("sh", ["-c", hookCmd], { input: hookPayload, encoding: "utf-8" });
+    assert.equal(uninstallAllow.status, 0, `Global hook command must fail open after UI plugin removal: ${uninstallAllow.stderr}`);
+    assert.deepEqual(JSON.parse(uninstallAllow.stdout.trim()), { decision: "allow" });
+    await runInstall({ silent: true });
+    assert.equal(detectExistingInstallation().isComplete, true);
   }
 
 hermetic.cleanup();

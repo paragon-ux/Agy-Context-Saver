@@ -5,6 +5,18 @@ All notable changes to `Agy-Context-Saver` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.3] - 2026-12-03
+
+### Changed
+- `plugin.json` adds the official Antigravity schema URL, `author`, `homepage`, `repository` URL string, `license`, and `keywords`, and shortens `description` to 139 characters.
+- `install.sh` and executable scripts under `scripts/` carry `0755` permissions, `assets/logo.svg` adds extra transparent border padding around the outer shield stroke, and `rules/AGENTS.md` qualifies IDE-only discovery tools while keeping `/swarm` and Antigravity CLI guidance intact.
+- `agy-context setup` skips writing `~/.gemini/config/config.json` unless `plugins["agy-context-saver"].enabled` is explicitly `false`, leaving user settings untouched when plugins are already enabled by default.
+
+### Fixed
+- The `PreToolUse` hook pauses enforcement automatically when you disable `agy-context-saver` in Antigravity Customizations or with `agy plugin disable agy-context-saver`.
+- `agy-context setup` registers a self-guarding global `hooks.json` command that returns `{"decision":"allow"}` cleanly if you uninstall the plugin directory from the Antigravity UI or `agy plugin uninstall` without running `agy-context uninstall` first.
+- `agy-context setup` writes `hooks.json.agy-context-saver.bak` and `mcp_config.json.agy-context-saver.bak` backups atomically with `0600` permissions.
+
 ## [2.2.2] - 2026-12-01
 
 ### Security

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver Registration & Installation Engine (v2.2.2)
+ * Agy-Context-Saver Registration & Installation Engine (v2.2.3)
  * Zero-delay cross-platform installer with CLI-first shim provisioning,
  * unified hook registration, and legacy MCP retirement/sweep.
  *
@@ -56,11 +56,33 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const PACKAGE_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.2.2";
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.2.3";
   } catch {
-    return "2.2.2";
+    return "2.2.3";
   }
 })();
+
+const DOC_EXCLUDED_ENTRIES = new Set(["plans", "reviews"]);
+const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "scratch", "site", "artifacts", "tests"]);
+
+export function formatGlobalHookCommand(scriptPath, platform = os.platform()) {
+  const normalized = String(scriptPath || "").replace(/\\/g, "/");
+  if (platform === "win32") {
+    return `node -e "const p=process.argv[1];if(!require('fs').existsSync(p)){console.log(JSON.stringify({decision:'allow'}));process.exit(0)}import(require('url').pathToFileURL(p).href)" "${normalized}"`;
+  }
+  const esc = normalized.replace(/(["\\$`])/g, "\\$1");
+  return `if [ -f "${esc}" ]; then exec node "${esc}"; else printf '{"decision":"allow"}\\n'; fi`;
+}
+
+function writeConfigBackup(srcPath, bakPath) {
+  const opened = openRegularFile(srcPath);
+  if (!opened) return false;
+  let data;
+  try { data = fs.readFileSync(opened.fd); }
+  finally { fs.closeSync(opened.fd); }
+  writeAtomicFile(bakPath, data, 0o600);
+  return true;
+}
 
 export function resolveProfilePaths() {
   const homeDir = process.env.AGY_TEST_PROFILE_DIR || os.homedir();
@@ -388,9 +410,11 @@ export function detectExistingInstallation(options = {}) {
       globalHookCommand = gh.PreToolUse?.[0]?.hooks?.[0]?.command ?? null;
       const globalMatcher = gh.PreToolUse?.[0]?.matcher ?? "";
       const cmdNorm = normalizeSlashCase(globalHookCommand);
+      const expectedHookCmdNorm = normalizeSlashCase(formatGlobalHookCommand(pluginHookScriptNormalized));
       globalHookRegistered =
         Boolean(globalHookCommand) &&
         cmdNorm.includes(expectedScriptNorm) &&
+        cmdNorm === expectedHookCmdNorm &&
         !cmdNorm.includes("--surface=") &&
         globalMatcher === DEFAULT_HOOK_MATCHER;
     }
@@ -538,8 +562,9 @@ async function retireLegacyMcp(parsedMcp, { log, warn }) {
     if (keysToStrip.length > 0) {
       if (!fs.existsSync(mcpBakPath)) {
         try {
-          await fsPromises.copyFile(mcpJsonPath, mcpBakPath);
-          log(`[OK] Created configuration backup: ${mcpBakPath}`);
+          if (writeConfigBackup(mcpJsonPath, mcpBakPath)) {
+            log(`[OK] Created configuration backup: ${mcpBakPath}`);
+          }
         } catch (err) {
           warn(`[WARN] Could not create backup of ${mcpJsonPath}: ${err.message}`);
         }
@@ -841,7 +866,11 @@ export async function runInstall(options = {}) {
   await fsPromises.mkdir(pluginsDir, { recursive: true });
   const copyFilter = (src) => {
     const rel = path.relative(repoRoot, src);
-    return !rel || ![".git", "node_modules", ".venv", "scratch", "site"].includes(rel.split(path.sep)[0]);
+    if (!rel) return true;
+    const parts = rel.split(path.sep);
+    if (COPY_EXCLUDED_TOP_DIRS.has(parts[0])) return false;
+    if (parts[0] === "docs" && DOC_EXCLUDED_ENTRIES.has(parts[1])) return false;
+    return true;
   };
 
   let preservedPluginRtk = null;
@@ -910,7 +939,7 @@ export async function runInstall(options = {}) {
     PreToolUse: [
       {
         matcher: DEFAULT_HOOK_MATCHER,
-        hooks: [{ type: "command", command: `node "${pluginHookScriptNormalized}"`, timeout: 10 }]
+        hooks: [{ type: "command", command: formatGlobalHookCommand(pluginHookScriptNormalized), timeout: 10 }]
       }
     ]
   };
@@ -919,8 +948,9 @@ export async function runInstall(options = {}) {
     try {
       const currentRaw = fs.readFileSync(hooksJsonPath, "utf-8");
       if (currentRaw !== nextHooksRaw && (hadLegacyHook || Object.keys(validatedHooks || {}).length > 0)) {
-        await fsPromises.copyFile(hooksJsonPath, hooksBakPath);
-        log(`[OK] Created configuration backup: ${hooksBakPath}`);
+        if (writeConfigBackup(hooksJsonPath, hooksBakPath)) {
+          log(`[OK] Created configuration backup: ${hooksBakPath}`);
+        }
       }
     } catch (err) {
       warn(`[WARN] Could not create backup of ${hooksJsonPath}: ${err.message}`);
@@ -929,7 +959,7 @@ export async function runInstall(options = {}) {
   const hooksChanged = await safeWriteFileIfChanged(hooksJsonPath, nextHooksRaw);
   log(`[OK] Lifecycle hook (${HOOK_KEY}) ${hooksChanged ? "registered" : "verified"} in: ${hooksJsonPath}`);
 
-  // 3. Ensure ~/.gemini/config/config.json enables plugin if present
+  // 3. Ensure ~/.gemini/config/config.json re-enables plugin only when explicitly disabled
   if (validatedConfig && typeof validatedConfig === "object") {
     if (validatedConfig.plugins !== undefined && (!validatedConfig.plugins || typeof validatedConfig.plugins !== "object" || Array.isArray(validatedConfig.plugins))) {
       throw new Error(
@@ -937,16 +967,16 @@ export async function runInstall(options = {}) {
       );
     }
     const prevPluginEntry = validatedConfig.plugins?.[HOOK_KEY];
-    if (!prevPluginEntry || typeof prevPluginEntry !== "object" || Array.isArray(prevPluginEntry) || prevPluginEntry.enabled !== true) {
+    if (prevPluginEntry && typeof prevPluginEntry === "object" && !Array.isArray(prevPluginEntry) && prevPluginEntry.enabled === false) {
       const nextConfig = {
         ...validatedConfig,
         plugins: {
-          ...(validatedConfig.plugins && typeof validatedConfig.plugins === "object" && !Array.isArray(validatedConfig.plugins) ? validatedConfig.plugins : {}),
-          [HOOK_KEY]: { ...(prevPluginEntry && typeof prevPluginEntry === "object" && !Array.isArray(prevPluginEntry) ? prevPluginEntry : {}), enabled: true }
+          ...validatedConfig.plugins,
+          [HOOK_KEY]: { ...prevPluginEntry, enabled: true }
         }
       };
       await safeWriteFileIfChanged(configJsonPath, JSON.stringify(nextConfig, null, 2));
-      log(`[OK] Enabled plugin '${HOOK_KEY}' in: ${configJsonPath}`);
+      log(`[OK] Re-enabled plugin '${HOOK_KEY}' in: ${configJsonPath}`);
     }
   }
 

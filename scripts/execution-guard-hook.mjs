@@ -2,11 +2,13 @@
 
 /**
  * Agy-Context-Saver PreToolUse Execution Governor Router (A2 + B1 + 3-Module C).
- * Fast-path exits immediately for non-governed tools before dynamically importing
- * only the tool-family guard needed for the active call.
+ * Fast-path exits immediately for non-governed tools or disabled plugin state before
+ * dynamically importing only the tool-family guard needed for the active call.
  */
 
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import process from "node:process";
 
 const INSPECTION_TOOLS = new Set(["read_file", "view_file", "read_many_files", "grep_search", "find_by_name", "list_dir"]);
@@ -22,6 +24,24 @@ const STDIN_WAIT_ARR = new Int32Array(new SharedArrayBuffer(4));
 function exitJson(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
   process.exit(0);
+}
+
+function isPluginExplicitlyDisabled() {
+  try {
+    const cfgPath = path.join(process.env.AGY_TEST_PROFILE_DIR || os.homedir(), ".gemini", "config", "config.json");
+    if (!fs.lstatSync(cfgPath, { throwIfNoEntry: false })?.isFile()) return false;
+    const fd = fs.openSync(cfgPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+      const fst = fs.fstatSync(fd);
+      if (!fst.isFile() || fst.size > 1024 * 1024) return false;
+      const parsed = JSON.parse(fs.readFileSync(fd, "utf-8"));
+      return Boolean(parsed?.plugins && !Array.isArray(parsed.plugins) && parsed.plugins["agy-context-saver"]?.enabled === false);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
 }
 
 function readStdinUtf8() {
@@ -71,6 +91,8 @@ try {
   if (!GOVERNED_TOOLS.has(toolName)) exitJson({ decision: "allow" });
 
   failClosed = true;
+  if (isPluginExplicitlyDisabled()) exitJson({ decision: "allow" });
+
   const rawCwd = payload.cwd || payload.workspacePath || "";
   const ctx = {
     toolName,
