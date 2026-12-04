@@ -567,7 +567,7 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
       content: "[Message] sender=hint-parent priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nChild task"
     }) + "\n");
     const filters = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
-    const outputHint = "'--out <path>' for outline/query/read/step if >9 KB raw; list and health have no --out";
+    const outputHint = "pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out";
     for (const command of [
       "agy-context transcript list && echo done",
       `node -e "require('child_process').spawn('agy-context', ['transcript', 'health'])"`
@@ -2385,8 +2385,8 @@ console.log("\n--- Group H: Multi-Root, Lineage Chunking, Cross-Swarm Isolation 
       "deny",
       "Unbounded rtk read on >45 KiB spillover must deny with explicit --head-lines/--tail-lines guidance rather than silently rewriting to --tail-lines 150 (ACS-HOOK-GREP-CLAMP)"
     );
-    assert.match(unboundedLargeSpill.reason, /--head-lines 150/);
-    assert.match(unboundedLargeSpill.reason, /--tail-lines 150/);
+    assert.match(unboundedLargeSpill.reason, /--head-lines 800/);
+    assert.match(unboundedLargeSpill.reason, /--tail-lines 800/);
 
     // Filter --level/-l does not bound line counts and must not bypass >45 KiB spillover protection
     for (const nonBoundFlag of ["-l none", "--level minimal", "--level=none", "-n"]) {
@@ -2727,11 +2727,11 @@ console.log("\n--- Group J: Launch UX Day-One Regressions (Local RTK, Degraded M
     );
     assert.equal(degradedReadMany.decision, "deny");
     assert.equal(degradedReadMany.reason.includes("rtk read"), false);
-    assert.match(degradedReadMany.reason, /head -n 150/);
+    assert.match(degradedReadMany.reason, /head -n 800/);
 
     // Bounded spillover head/tail allowed, unbounded/multi-file denied
     assert.equal(
-      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 150 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
+      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 800 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
       "allow"
     );
     assert.equal(
@@ -2739,7 +2739,7 @@ console.log("\n--- Group J: Launch UX Day-One Regressions (Local RTK, Degraded M
       "allow"
     );
     assert.equal(
-      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 200 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
+      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 801 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
       "deny"
     );
     assert.equal(
@@ -3933,13 +3933,13 @@ console.log("\n--- Group N: Wave 2 Narrow RTK Pre-Gate, 800L/45KiB read_file & E
     assert.equal(hugeDeny.decision, "deny", ">45 KiB omitted-bound file must be denied without reading full content");
     assert.match(hugeDeny.reason, /60\.0 KiB > 45 KiB/, "Oversized denial must report exact KiB");
 
-    // Step spillovers stay tightly bounded at 150 lines even with 300-line workspace slices
+    // Step spillovers stay bounded at 800 lines matching read_file slices
     assert.equal(
       runHook({
-        toolCall: { name: "read_file", args: { Path: "/home/u/.gemini/antigravity/brain/c1/.system_generated/steps/9/output.txt", StartLine: 1, EndLine: 200 } }
+        toolCall: { name: "read_file", args: { Path: "/home/u/.gemini/antigravity/brain/c1/.system_generated/steps/9/output.txt", StartLine: 1, EndLine: 801 } }
       }).decision,
       "deny",
-      "Step spillover read_file must stay capped at 150 lines"
+      "Step spillover read_file must stay capped at 800 lines"
     );
 
     // N.3: Decision B1 (IND-RUN-002 & FRIC-RUN-003) - Narrow High-ROI Pre-Gate + AGY_RTK_MODE=pregate|off
@@ -4462,8 +4462,8 @@ console.log("\n--- Group P: v2.1.2 Boost Pass Regressions ---");
     );
     assert.equal(
       runHook({ conversationId: compConv, toolCall: { name: "read_file", args: { Path: compLog } } }).decision,
-      "deny",
-      "Unbounded read_file on COMPLETED task log must remain denied"
+      "allow",
+      "Single-shot read_file on <=800L & <=45 KiB COMPLETED task log must allow symmetrically with spillovers"
     );
 
     // P.5: Remote CI per-PR buckets & shell prose precision

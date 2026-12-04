@@ -40,7 +40,7 @@ export { STATE_TTL_MS };
 export const MAX_SAFE_SLICE_LINES = 800;
 export const MAX_SMALL_AUTO_ALLOW_LINES = 800;
 export const MAX_SMALL_AUTO_ALLOW_BYTES = 45 * 1024;
-export const MAX_SPILLOVER_SLICE_LINES = 150;
+export const MAX_SPILLOVER_SLICE_LINES = 800;
 export const MAX_FULL_FILE_LINES = 800;
 export const MAX_FULL_FILE_BYTES = 45 * 1024;
 export const MAX_LINE_COUNT_SCAN_BYTES = 1024 * 1024;
@@ -612,7 +612,7 @@ export function getTaskState(match, convId, ctx = {}) {
   return "UNKNOWN";
 }
 
-export const TRANSCRIPT_OUT_HINT = "('--out <path>' for outline/query/read/step if >9 KB raw; list and health have no --out)";
+export const TRANSCRIPT_OUT_HINT = "(pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out)";
 
 function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matched = "") {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);

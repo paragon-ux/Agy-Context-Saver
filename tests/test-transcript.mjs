@@ -4420,6 +4420,57 @@ try {
       else assert.match(simulated.stderr, /simulated stdout error/);
     }
 
+    // Relaxed 45,000-byte step ceiling, 25-match inline query default, duplicate step_index deduplication, and read --full footer
+    const capConv = "r1-relaxed-caps";
+    const capLogs = path.join(brainDir, capConv, ".system_generated", "logs");
+    fs.mkdirSync(capLogs, { recursive: true });
+    const mediumPayload = Array.from({ length: 60 }, (_, idx) => `line_${idx}_${"m".repeat(500)}`).join("\n") + "\nTAIL_30KB_OK";
+    const capEntries = [
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: mediumPayload }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", content: "dup_tok first" }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", content: "dup_tok second" }),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        JSON.stringify({
+          step_index: 10 + idx,
+          type: "PLANNER_RESPONSE",
+          content: `inline_match_tok_${idx} ${"z".repeat(260)} PREVIEW_320_MARK`,
+          ...(idx === 0
+            ? {
+                tool_calls: Array.from({ length: 8 }, (__, tIdx) => ({
+                  name: `tool_${tIdx}`,
+                  args: { Path: `/very/long/workspace/path/segment_${tIdx}/target_${idx}.mjs` }
+                }))
+              }
+            : {})
+        })
+      )
+    ];
+    fs.writeFileSync(path.join(capLogs, "transcript.jsonl"), capEntries.join("\n") + "\n");
+    fs.writeFileSync(path.join(capLogs, "transcript_full.jsonl"), capEntries.join("\n") + "\n");
+
+    const mediumStepRes = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content"]);
+    assert.equal(mediumStepRes.status, 0, mediumStepRes.stderr);
+    assert.match(mediumStepRes.stdout, /TAIL_30KB_OK/, "30 KB step content must fit inside the 45,000-byte default ceiling without --full");
+
+    const inlineQuery12 = runCli(["transcript", "query", "inline_match_tok_", "--id", capConv]);
+    assert.equal(inlineQuery12.status, 0, inlineQuery12.stderr);
+    assert.match(inlineQuery12.stdout, /Matched Steps:\s+12\s+\(showing 12\)/, "Default inline query must show >5 snippet matches when within 9.2 KB");
+
+    const dupQuery = runCli(["transcript", "query", "dup_tok", "--id", capConv, "--json"]);
+    assert.equal(dupQuery.status, 0, dupQuery.stderr);
+    const dupParsed = JSON.parse(dupQuery.stdout);
+    assert.equal(dupParsed.matchedCount, 1, "Duplicate step_index records within ring capacity must not inflate matchedCount");
+    assert.equal(dupParsed.clamped, false, "Deduplicated step_index collision must not set clamped: true");
+
+    const fullSummaryPreview = runCli(["transcript", "outline", "--id", capConv, "--full"]);
+    assert.equal(fullSummaryPreview.status, 0, fullSummaryPreview.stderr);
+    assert.match(fullSummaryPreview.stdout, /PREVIEW_320_MARK/, "outline --full must expand summary content preview to 400 chars");
+
+    const readFullClampFooter = runCli(["transcript", "read", "--id", capConv, "--mode", "full", "--full", "--max-chars", "1500"]);
+    assert.equal(readFullClampFooter.status, 0, readFullClampFooter.stderr);
+    assert.equal(readFullClampFooter.stdout.includes("/ `--full` /"), false, "read --full clamp footer must not redundantly suggest --full");
+    fs.rmSync(path.join(brainDir, capConv), { recursive: true, force: true });
+
     fs.rmSync(path.join(brainDir, r1Conv), { recursive: true, force: true });
     console.log("✓ Section 17 (SEC-004 ReDoS, SEC-006 auth parity, RUN-001..004 CLI & --out parity) verified");
   }
