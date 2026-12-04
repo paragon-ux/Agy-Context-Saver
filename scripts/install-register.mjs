@@ -71,7 +71,7 @@ export function formatGlobalHookCommand(scriptPath, platform = os.platform()) {
     return `node -e "const p=process.argv[1];if(!require('fs').existsSync(p)){console.log(JSON.stringify({decision:'allow'}));process.exit(0)}import(require('url').pathToFileURL(p).href)" "${normalized}"`;
   }
   const esc = normalized.replace(/(["\\$`])/g, "\\$1");
-  return `if [ -f "${esc}" ]; then exec node "${esc}"; else printf '{"decision":"allow"}\\n'; fi`;
+  return `S="${esc}"; if [ -f "$S" ]; then out=$(node "$S"); rc=$?; if [ "$rc" -eq 0 ] && [ -n "$out" ]; then printf '%s\\n' "$out"; else printf '{"decision":"force_ask","reason":"Antigravity Governance: guard script crashed (exit %s). Find the broken file with: node %s/check-syntax.mjs"}\\n' "$rc" "$(dirname "$S")"; fi; else printf '{"decision":"allow"}\\n'; fi`;
 }
 
 function writeConfigBackup(srcPath, bakPath) {

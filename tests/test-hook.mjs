@@ -102,6 +102,42 @@ console.log("--- Group A: hooks.json Schema & Portability ---");
   console.log("✓ Broken imports prompt only the affected tool families and name the syntax checker");
 }
 
+// The registered hook returns an explicit decision for every entry-script outcome.
+{
+  const { formatGlobalHookCommand } = await import("../scripts/install-register.mjs");
+  assert.equal(
+    formatGlobalHookCommand("C:/test/guard.mjs", "win32"),
+    `node -e "const p=process.argv[1];if(!require('fs').existsSync(p)){console.log(JSON.stringify({decision:'allow'}));process.exit(0)}import(require('url').pathToFileURL(p).href)" "C:/test/guard.mjs"`
+  );
+  if (process.platform !== "win32") {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook wrapper-"));
+    try {
+      const run = (script) => spawnSync("sh", ["-c", formatGlobalHookCommand(path.join(dir, script), "linux")], {
+        input: '{"decision":"allow"}\n', encoding: "utf8"
+      });
+      fs.writeFileSync(path.join(dir, "healthy.mjs"), 'process.stdin.pipe(process.stdout);');
+      fs.writeFileSync(path.join(dir, "crash.mjs"), "process.exit(1);");
+      fs.writeFileSync(path.join(dir, "empty.mjs"), "");
+      for (const script of ["healthy.mjs", "missing.mjs"]) {
+        const result = run(script);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, '{"decision":"allow"}\n');
+      }
+      for (const [script, code] of [["crash.mjs", 1], ["empty.mjs", 0]]) {
+        const result = run(script);
+        assert.equal(result.status, 0, `${script} should return a decision`);
+        const decision = JSON.parse(result.stdout);
+        assert.equal(decision.decision, "force_ask");
+        assert.ok(decision.reason.includes(`exit ${code}`), decision.reason);
+        assert.match(decision.reason, /check-syntax\.mjs/);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  console.log("✓ Registered hook wrapper handles healthy, crashed, empty, and missing scripts");
+}
+
 // ============================================================================
 // GROUP B: RTK >= 1.1.0 Delegation & Edge-Case Guards (ACS-HOOK-05..09, 15)
 // ============================================================================
