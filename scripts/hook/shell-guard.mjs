@@ -60,6 +60,7 @@ import {
   extractTaskLogMatches,
   resolveInternalReadStatPaths,
   getTaskState,
+  TRANSCRIPT_OUT_HINT,
   buildInternalStateShellDenial
 } from "./common.mjs";
 
@@ -1166,6 +1167,8 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
   };
 }
 
+// Keep in sync with the filter set. egrep and fgrep are grep variants.
+const TRANSCRIPT_FILTER_LABEL = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
 const SAFE_TRANSCRIPT_FILTER_CMDS = new Set(["head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "jq", "cut", "sort", "uniq", "tr"]);
 const GREP_FILTER_SHORT_BOOL = new Set(["i", "v", "n", "c", "E", "F", "P", "G", "w", "x", "o", "q", "s", "S", "h", "H", "a", "U"]);
 const GREP_FILTER_SHORT_NUM = new Set(["m", "A", "B", "C"]);
@@ -1403,7 +1406,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   const seg0CleanDetailed = !seg.hasRedirect ? getSegTokens(seg) : filterAllowedStderrRedirects(getSegTokens(seg));
   const hasValidPipeline = totalSegs === 1 || (totalSegs <= 7 && (isReadSub || isHelpSub) && segments.slice(1).every(isSafeReadOnlyTranscriptFilterSegment));
   if (segIndex !== 0 || !hasValidPipeline || (seg.leadingSep && seg.leadingSep !== "\n") || hadWrapper || hasNodeFlags || invalidBinaryPath || !seg0CleanDetailed || seg.hasHeredoc || seg.hasSubshell) {
-    return fail("Antigravity Execution Governance: 'agy-context transcript' access to .system_generated must be a single unchained command or piped strictly to read-only stdin filters (rg/grep/head/tail/jq/wc/cut/sort/uniq/tr; no &&, ;, write redirects, file operands, wrappers, env prefixes, node flags, heredocs, or subshells). Use: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ('--out <path>' if >9 KB raw).");
+    return fail(`Antigravity Execution Governance: 'agy-context transcript' access to .system_generated must be a single unchained command or piped strictly to read-only stdin filters (${TRANSCRIPT_FILTER_LABEL}; no &&, ;, write redirects, file operands, wrappers, env prefixes, node flags, heredocs, or subshells). Use: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.`);
   }
   const tokens = seg.hasRedirect ? seg0CleanDetailed.map((t) => t.value) : match.tokens;
   if (!isKnownSubcommand) {
@@ -1724,7 +1727,7 @@ function getProtectedShellOperationReason(text, { isRestrictedChild = false } = 
 }
 
 function buildProtectedShellReasonMessage(code, convId, ctx) {
-  if (code === "non-canonical-cli") return "Antigravity Execution Governance: 'agy-context transcript' must be invoked as a single unchained command or piped strictly to read-only stdin filters (rg/grep/head/tail/jq/wc; no &&, ;, write redirects, subshells, or '..' traversal). Follow: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ('--out <path>' if >9 KB raw).";
+  if (code === "non-canonical-cli") return `Antigravity Execution Governance: 'agy-context transcript' must be invoked as a single unchained command or piped strictly to read-only stdin filters (${TRANSCRIPT_FILTER_LABEL}; no &&, ;, write redirects, subshells, or '..' traversal). Follow: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.`;
   if (code === "inline-transcript-core") return "Antigravity Execution Governance: Direct inline script or interpreter imports of 'transcript-core.mjs' or 'bin/agy-context.mjs' are prohibited. Invoke 'agy-context transcript' (read-only '|' ok; no '&&'/';') directly via run_command instead.";
   if (code === "governance-env") return "Antigravity Execution Governance: Overriding Antigravity governance/state environment variables (AGY_TEST_PROFILE_DIR, AGY_BRAIN_DIR, ANTIGRAVITY_CONVERSATION_ID, GEMINI_CONVERSATION_ID, or governance-scoped XDG_STATE_HOME/LOCALAPPDATA) inside shell commands is prohibited.";
   return buildInternalStateShellDenial(convId, ctx);

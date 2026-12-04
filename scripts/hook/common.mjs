@@ -600,6 +600,8 @@ export function getTaskState(match, convId, ctx = {}) {
   return "UNKNOWN";
 }
 
+export const TRANSCRIPT_OUT_HINT = "('--out <path>' for outline/query/read/step if >9 KB raw; list and health have no --out)";
+
 function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
   const taskLine = "- To inspect background tasks: Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>). Do not read internal task logs.";
@@ -613,13 +615,13 @@ function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
   if (accessEval.mode === "self-only") {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
-      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript' (read-only '|' ok; no '&&'/';'): 'outline'/'query'/'read'/'step --id ${convId} --full' ('--out <path>' if >9 KB raw) via run_command.\n` +
+      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript' (read-only '|' ok; no '&&'/';'): 'outline'/'query'/'read'/'step --id ${convId} --full' ${TRANSCRIPT_OUT_HINT} via run_command.\n` +
       taskLine
     );
   }
   return (
     `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n` +
-    "- To inspect conversation transcripts: Run 'agy-context transcript' (read-only '|' ok; no '&&'/';') via run_command: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ('--out <path>' if >9 KB raw).\n" +
+    `- To inspect conversation transcripts: Run 'agy-context transcript' (read-only '|' ok; no '&&'/';') via run_command: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.\n` +
     taskLine
   );
 }

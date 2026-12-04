@@ -557,6 +557,35 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
   }
   console.log("✓ Static aliases preserve transcript denials and harmless commands");
 
+  // Transcript denials agree on filters and the commands that support --out.
+  {
+    const child = "hint-self-only-child";
+    const target = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain", child, ".system_generated", "logs", "transcript.jsonl");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify({
+      type: "SYSTEM_MESSAGE", step_index: 0,
+      content: "[Message] sender=hint-parent priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nChild task"
+    }) + "\n");
+    const filters = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
+    const outputHint = "'--out <path>' for outline/query/read/step if >9 KB raw; list and health have no --out";
+    for (const command of [
+      "agy-context transcript list && echo done",
+      `node -e "require('child_process').spawn('agy-context', ['transcript', 'health'])"`
+    ]) {
+      const result = runHook({ toolCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(result.decision, "deny", command);
+      assert.ok(result.reason.includes(filters), result.reason);
+      assert.ok(result.reason.includes(outputHint), result.reason);
+    }
+    for (const conversationId of ["hint-parent", child]) {
+      const result = runHook({ conversationId, toolCall: { name: "read_file", args: { Path: target } } });
+      assert.equal(result.decision, "deny", conversationId);
+      assert.ok(result.reason.includes(outputHint), result.reason);
+      assert.equal(result.reason.includes("mode: self-only"), conversationId === child);
+    }
+  }
+  console.log("✓ Transcript denials agree on the filter list and output destinations");
+
   // Benign markdown documentation heredoc writing to scratch report MUST still be ALLOWED
   const benignReportHeredoc = runHook({
     toolCall: {
