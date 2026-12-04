@@ -157,6 +157,10 @@ try {
     assert.equal(query.status, 0, query.stderr);
     assert.ok(marker(query.stdout)?.includes(recover(100)), query.stdout);
     console.log("✓ Read and query truncation markers identify the recoverable field and step");
+    const overflow = page(3, "--mode", "full", "--max-chars", "3000");
+    assert.ok(overflow.includes(`[Block truncated to inline ceiling; full step: agy-context transcript step 106 --id ${id} --field all --full]`));
+    assert.ok(Buffer.byteLength(overflow) <= 3000);
+    console.log("✓ Oversized read blocks name the full-step recovery command within the byte ceiling");
   }
 
   // ==========================================================================
