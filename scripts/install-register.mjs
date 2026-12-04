@@ -1159,7 +1159,7 @@ export async function runRestoreBackups(options = {}) {
 }
 
 export function runStatus(options = {}) {
-  const { pluginDest, pluginHookScript, destHook, antigravityBinDir } = resolveProfilePaths();
+  const { pluginDest, pluginHookScript, destHook, antigravityBinDir, configJsonPath } = resolveProfilePaths();
   const log = options.silent ? () => {} : console.log;
   const existing = detectExistingInstallation({ silent: Boolean(options.silent) });
   const { plugin: plug, hook, cliShim, mcp, config, rtk } = existing.details;
@@ -1199,6 +1199,10 @@ export function runStatus(options = {}) {
   log("Checking Agy-Context-Saver installation status...\n");
   log(`- Native Plugin Link: ${pluginNote}`);
   log(`- Execution Governor Hook (${HOOK_KEY}): ${hookStatusLabel}${hookWarnings.length ? ` (${hookWarnings.join("; ")})` : ""}`);
+  if (!options.silent && !config.enabled && !config.corrupt &&
+      inspectJsonObject(configJsonPath, "config.json").data?.plugins?.[HOOK_KEY]?.enabled === false) {
+    log("Execution guard: DISABLED in config.json (plugins.agy-context-saver.enabled=false)");
+  }
   log(`- CLI Shim (agy-context): ${cliShim.exists ? `INSTALLED (${antigravityBinDir})${cliShim.onPath ? "" : " [NOT ON PATH]"}` : "MISSING"}`);
   log(`- RTK Command Optimizer (>= 1.1.0): ${rtk ? `INSTALLED (${rtk.version})` : "MISSING"}`);
   log(`- MCP Cleanup: ${mcp.corrupt ? `CORRUPT (${mcp.error})` : mcp.clean ? "CLEAN (0 duplicate MCP configs/schemas)" : `${mcp.duplicateCount} legacy MCP config/schema entries present`}`);
