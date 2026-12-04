@@ -1702,39 +1702,44 @@ function hasNonCanonicalAgyTranscriptInvocation(text, depth = 0) {
   return segs.some((seg) => (seg.heredocBodies || []).some((hd) => hd && hasNonCanonicalAgyTranscriptInvocation(hd, depth + 1)));
 }
 
+function internalStateReason(text) {
+  const matched = tokenizeShellWordsDetailed(text).find(({ value }) => isProtectedInternalState(value));
+  return { code: "internal-state", token: matched?.value ?? text.slice(0, 60) };
+}
+
 function getProtectedShellOperationReason(text, { isRestrictedChild = false } = {}) {
   if (!text || typeof text !== "string") return null;
-  if (isProtectedInternalState(text)) return "internal-state";
-  if (hasNonCanonicalAgyTranscriptInvocation(text)) return "non-canonical-cli";
+  if (isProtectedInternalState(text)) return internalStateReason(text);
+  if (hasNonCanonicalAgyTranscriptInvocation(text)) return { code: "non-canonical-cli" };
   // PT-RUN-001: Only block direct inline import/require/spawn of transcript-core / bin/agy-context for restricted children
   if (isRestrictedChild && hasInlineTranscriptCoreInvocation(text)) {
-    return "inline-transcript-core";
+    return { code: "inline-transcript-core" };
   }
   if (
     /(?:^|[\s;|&(])(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID)=/i.test(text) ||
     /(?:process\.env|os\.environ)\s*(?:\.\s*(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID)\b|\[\s*['"](?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID)['"]\s*\])/i.test(text) ||
     /(?:^|[\s;|&(])(?:unset\s+(?:--\s+)?|env\s+(?:-u\s+|--unset[=\s]+))(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID\b/i.test(text)
-  ) return "governance-env";
+  ) return { code: "governance-env" };
 
   const touchesStateEnv =
     /(?:^|[\s;|&(])(?:XDG_STATE_HOME|LOCALAPPDATA)=/i.test(text) ||
     /(?:process\.env|os\.environ)\s*(?:\.\s*(?:XDG_STATE_HOME|LOCALAPPDATA)\b|\[\s*['"](?:XDG_STATE_HOME|LOCALAPPDATA)['"]\s*\])/i.test(text);
   if (touchesStateEnv && (isRestrictedChild || /\bagy-context(?:-saver)?\b|\bexecution-guard\b|\btranscript(?:-access|-core)?\b|\.gemini\b/i.test(text))) {
-    return "governance-env";
+    return { code: "governance-env" };
   }
 
   if (
     /\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+(?![^\/\\\s'"]+[\/\\](?:scratch|browser_sandbox|swarm_view|\.agents)(?:$|[\/\\])|[^\/\\\s'"]+[\/\\][^\/\\\s'"]+\.(?:md|txt|json|csv|tsv|yaml|yml|xml|zip|png|jpg|jpeg|gif|svg|html|css|webp|bmp|ico|pdf|mp3|wav|mp4|webm|mov)\b)/i.test(text) &&
     /\b(?:ln|cp|mv|rsync|tar|zip|find|readdir|readdirSync|scandir|listdir|walk|glob|iglob|readFile|readFileSync|createReadStream|open|openSync)\b/i.test(text)
-  ) return "internal-state";
+  ) return internalStateReason(text);
   return null;
 }
 
-function buildProtectedShellReasonMessage(code, convId, ctx) {
+function buildProtectedShellReasonMessage({ code, token }, convId, ctx) {
   if (code === "non-canonical-cli") return `Antigravity Execution Governance: 'agy-context transcript' must be invoked as a single unchained command or piped strictly to read-only stdin filters (${TRANSCRIPT_FILTER_LABEL}; no &&, ;, write redirects, subshells, or '..' traversal). Follow: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.`;
   if (code === "inline-transcript-core") return "Antigravity Execution Governance: Direct inline script or interpreter imports of 'transcript-core.mjs' or 'bin/agy-context.mjs' are prohibited. Invoke 'agy-context transcript' (read-only '|' ok; no '&&'/';') directly via run_command instead.";
   if (code === "governance-env") return "Antigravity Execution Governance: Overriding Antigravity governance/state environment variables (AGY_TEST_PROFILE_DIR, AGY_BRAIN_DIR, ANTIGRAVITY_CONVERSATION_ID, GEMINI_CONVERSATION_ID, or governance-scoped XDG_STATE_HOME/LOCALAPPDATA) inside shell commands is prohibited.";
-  return buildInternalStateShellDenial(convId, ctx);
+  return buildInternalStateShellDenial(convId, ctx, token);
 }
 
 // 1B.1: Repo-scoped restricted-child lifecycle guard (zero hardcoded `/agy-squad/` regex)

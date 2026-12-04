@@ -351,7 +351,7 @@ export async function handleInspectionTool(ctx) {
       continue;
     }
     if (isProtectedInternalStatePath(cand, cwd) || isProtectedDiscoveryAncestorPath(cand, isDiscoveryTool, isRecursiveDiscoveryTool, ctx)) {
-      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx) });
+      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx, cand) });
     }
   }
 
@@ -416,7 +416,7 @@ export function handleMutationTool(ctx) {
   let featureConfirmTarget = null;
   for (const targetFile of targetFiles) {
     if (isProtectedInternalStatePath(targetFile, cwd) && !isOwnSwarmPlanPath(targetFile, convId, ctx)) {
-      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx) });
+      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx, targetFile) });
     }
     const mutation = isProtectedGovernanceFileMutationPath(targetFile, convId, ctx);
     if (mutation === "feature-source") {

@@ -614,9 +614,10 @@ export function getTaskState(match, convId, ctx = {}) {
 
 export const TRANSCRIPT_OUT_HINT = "('--out <path>' for outline/query/read/step if >9 KB raw; list and health have no --out)";
 
-function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
+function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matched = "") {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
-  const taskLine = "- To inspect background tasks: Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>). Do not read internal task logs.";
+  const matchedLine = matched ? `\n- Matched: '${matched}'. If this is a search pattern or message text rather than a file path, rewrite it without that literal filename.` : "";
+  const taskLine = "- To inspect background tasks: Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>). Do not read internal task logs." + matchedLine;
   if (!accessEval.allowed) {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
@@ -638,5 +639,5 @@ function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
   );
 }
 
-export const buildInternalStateShellDenial = (convId = "global", ctx = {}) => buildInternalStateDenial("shell access", convId, ctx);
-export const buildInternalStateToolDenial = (convId = "global", ctx = {}) => buildInternalStateDenial("access", convId, ctx);
+export const buildInternalStateShellDenial = (convId = "global", ctx = {}, matched = "") => buildInternalStateDenial("shell access", convId, ctx, matched);
+export const buildInternalStateToolDenial = (convId = "global", ctx = {}, matched = "") => buildInternalStateDenial("access", convId, ctx, matched);

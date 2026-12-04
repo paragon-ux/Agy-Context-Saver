@@ -628,6 +628,21 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
   }
   console.log("✓ Restricted children need confirmation for feature edits and cannot edit guards");
 
+  // Internal-state denials identify the path that matched.
+  {
+    const file = "tests/transcript_full.jsonl";
+    for (const [name, args] of [
+      ["run_command", { CommandLine: `git diff --stat -- ${file}` }],
+      ["read_file", { Path: file }],
+      ["write_file", { Path: file, Content: "" }]
+    ]) {
+      const result = runHook({ toolCall: { name, args } });
+      assert.equal(result.decision, "deny", name);
+      assert.ok(result.reason.includes(`Matched: '${file}'`), result.reason);
+    }
+  }
+  console.log("✓ Internal-state denials identify the triggering operand");
+
   // Benign markdown documentation heredoc writing to scratch report MUST still be ALLOWED
   const benignReportHeredoc = runHook({
     toolCall: {
