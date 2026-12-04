@@ -11,7 +11,7 @@ description: >-
 
 # Context Governance (`Agy-Context-Saver` + `RTK`)
 
-`rules/AGENTS.md` already covers everyday execution, `read_file` bounds, Pure Yield, and batched `agy-context transcript` queries. Use this skill for the 5 on-demand workflows below, loading a reference file only when you need full flag matrices or hook internals.
+Follow the always-loaded `rules/AGENTS.md` for routine read choices, batched edits, Pure Yield, and transcript queries. Use this skill for the on-demand workflows below. Consult the linked references for flag details, hook exceptions, or worked examples.
 
 ## Quick Reference (On-Demand Workflows)
 
@@ -25,5 +25,5 @@ description: >-
 
 ## Detailed References (Read Only If Needed)
 
-- **Layer 1–3 Hook Guardrails, Watchdog Backoff, RTK Allowlist & Config Protection:** Read [guardrails.md](references/guardrails.md)
+- **Hook limits, read and edit examples, watchdogs, RTK, and config protection:** Read [guardrails.md](references/guardrails.md)
 - **Full `agy-context` CLI Flag Reference & 5-Tier Access Precedence:** Read [cli.md](references/cli.md)

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `plugin.json` adds the official Antigravity schema URL, `author`, `homepage`, `repository` URL string, `license`, and `keywords`, and shortens `description` to 139 characters.
 - `install.sh` and executable scripts under `scripts/` carry `0755` permissions, `assets/logo.svg` adds extra transparent border padding around the outer shield stroke, and `rules/AGENTS.md` qualifies IDE-only discovery tools while keeping `/swarm` and Antigravity CLI guidance intact.
 - `agy-context setup` skips writing `~/.gemini/config/config.json` unless `plugins["agy-context-saver"].enabled` is explicitly `false`, leaving user settings untouched when plugins are already enabled by default.
+- The always-loaded rule spells out when to read a whole file, batch slices, and verify related edits together. The preflight prompt budget is 1,900 bytes.
 
 ### Fixed
 - The `PreToolUse` hook pauses enforcement automatically when you disable `agy-context-saver` in Antigravity Customizations or with `agy plugin disable agy-context-saver`.

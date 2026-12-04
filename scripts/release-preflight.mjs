@@ -130,8 +130,8 @@ export function runReleasePreflight() {
     if (agentsRuleText) {
       const normalizedAgentsRuleText = agentsRuleText.replace(/\r\n/g, '\n');
       const agentsRuleBytes = Buffer.byteLength(normalizedAgentsRuleText, 'utf8');
-      if (agentsRuleBytes > 1500) {
-        errors.push(`rules/AGENTS.md exceeds the 1,500-byte always-loaded system-prompt budget (${agentsRuleBytes} bytes). Keep detailed references in skills/context-governance/references/.`);
+      if (agentsRuleBytes > 1900) {
+        errors.push(`rules/AGENTS.md exceeds the 1,900-byte always-loaded system-prompt budget (${agentsRuleBytes} bytes). Keep detailed references in skills/context-governance/references/.`);
       }
       if (/[^\x00-\x7F]/.test(normalizedAgentsRuleText) || /\$/.test(normalizedAgentsRuleText)) {
         errors.push('rules/AGENTS.md must stay plain ASCII without raw "$" characters.');
