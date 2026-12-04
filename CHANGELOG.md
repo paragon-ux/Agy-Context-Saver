@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Verify that restricted spillover reads target a regular file owned by the current session and block symlink and hardlink aliases.
+- Show the size and exceeded limits for verified spillovers and logs from finished or canceled tasks. Suggest bounded reads when a file is too large.
+- Explain unsupported transcript flags and ambiguous positional UUIDs. Add examples for slicing fields and verifying that a filtered transcript covers the expected steps.
+- Emit compact JSON for transcript lists and health reports to keep more cohort results inline.
+
 - Deduplicate repeated `step_index` records before computing `matchedCount` in `agy-context transcript query` so duplicate log entries do not report false truncation, and omit redundant `--full` hints when `transcript read --full` clamps at a custom ceiling.
 - Show clipped `transcript read` windows, provide recovery commands, and restore compacted steps on explicit pages. Preserve Git search patterns and align transcript command checks and denial hints across all hook paths.
 - Ask for confirmation when the guard cannot load or crashes. Existing installs may show an unregistered hook in `npm run status` until you rerun setup.

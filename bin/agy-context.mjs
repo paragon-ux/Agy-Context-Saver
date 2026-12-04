@@ -830,7 +830,7 @@ const TRANSCRIPT_HANDLERS = {
     if (res.isError) emitError(res.text, Boolean(opts.json), res.candidates ? { candidates: res.candidates } : {});
     if (opts.json) {
       const { text, reportText, ...payload } = res;
-      console.log(JSON.stringify(payload, null, 2));
+      console.log(JSON.stringify(payload));
     } else {
       console.log(res.reportText);
     }
@@ -851,7 +851,7 @@ const TRANSCRIPT_HANDLERS = {
         ...(listed.parentFilter ? { parentFilter: listed.parentFilter } : {}),
         ...(listed.includeLineage ? { includeLineage: true } : {}),
         conversations: listed.conversations
-      }, null, 2));
+      }));
       return;
     }
     const dirLabel = listed.brainDirs.length === 1 ? listed.brainDirs[0] : listed.brainDirs.join(", ");

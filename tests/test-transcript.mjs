@@ -3698,6 +3698,70 @@ try {
     assert.equal(outlineFullRes.text.includes("REPORT_TAIL_MARKER"), false, "outline/summary --full must keep per-line tool summaries compact");
     assert.ok(Buffer.byteLength(outlineFullRes.text, "utf8") < 4000, "compact summary --full over 15 steps must stay tiny");
 
+    {
+      const idFor = (index) => `a5ad4f36-b365-43fa-af25-${index.toString(16).padStart(12, "0")}`;
+      const parentId = idFor(0);
+      const cohortHome = fs.mkdtempSync(path.join(os.tmpdir(), "acs-"));
+      // Keep the fixture representative even when the host uses a long temp path.
+      const standardBrain = path.join(realOrNull(cohortHome), ".gemini", "antigravity", "brain");
+      const cohortBrain = Buffer.byteLength(JSON.stringify(standardBrain)) <= 60 ? standardBrain : path.join(cohortHome, "brain");
+      const cohortEnv = { ...testEnv, AGY_BRAIN_DIR: cohortBrain };
+      const fixtures = new Map();
+      const previousBrain = process.env.AGY_BRAIN_DIR;
+      process.env.AGY_BRAIN_DIR = cohortBrain;
+      try {
+        for (let i = 0; i <= 25; i++) {
+          const id = idFor(i);
+          const filePath = path.join(cohortBrain, id, ".system_generated", "logs", "transcript.jsonl");
+          const steps = i === 0 ? 1 : 96 + i * 2;
+          const first = i === 0 ? { type: "USER_INPUT", content: "Audit the cohort" } : {
+            type: "SYSTEM_MESSAGE", source: "SYSTEM",
+            content: `[Message] sender=${parentId} priority=HIGH content=Your assignment (recorded on the board as #${i} for @audit-worker-${i}): verify the fixture.`
+          };
+          const entries = Array.from({ length: steps }, (_, step_index) => ({
+            step_index, created_at: new Date(1700000000000 + step_index * 1000).toISOString(),
+            ...(step_index === 0 ? first : {
+              type: step_index % 10 === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+              content: "Synthetic project audit and verification details. ".repeat(12 + i % 4)
+            })
+          }));
+          const content = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          fs.writeFileSync(filePath, content);
+          const mtime = new Date(1700000200000 + i * 1000);
+          fs.utimesSync(filePath, mtime, mtime);
+          fixtures.set(id, { steps, bytes: Buffer.byteLength(content) });
+        }
+
+        const { total, parentFilter, includeLineage, conversations } = listTranscriptConversations({ limit: 50, parentId });
+        const { text, reportText, ...health } = await checkContextHealth({ parentId });
+        assert.equal(total, 25);
+        assert.equal(health.sessionCount, 25);
+        for (const item of conversations) {
+          assert.equal(item.stepCount, fixtures.get(item.conversationId).steps);
+          assert.equal(item.bytes, fixtures.get(item.conversationId).bytes);
+        }
+        for (const item of health.sessions) {
+          assert.equal(item.metrics.totalSteps, fixtures.get(item.convId).steps);
+          assert.equal(item.metrics.totalBytes, fixtures.get(item.convId).bytes - item.metrics.totalSteps);
+        }
+        for (const [sub, expected] of [["list", { total, parentFilter, includeLineage, conversations }], ["health", health]]) {
+          const result = runCli(["transcript", sub, "--parent", parentId, "--json"], cohortEnv);
+          assert.equal(result.status, 0, result.stderr);
+          const previous = JSON.stringify(expected, null, 2) + "\n";
+          assert.ok(Buffer.byteLength(previous) >= 10240, "The pretty output must exceed the inline threshold");
+          assert.deepEqual(JSON.parse(result.stdout), JSON.parse(previous));
+          const compact = JSON.stringify(expected);
+          assert.equal(result.stdout.trimEnd(), compact);
+          assert.ok(Buffer.byteLength(result.stdout) < 10240, `${sub} must fit inline`);
+          console.log(`✓ 25-child ${sub} JSON: ${Buffer.byteLength(previous)} B pretty, ${Buffer.byteLength(result.stdout)} B compact`);
+        }
+      } finally {
+        process.env.AGY_BRAIN_DIR = previousBrain;
+        fs.rmSync(cohortHome, { recursive: true, force: true });
+      }
+    }
+
     // 13.3 Multi-ID & --parent cohort transcript health + zero-trust grant enforcement
     const cohortParent = "conv-l61-cohort-parent";
     const cohortWorkerA = "conv-l61-cohort-w1";
