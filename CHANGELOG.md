@@ -5,6 +5,19 @@ All notable changes to `Agy-Context-Saver` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Check syntax before tests and report explicitly when configuration disables the execution guard.
+### Changed
+
+- Show snippets around inline query matches. Ask for confirmation on restricted worker edits to the transcript CLI and allow filename references in test fixtures.
+### Fixed
+
+- Show clipped read windows, provide recovery commands, and restore compacted steps on explicit pages. Preserve Git search patterns and make transcript command checks and denial messages consistent.
+- Ask for confirmation when the guard cannot load or crashes. Existing installs may show an unregistered hook in `npm run status` until you rerun setup.
+
 ## [2.2.3] - 2026-12-03
 
 ### Changed
