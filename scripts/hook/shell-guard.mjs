@@ -41,6 +41,7 @@ import {
   writeAtomicJson,
   updateSessionState,
   resolveHookPath,
+  hasDotDotTraversal,
   expandLeadingTilde,
   hasInlineTranscriptCoreInvocation,
   cleanFileToken,
@@ -57,6 +58,7 @@ import {
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
   isStepSpilloverPath,
+  validateSpilloverTarget,
   isExecutableScriptPath,
   matchTaskLogToken,
   extractTaskLogMatches,
@@ -250,7 +252,6 @@ const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "eval"])
 const CODE_INTERPRETERS = new Set(["python", "python2", "python3", "node", "perl", "ruby", "php", "pwsh", "powershell"]);
 
 const normalizeCmdName = (tok) => path.basename(String(tok || "").replace(/\\/g, "/")).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
-const hasDotDotTraversal = (s) => Boolean(s && typeof s === "string" && /(?:^|[\/\\])\.\.(?:$|[\/\\])/.test(s));
 const isUnquotedRedir = (t) => Boolean(t && !t.quoted && (REDIRECT_OP_REGEX.test(t.raw) || REDIRECT_ATTACHED_REGEX.test(t.raw)));
 
 function parseHeredocTag(cmd, pos) {
@@ -1834,7 +1835,8 @@ const RTK_READ_ALLOWED_LEVELS = new Set(["none", "minimal", "aggressive"]);
 
 function parseBoundedReadCommand(cmd, mode) {
   if (!cmd || typeof cmd !== "string") return null;
-  const tokens = tokenizeShellWords(cmd);
+  const words = tokenizeShellWordsDetailed(cmd);
+  const tokens = words.map((word) => word.value);
   if (tokens.length < 2) return null;
   let argStart = -1;
   if (mode === "rtk") {
@@ -1847,6 +1849,7 @@ function parseBoundedReadCommand(cmd, mode) {
   if (argStart === -1) return null;
 
   const operands = [];
+  let operandWord;
   const lineLimits = [];
   let hasInvalidBound = false;
   let hasDisallowedFlag = false;
@@ -1860,7 +1863,7 @@ function parseBoundedReadCommand(cmd, mode) {
   for (let i = argStart; i < tokens.length; i++) {
     const tok = tokens[i];
     if (!afterDD && tok === "--") { afterDD = true; continue; }
-    if (afterDD || !tok.startsWith("-") || tok === "-") { operands.push(tok); continue; }
+    if (afterDD || !tok.startsWith("-") || tok === "-") { operands.push(tok); operandWord = words[i]; continue; }
 
     if (mode === "rtk") {
       if (["--head-lines", "--tail-lines", "--max-lines", "-m"].includes(tok)) { if (i + 1 >= tokens.length) hasInvalidBound = true; else recordLimit(tokens[++i]); continue; }
@@ -1884,7 +1887,19 @@ function parseBoundedReadCommand(cmd, mode) {
       hasDisallowedFlag = true;
     }
   }
-  return { operands, hasSafeLineBound: lineLimits.length > 0 && !hasInvalidBound, hasDisallowedFlag };
+  return { operands, operandWord, hasSafeLineBound: lineLimits.length > 0 && !hasInvalidBound, hasDisallowedFlag };
+}
+
+function effectiveShellReadPath(word) {
+  if (!word) return "";
+  const { value, raw } = word;
+  const win = process.platform === "win32";
+  if (/['"$%!\x60\r\n]/.test(value) || (!win && raw.includes("\\"))) return "";
+  if (raw === '"' + value + '"' || raw === "'" + value + "'") return value.startsWith("~") ? "" : value;
+  if (raw !== value || /[\s\\*?[\]{}#<>&|;]/.test(value)) return "";
+  if (!value.startsWith("~")) return value;
+  const home = process.env.HOME;
+  return !win && value.startsWith("~/") && home && path.isAbsolute(home) ? home + value.slice(1) : "";
 }
 
 // ============================================================================
@@ -2427,12 +2442,16 @@ export async function handleRunCommand(ctx) {
 
     const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
     const isRestricted = Boolean(callerAccess.isRestrictedChild || !callerAccess.allowed || callerAccess.mode === "self-only");
+    let validatedSpillover;
 
     if (isSpillover) {
-      if (isCrossConversationTargetDenied(spilloverTok || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
-        respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's step spillover is prohibited under Parent Transcript Isolation." });
+      const supportedRead = rtk ? parsedEff : (isDegradedBoundedRead ? parsedDegraded : null);
+      if (supportedRead) {
+        const target = validateSpilloverTarget(effectiveShellReadPath(supportedRead.operandWord), convId, ctx, callerAccess);
+        if (!target.allowed) respond({ decision: "deny", reason: target.reason });
+        validatedSpillover = target.validatedPath;
       }
-      if (rtk ? !parsedEff : !isDegradedBoundedRead) {
+      if (!supportedRead) {
         respond({
           decision: "deny",
           reason: rtk
@@ -2460,8 +2479,11 @@ export async function handleRunCommand(ctx) {
     }
 
     if (parsedEff && !parsedEff.hasSafeLineBound) {
-      for (const tok of new Set([spilloverTok, taskMatch?.token, ...parsedEff.operands].filter(Boolean))) {
-        for (const statPath of resolveInternalReadStatPaths(tok, convId, ctx, taskMatch, isSpillover)) {
+      const statGroups = validatedSpillover ? [[validatedSpillover]] :
+        [...new Set([spilloverTok, taskMatch?.token, ...parsedEff.operands].filter(Boolean))]
+          .map((tok) => resolveInternalReadStatPaths(tok, convId, ctx, taskMatch, isSpillover));
+      for (const group of statGroups) {
+        for (const statPath of group) {
           try {
             const st = fs.statSync(statPath);
             if (st.isFile()) {

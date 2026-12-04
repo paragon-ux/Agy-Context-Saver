@@ -14,6 +14,7 @@ import {
   getProfileHomeDir,
   getBrainDir,
   getBrainDirs,
+  realOrNull,
   resolveRealOrAncestorPath,
   isContainedInDir,
   isContainedInAnyBrainDir,
@@ -162,6 +163,8 @@ export function updateSessionState(convId = "global", mutateFn, { updatePollTime
 export function resolveHookPath(p, cwd = "") {
   return p && typeof p === "string" ? (cwd ? path.resolve(cwd, p) : path.resolve(p)) : "";
 }
+
+export const hasDotDotTraversal = (s) => Boolean(typeof s === "string" && /(?:^|[\/\\])\.\.(?:$|[\/\\])/.test(s));
 
 export function expandLeadingTilde(p) {
   if (!p || typeof p !== "string") return "";
@@ -390,6 +393,48 @@ export function isCrossConversationTargetDenied(rawPath, convId = "global", ctx 
 export function isStepSpilloverPath(targetPath) {
   return Boolean(targetPath && typeof targetPath === "string" &&
     /(?:^|\/)\.system_generated\/steps\/\d+\/output\.txt$/i.test(cleanFileToken(targetPath).replace(/\\/g, "/")));
+}
+
+function resolveInternalOperand(rawPath, ctx) {
+  if (!rawPath || rawPath !== rawPath.trim() || /^~|[\0\r\n]/.test(rawPath) || hasDotDotTraversal(rawPath)) return "";
+  const win = process.platform === "win32";
+  const portable = win ? rawPath.replace(/\\/g, "/") : rawPath;
+  if ((!win && portable.includes("\\")) || portable.startsWith("//") ||
+      (win ? portable.replace(/^[a-z]:\//i, "/") : portable).includes(":")) return "";
+  if (path.isAbsolute(rawPath)) return !win || /^[a-z]:\//i.test(portable) ? path.normalize(rawPath) : "";
+  const { cwd, hasExplicitCwd } = ctx;
+  if (!hasExplicitCwd || hasDotDotTraversal(cwd) || (win && !/^[a-z]:[/\\]/i.test(cwd))) return "";
+  return resolveHookPath(rawPath, cwd);
+}
+
+function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
+  if (!effective || !isSafeSessionId(convId) || convId === "global") return {};
+  try {
+    const st = fs.lstatSync(effective);
+    if (!st.isFile()) return {};
+    for (let dir = path.dirname(effective); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+      if (fs.lstatSync(dir).isSymbolicLink()) return {};
+    }
+    const canonical = realOrNull(effective);
+    const roots = new Set(getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }).map(realOrNull).filter(Boolean));
+    const expected = path.join(convId, ownRelativePath);
+    const matches = canonical ? [...roots].filter((root) => path.relative(root, canonical) === expected) : [];
+    if (matches.length !== 1) return {};
+    return st.nlink === 1 ? { validatedPath: canonical } : { multiplyLinked: true };
+  } catch { return {}; }
+}
+
+export function validateSpilloverTarget(rawPath, convId, ctx, callerAccess) {
+  if (!callerAccess.isRestrictedChild && callerAccess.allowed && callerAccess.mode !== "self-only") return { allowed: true };
+  const effective = resolveInternalOperand(rawPath, ctx);
+  const step = effective.match(/(?:^|[/\\])\.system_generated[/\\]steps[/\\](\d+)[/\\]output\.txt$/)?.[1];
+  const { validatedPath, multiplyLinked } = step
+    ? verifyOwnInternalFile(effective, convId, ctx, path.join(".system_generated", "steps", step, "output.txt")) : {};
+  if (validatedPath) return { allowed: true, validatedPath };
+  const problem = multiplyLinked
+    ? "Multiply linked spillover file (nlink > 1) is prohibited"
+    : "Only a verified regular spillover file in the caller's own session may be read";
+  return { allowed: false, reason: "Antigravity Execution Governance: " + problem + " under Parent Transcript Isolation." };
 }
 
 function isInsideAntigravityBrainPath(targetPath, ctx = {}) {

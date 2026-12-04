@@ -3582,6 +3582,87 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
     );
     console.log("✓ IND-SEC-003 & IND-SEC-005: Cross-conversation spillover, task-log, and brain artifact isolation verified");
 
+    const ownDir = path.dirname(path.dirname(path.dirname(path.dirname(childOwnSpill))));
+    const spillRel = path.relative(ownDir, childOwnSpill);
+    const fixture = (base, step, content) => {
+      const file = path.join(base, ".system_generated", "steps", String(step), "output.txt");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (content !== undefined) fs.writeFileSync(file, content);
+      return file;
+    };
+    const lineBytes = (lines, bytes) => ("x\n").repeat(lines - 1) + "x".repeat(bytes - 2 * lines + 1) + "\n";
+    const equallyOwned = fixture(path.join(hermetic.profileDir, ".gemini", "antigravity-cli", "brain", isoChildDeny), 10, "other root\n");
+    const outside = fixture(w0Dir, 10, "outside\n");
+    const missing = fixture(ownDir, 11);
+    const nonRegular = fixture(ownDir, 12);
+    fs.mkdirSync(nonRegular);
+    const linked = fixture(ownDir, 13);
+    fs.linkSync(parentSpill, linked);
+    const linkFile = fixture(ownDir, 14);
+    fs.symlinkSync(parentSpill, linkFile, "file");
+    const linkStep = path.join(path.dirname(path.dirname(childOwnSpill)), "15");
+    const dirLinkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(path.dirname(parentSpill), linkStep, dirLinkType);
+    const linkSession = path.join(w0Dir, "linked-session");
+    fs.symlinkSync(path.dirname(path.dirname(path.dirname(path.dirname(parentSpill)))), linkSession, dirLinkType);
+
+    const noRtk = withEnvPath(path.join(w0Dir, "empty-path"));
+    const formatShellPath = (file) => process.platform === "win32" ? file.replace(/\\/g, "/") : file;
+    const readInternal = (reader, file, where = {}, bounds = {}) => {
+      const name = reader === "native" ? "read_file" : "run_command";
+      const args = reader === "native" ? { Path: file, ...bounds } : { CommandLine: `${reader} "${formatShellPath(file)}"` };
+      return runHook({ conversationId: isoChildDeny, ...where, toolCall: { name, args } },
+        /^(head|tail)\b/.test(reader) ? noRtk : process.env);
+    };
+    const slice = { StartLine: 1, EndLine: 50 };
+    for (const [file, where, expected] of [
+      [childOwnSpill, {}, "allow"], [equallyOwned, {}, "allow"], [spillRel, { cwd: ownDir }, "allow"],
+      [spillRel, {}, "deny"], [spillRel, { cwd: "." }, "deny"], [spillRel, { workspacePath: ownDir }, "deny"],
+      [childOwnSpill, { cwd: "." }, "allow"], [childOwnSpill, { workspacePath: ownDir }, "allow"],
+      [spillRel, { cwd: w0Dir }, "deny"], [outside, {}, "deny"], [missing, {}, "deny"],
+      [parentSpill, {}, "deny"], [path.join(isoParent, spillRel), { cwd: brainRoot }, "deny"],
+      [`steps/../${formatShellPath(spillRel)}`, { cwd: ownDir }, "deny"],
+      [childOwnSpill.replace(".system_generated", ".SYSTEM_GENERATED"), {}, "deny"],
+      [nonRegular, {}, "deny"], [linked, {}, "deny"], [linkFile, {}, "deny"],
+      [path.join(linkStep, "output.txt"), {}, "deny"], [path.join(linkSession, spillRel), {}, "deny"],
+      [`file://${formatShellPath(childOwnSpill)}`, {}, "deny"], [`~/${formatShellPath(spillRel)}`, { cwd: ownDir }, "deny"]
+    ]) {
+      for (const reader of ["native", "rtk read", "head -n 800", "tail -n 50"]) {
+        const res = readInternal(reader, file, where, slice);
+        assert.equal(res.decision, expected, `${reader} ${file} ${JSON.stringify(where)}: ${res.reason}`);
+        if (expected === "deny") assert.doesNotMatch(res.reason, /actual file:/);
+      }
+    }
+    assert.match(readInternal("native", linked).reason, /multiply linked/i);
+    const rewrite = readInternal("cat", childOwnSpill);
+    assert.equal(rewrite.decision, "allow");
+    assert.match(rewrite.overwrite.CommandLine, /\bread\b/);
+
+    for (const [idx, lines, bytes, nativeAllowed, rtkAllowed] of [
+      [20, 800, 8192, true, true], [21, 801, 8192, false, true],
+      [22, 100, 46080, true, true], [23, 100, 46081, false, false],
+      [24, 100, 46 * 1024, false, false], [25, 1326, 83 * 1024, false, false],
+      [26, 1, 46081, false, false]
+    ]) {
+      const file = fixture(ownDir, idx, lineBytes(lines, bytes));
+      assert.equal(readInternal("native", file).decision, nativeAllowed ? "allow" : "deny", `read_file: ${lines}L/${bytes}B`);
+      assert.equal(readInternal("rtk read", file).decision, rtkAllowed ? "allow" : "deny", `rtk read: ${lines}L/${bytes}B`);
+      for (const reader of ["native", "rtk read --tail-lines 800", "head -n 800", "tail -n 50"]) {
+        assert.equal(readInternal(reader, file, {}, slice).decision, "allow", `bounded ${reader}: ${lines}L/${bytes}B`);
+      }
+    }
+    fs.writeFileSync(childOwnTaskLog, lineBytes(801, 8192));
+    assert.equal(readInternal("native", childOwnTaskLog).decision, "deny");
+    for (const file of [childOwnSpill, parentSpill, childOwnTaskLog, parentTaskLog]) {
+      for (const reader of ["wc -l -c", "stat"]) assert.equal(readInternal(reader, file).decision, "deny");
+    }
+    for (const command of ["ln", "ln -s", "cp"]) {
+      const res = runHook({ conversationId: isoChildDeny, cwd: w0Dir, toolCall: {
+        name: "run_command", args: { CommandLine: `${command} "${formatShellPath(parentSpill)}" copy.txt` }
+      } });
+      assert.equal(res.decision, "deny", command);
+    }
+
     // L.4: FRIC-SEC-001 - Truncated >512 KiB Step 0 USER_INPUT top-level session stays exempt from another session's deny policy
     const bigUserConv = "conv-w0-big-step0";
     const bigUserLogs = path.join(brainRoot, bigUserConv, ".system_generated", "logs");

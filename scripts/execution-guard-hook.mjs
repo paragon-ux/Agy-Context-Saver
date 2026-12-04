@@ -112,6 +112,7 @@ try {
     args: toolCall.args || toolCall.arguments || {},
     convId: payload.conversationId || "global",
     cwd: typeof rawCwd === "string" ? rawCwd.trim() : "",
+    hasExplicitCwd: typeof payload.cwd === "string" && payload.cwd === payload.cwd.trim() && path.isAbsolute(payload.cwd),
     transcriptPath: typeof payload.transcriptPath === "string" ? payload.transcriptPath.trim() : ""
   };
 

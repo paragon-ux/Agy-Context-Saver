@@ -34,6 +34,7 @@ import {
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
   isStepSpilloverPath,
+  validateSpilloverTarget,
   matchTaskLogToken,
   getTaskState,
   resolveInternalReadStatPaths,
@@ -55,9 +56,9 @@ const MUTATION_PATH_KEYS = [
   "AbsolutePath", "absolutePath", "absolute_path", "FilePath", "filePath", "file_path"
 ];
 
-function collectPathAliases(args, keys, includeArrays = false) {
+function collectPathAliases(args, keys, includeArrays = false, preserveSpelling = false) {
   const seen = new Set();
-  const push = (v) => { if (typeof v === "string" && v.trim()) seen.add(v.trim()); };
+  const push = (v) => { if (typeof v === "string" && v.trim()) seen.add(preserveSpelling ? v : v.trim()); };
   for (const k of keys) push(args[k]);
   if (includeArrays) {
     for (const arr of [args.paths, args.Paths]) if (Array.isArray(arr)) arr.forEach(push);
@@ -306,7 +307,7 @@ export async function handleInspectionTool(ctx) {
   const isDiscoveryTool = toolName === "grep_search" || toolName === "find_by_name" || toolName === "list_dir";
   const isRecursiveDiscoveryTool = toolName === "grep_search" || toolName === "find_by_name";
 
-  const allCandidates = collectPathAliases(args, INSPECTION_PATH_KEYS, true);
+  const allCandidates = collectPathAliases(args, INSPECTION_PATH_KEYS, true, toolName === "read_file");
   if (allCandidates.length === 0 && isDiscoveryTool && cwd) allCandidates.push(cwd);
 
   const rawStart = args.StartLine !== undefined ? args.StartLine : (args.startLine !== undefined ? args.startLine : args.start_line);
@@ -321,9 +322,9 @@ export async function handleInspectionTool(ctx) {
     return Number.isInteger(s) && Number.isInteger(e) && s > 0 && e >= s && (e - s + 1) <= MAX_SPILLOVER_SLICE_LINES;
   })();
 
-  const canReadInternalFile = (cand, taskMatch, isSpillover) => {
+  const canReadInternalFile = (cand, taskMatch, isSpillover, validatedPath) => {
     if (toolName !== "read_file" || isSymlinkMaskedInternalPath(cand, cwd)) return false;
-    const statPaths = resolveInternalReadStatPaths(cand, convId, ctx, taskMatch, isSpillover);
+    const statPaths = validatedPath ? [validatedPath] : resolveInternalReadStatPaths(cand, convId, ctx, taskMatch, isSpillover);
     if (statPaths.some(hasInternalSymlinkSegment)) return false;
     if (isBoundedInternalSlice) return true;
     if (hasSliceParams || hasByteOffset) return false;
@@ -341,12 +342,11 @@ export async function handleInspectionTool(ctx) {
   // Checks 2a (step spillovers) & 2b (task logs) across EVERY candidate path
   for (const cand of allCandidates) {
     if (isStepSpilloverPath(cand) || expandAndResolvePathVariants(cand, cwd).some(isStepSpilloverPath)) {
-      if (isCrossConversationTargetDenied(cand, convId, ctx)) {
-        respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's step spillover is prohibited under Parent Transcript Isolation." });
-      }
-      if (canReadInternalFile(cand, null, true)) { safeHarborCandidates.add(cand); continue; }
+      const target = validateSpilloverTarget(cand, convId, ctx, evaluateCallerTranscriptAccess(convId, ctx));
+      if (!target.allowed) respond({ decision: "deny", reason: target.reason });
+      if (canReadInternalFile(cand, null, true, target.validatedPath)) { safeHarborCandidates.add(cand); continue; }
       const spillCmd = (await hasHostRtkAvailable())
-        ? (isOversizedInternalTarget(cand, convId, ctx, null, true) ? `'rtk read --tail-lines ${MAX_SPILLOVER_SLICE_LINES} ${cand}' (or '--head-lines ${MAX_SPILLOVER_SLICE_LINES}')` : `'rtk read ${cand}'`)
+        ? (isOversizedInternalTarget(target.validatedPath || cand, convId, ctx, null, true) ? `'rtk read --tail-lines ${MAX_SPILLOVER_SLICE_LINES} ${cand}' (or '--head-lines ${MAX_SPILLOVER_SLICE_LINES}')` : `'rtk read ${cand}'`)
         : `'tail -n ${MAX_SPILLOVER_SLICE_LINES} ${cand}' (or 'head -n ${MAX_SPILLOVER_SLICE_LINES} ${cand}')`;
       respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of step spillover via '${toolName}' is denied (omitted bounds auto-allow 'read_file' <= ${MAX_SMALL_AUTO_ALLOW_LINES} lines and <= 45 KiB). Pass a bounded slice ('StartLine' and 'EndLine', max ${MAX_SPILLOVER_SLICE_LINES} lines) to 'read_file' or run ${spillCmd} via run_command instead.` });
     }
