@@ -169,6 +169,23 @@ try {
     assert.equal(overview.status, 0, overview.stderr);
     assert.ok(overview.stdout.includes(`[Content Truncated; record also compacted upstream; ${recover(102)}]`));
     console.log("✓ Explicit pages restore compacted steps while the overview stays a preview");
+    const matches = Array.from({ length: 100 }, (_, step_index) => ({
+      step_index,
+      type: "PLANNER_RESPONSE",
+      content: body(4800) + `\ncontext before match\nverify marker ${step_index}\ncontext after match\n` + body(1400)
+    }));
+    writeSteps("transcript_full.jsonl", matches);
+    const snippets = runCli(["transcript", "query", "--id", id, "--mode", "full", "--limit", "100", "verify marker"]);
+    assert.equal(snippets.status, 0, snippets.stderr);
+    const shown = Number(snippets.stdout.match(/Matched Steps: 100 \(showing (\d+)\)/)?.[1]);
+    assert.ok(shown > 5, `expected more than 5 snippets, saw ${shown}`);
+    assert.equal([...snippets.stdout.matchAll(/context before match\nverify marker \d+\ncontext after match/g)].length, shown);
+    assert.match(snippets.stdout, /agy-context transcript step \d+ --id .*--field content --full/);
+    assert.match(snippets.stdout, /--end \d+/);
+    const regexSnippets = runCli(["transcript", "query", "--id", id, "--mode", "full", "VERIFY\\s+marker\\s+\\d+"]);
+    assert.equal(regexSnippets.status, 0, regexSnippets.stderr);
+    assert.match(regexSnippets.stdout, /context before match\nverify marker \d+\ncontext after match/);
+    console.log("✓ Inline queries show centered, pageable snippets for long matches");
   }
 
   // ==========================================================================
