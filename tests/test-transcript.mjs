@@ -4250,6 +4250,31 @@ try {
     assert.notEqual(stepBadMode.status, 0, "RUN-002 step --mode must fail fast");
     assert.match(stepBadMode.stderr, /Unknown flag/i);
 
+    const uuid = "cc327450-d125-4dd6-a122-015dfb93639f";
+    const replayLogs = path.join(brainDir, uuid, ".system_generated", "logs");
+    fs.mkdirSync(replayLogs, { recursive: true });
+    fs.writeFileSync(path.join(replayLogs, "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", content: `pattern ${uuid} current` },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "Reply" }
+    ].map((record) => JSON.stringify(record)).join("\n") + "\n");
+    const replayEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uuid };
+    for (const command of [["query", "--roles", "error", "--full", uuid], ...["query", "grep", "search", "find"].map((sub) => [sub, uuid])]) {
+      const result = runCli(["transcript", ...command], replayEnv);
+      assert.notEqual(result.status, 0, command.join(" "));
+      assert.match(result.stderr, /Ambiguous positional UUID.*--id <uuid>.*--query <uuid>/);
+    }
+    for (const [command, matched] of [
+      [["query", "--query", uuid], 1], [["query", "--id", uuid, "--roles", "error"], 0],
+      [["query", "pattern", uuid], 1], [["query", uuid, "--id", "current"], 1],
+      [["query", "current"], 1], [["outline", uuid], 2]
+    ]) {
+      const result = runCli(["transcript", ...command, "--json"], replayEnv);
+      assert.equal(result.status, 0, result.stderr);
+      const data = JSON.parse(result.stdout);
+      assert.equal(data.convId, uuid);
+      assert.equal(data.matchedCount, matched, command.join(" "));
+    }
+
     // RUN-003: access rejects conflicting --status + mutation flags, and isStatusOnly checks denyChildren/ttl
     for (const conflictArgs of [["--status", "--ttl", "60"], ["--status", "--deny-children"], ["--status", "--off"]]) {
       const conflictRes = runCli(["transcript", "access", ...conflictArgs]);

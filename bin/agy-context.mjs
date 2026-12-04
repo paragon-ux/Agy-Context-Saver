@@ -40,6 +40,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const pkgPath = path.resolve(__dirname, "../package.json");
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 process.stdout.on("error", (err) => {
   if (err?.code === "EPIPE" || (err?.code === "ENOTCONN" && err.syscall === "write")) process.exit(0);
@@ -89,11 +90,15 @@ Run 'agy-context <command> --help' or 'agy-context transcript <subcommand> --hel
 }
 
 const COMMON_DEEP_OPTS = [
-  "  --full                 Opt into 512 KB deep output tier",
+  "  --full                 Raise the ACS output ceiling to 512 KB (default: 9.2 KB compact, 45 KB step)",
   "  --max-chars <N>        Override UTF-8 output budget (up to 524288 bytes)",
   "  --out, --output <path> Write output to a safe .md/.json/.txt file",
   "  --file <path>          Explicit transcript .jsonl path inside Antigravity brain roots",
-  "  --json                 Emit structured JSON output"
+  "  --json                 Emit structured JSON output",
+  "",
+  "Antigravity can truncate run_command stdout around 10 KiB, including --full output.",
+  "Pipes see only emitted stdout. '| rg' can hide the clamp footer. For complete coverage,",
+  "use bounded ranges with --full and verify returned steps against expected counts."
 ];
 
 const HELP_ALIASES = {
@@ -132,10 +137,11 @@ const SUBCOMMAND_HELP = {
       "  --outline, --summary   Delegate to 1-line-per-step outline (accepts --start, --end)",
       "  --include-tools        Include tool names/args in outline mode",
       "  --full-args            Show untruncated tool arguments in outline mode",
-      "  --include-thinking     Include model thinking blocks",
+      "  --include-thinking     Include model thinking blocks in targeted ranges",
       ...COMMON_DEEP_OPTS
     ],
-    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50"]
+    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50 --full"],
+    footer: "Avoid full-session --outline --include-tools --full and --include-thinking on large transcripts."
   },
   query: {
     title: "transcript query (grep, search, find, tools, outline, summary)",
@@ -156,9 +162,10 @@ const SUBCOMMAND_HELP = {
       ...COMMON_DEEP_OPTS
     ],
     examples: [
-      'agy-context transcript grep "verification failed" --limit 5',
+      'agy-context transcript query --roles error --start 0 --end 50 --full',
       'agy-context transcript tools "run_command" --field tool_args:CommandLine'
-    ]
+    ],
+    footer: "Avoid --include-thinking across a full session.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
@@ -175,7 +182,7 @@ const SUBCOMMAND_HELP = {
       ...COMMON_DEEP_OPTS
     ],
     examples: [
-      "agy-context transcript step 10..15 --field content --tail 40",
+      "agy-context transcript step 42 --field tool_args:Content --full --line-start 174 --line-end 230",
       "agy-context transcript step --step 42 --full --out ./step-42.md"
     ]
   },
@@ -192,7 +199,8 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript health",
       "agy-context transcript stats --parent current --json",
       "agy-context transcript info --id <uuid1>,<uuid2> --json"
-    ]
+    ],
+    footer: "For large cohorts, pipe --json to jq to select fields, filter sessions, or slice the sessions array."
   },
   list: {
     title: "transcript list (alias: ls)",
@@ -203,7 +211,8 @@ const SUBCOMMAND_HELP = {
       "  --lineage              Include sessionKind, stepCount, parentConvId, and @rosterName",
       "  --json                 Emit structured JSON output"
     ],
-    examples: ["agy-context transcript list --limit 5", "agy-context transcript ls --parent current --lineage --json"]
+    examples: ["agy-context transcript list --limit 5", "agy-context transcript ls --parent current --lineage --json"],
+    footer: "For large cohorts, pipe --json to jq to select fields, filter sessions, or slice the conversations array."
   },
   export: {
     title: "transcript export (alias: dump)",
@@ -699,6 +708,9 @@ const TRANSCRIPT_HANDLERS = {
       values: ["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"]
     });
     const isOutlineSub = sub === "outline" || sub === "summary";
+    if (["query", "grep", "search", "find"].includes(sub) && opts.query === undefined && opts.id === undefined && positional.length === 1 && STRICT_UUID_RE.test(positional[0])) {
+      throw new Error(`Ambiguous positional UUID '${positional[0]}' for 'transcript ${sub}': pass '--id <uuid>' to inspect that conversation, or '--query <uuid>' to search for that UUID text.`);
+    }
     if (sub === "grep" || sub === "search" || sub === "find") opts["include-tools"] = true;
     if (sub === "tools" || isOutlineSub) {
       if (sub === "tools") {

@@ -37,8 +37,8 @@ import {
   validateSpilloverTarget,
   matchTaskLogToken,
   getTaskState,
+  verifyCompletedTaskLog,
   resolveInternalReadStatPaths,
-  isOversizedInternalTarget,
   buildInternalStateToolDenial
 } from "./common.mjs";
 
@@ -212,7 +212,7 @@ function hasInternalSymlinkSegment(statPath) {
   return false;
 }
 
-function getFileMetrics(filePath, cwd = "", { followSymlinks = true } = {}) {
+function getFileMetrics(filePath, cwd = "", { followSymlinks = true, verified = false } = {}) {
   if (!filePath || typeof filePath !== "string") return null;
   try {
     const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(filePath)), cwd);
@@ -222,11 +222,13 @@ function getFileMetrics(filePath, cwd = "", { followSymlinks = true } = {}) {
       try { fs.lstatSync(resolved); dangling = true; } catch {}
       return !dangling && fs.existsSync(path.dirname(resolved)) ? { exists: false, bytes: 0, lineCount: 0, oversized: false } : null;
     }
-    const opened = openRegularFile(resolved, { followSymlinks });
+    const opened = openRegularFile(resolved, { followSymlinks, expectedPath: verified ? filePath : undefined });
     if (!opened) return null;
     try {
+      if (verified && opened.stat.nlink !== 1n) return null;
       const buf = readBoundedFile(opened, MAX_LINE_COUNT_SCAN_BYTES);
       const bytes = buf.length;
+      if (verified && BigInt(bytes) !== opened.stat.size) return null;
       if (bytes === 0) return { exists: true, bytes: 0, lineCount: 0, oversized: false };
       let nlCount = 0;
       for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) nlCount++;
@@ -234,10 +236,26 @@ function getFileMetrics(filePath, cwd = "", { followSymlinks = true } = {}) {
       return { exists: true, bytes, lineCount, oversized: bytes > MAX_FULL_FILE_BYTES };
     } catch (err) {
       if (err.code !== "EFBIG") return null;
-      const bytes = Math.max(Number(opened.stat.size), MAX_LINE_COUNT_SCAN_BYTES + 1);
+      const statBytes = Number(opened.stat.size);
+      if (verified && statBytes <= MAX_LINE_COUNT_SCAN_BYTES) return null;
+      const bytes = Math.max(statBytes, MAX_LINE_COUNT_SCAN_BYTES + 1);
       return { exists: true, bytes, lineCount: null, oversized: true };
     } finally { fs.closeSync(opened.fd); }
   } catch { return null; }
+}
+
+function internalSizeTag(validatedPath) {
+  const metrics = getFileMetrics(validatedPath, "", { followSymlinks: false, verified: true });
+  if (!metrics?.exists) return "";
+  const { lineCount, bytes } = metrics;
+  const limits = [
+    lineCount > MAX_SMALL_AUTO_ALLOW_LINES ? `${MAX_SMALL_AUTO_ALLOW_LINES} lines` : "",
+    bytes > MAX_SMALL_AUTO_ALLOW_BYTES ? "45 KiB" : ""
+  ].filter(Boolean);
+  if (!limits.length) return "";
+  const kib = `${bytes / 1024} KiB`;
+  const actual = lineCount === null ? `${kib}, lines unknown` : `${lineCount} lines, ${kib}`;
+  return ` (actual file: ${actual}). Exceeds ${limits.join(" and ")}`;
 }
 
 async function hasHostRtkAvailable() {
@@ -314,6 +332,7 @@ export async function handleInspectionTool(ctx) {
   const rawEnd = args.EndLine !== undefined ? args.EndLine : (args.endLine !== undefined ? args.endLine : args.end_line);
   const hasByteOffset = args.ByteOffset !== undefined || args.byteOffset !== undefined || args.byte_offset !== undefined;
   const hasSliceParams = rawStart !== undefined || rawEnd !== undefined;
+  const omittedBounds = toolName === "read_file" && !hasSliceParams && !hasByteOffset;
 
   const isBoundedInternalSlice = (() => {
     if (toolName !== "read_file" || rawStart === undefined || rawEnd === undefined) return false;
@@ -327,7 +346,7 @@ export async function handleInspectionTool(ctx) {
     const statPaths = validatedPath ? [validatedPath] : resolveInternalReadStatPaths(cand, convId, ctx, taskMatch, isSpillover);
     if (statPaths.some(hasInternalSymlinkSegment)) return false;
     if (isBoundedInternalSlice) return true;
-    if (hasSliceParams || hasByteOffset) return false;
+    if (!omittedBounds) return false;
     for (const statPath of statPaths) {
       const m = getFileMetrics(statPath, "", { followSymlinks: false });
       if (m?.exists) {
@@ -338,17 +357,24 @@ export async function handleInspectionTool(ctx) {
   };
 
   const safeHarborCandidates = new Set();
+  const denyInternalRead = async (kind, pathForMetrics) => {
+    const tag = pathForMetrics ? internalSizeTag(pathForMetrics) : "";
+    const bound = MAX_SPILLOVER_SLICE_LINES;
+    const cmd = (await hasHostRtkAvailable())
+      ? `'rtk read --tail-lines ${bound} <path>' or 'rtk read --head-lines ${bound} <path>'`
+      : `'tail -n ${bound} <path>' or 'head -n ${bound} <path>'`;
+    respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of ${kind} via '${toolName}' is denied${tag}. Pass a bounded slice ('StartLine' and 'EndLine', max ${bound} lines) to 'read_file' or run ${cmd} via run_command.` });
+  };
 
   // Checks 2a (step spillovers) & 2b (task logs) across EVERY candidate path
   for (const cand of allCandidates) {
     if (isStepSpilloverPath(cand) || expandAndResolvePathVariants(cand, cwd).some(isStepSpilloverPath)) {
-      const target = validateSpilloverTarget(cand, convId, ctx, evaluateCallerTranscriptAccess(convId, ctx));
+      const access = evaluateCallerTranscriptAccess(convId, ctx);
+      const target = validateSpilloverTarget(cand, convId, ctx, access);
       if (!target.allowed) respond({ decision: "deny", reason: target.reason });
-      if (canReadInternalFile(cand, null, true, target.validatedPath)) { safeHarborCandidates.add(cand); continue; }
-      const spillCmd = (await hasHostRtkAvailable())
-        ? (isOversizedInternalTarget(target.validatedPath || cand, convId, ctx, null, true) ? `'rtk read --tail-lines ${MAX_SPILLOVER_SLICE_LINES} ${cand}' (or '--head-lines ${MAX_SPILLOVER_SLICE_LINES}')` : `'rtk read ${cand}'`)
-        : `'tail -n ${MAX_SPILLOVER_SLICE_LINES} ${cand}' (or 'head -n ${MAX_SPILLOVER_SLICE_LINES} ${cand}')`;
-      respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of step spillover via '${toolName}' is denied (omitted bounds auto-allow 'read_file' <= ${MAX_SMALL_AUTO_ALLOW_LINES} lines and <= 45 KiB). Pass a bounded slice ('StartLine' and 'EndLine', max ${MAX_SPILLOVER_SLICE_LINES} lines) to 'read_file' or run ${spillCmd} via run_command instead.` });
+      const restrictedPath = access.isRestrictedChild || !access.allowed || access.mode === "self-only" ? target.validatedPath : undefined;
+      if (canReadInternalFile(cand, null, true, restrictedPath)) { safeHarborCandidates.add(cand); continue; }
+      await denyInternalRead("step spillover", omittedBounds ? target.validatedPath : null);
     }
 
     const taskMatch = matchTaskLogToken(cand, convId, ctx);
@@ -363,10 +389,8 @@ export async function handleInspectionTool(ctx) {
       }
       if (state === "COMPLETED") {
         if (canReadInternalFile(cand, taskMatch, false)) { safeHarborCandidates.add(cand); continue; }
-        const taskCmd = (await hasHostRtkAvailable())
-          ? (isOversizedInternalTarget(cand, convId, ctx, taskMatch, false) ? `'rtk read --tail-lines ${MAX_SPILLOVER_SLICE_LINES} ${cand}' (or '--head-lines ${MAX_SPILLOVER_SLICE_LINES}')` : `'rtk read ${cand}'`)
-          : `'tail -n ${MAX_SPILLOVER_SLICE_LINES} ${cand}' (or 'head -n ${MAX_SPILLOVER_SLICE_LINES} ${cand}')`;
-        respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of completed task logs via '${toolName}' is denied (omitted bounds auto-allow 'read_file' <= ${MAX_SMALL_AUTO_ALLOW_LINES} lines and <= 45 KiB). Pass a bounded slice ('StartLine' and 'EndLine', max ${MAX_SPILLOVER_SLICE_LINES} lines) to 'read_file' or run ${taskCmd} via run_command instead.` });
+        const pathForMetrics = omittedBounds ? await verifyCompletedTaskLog(cand, taskMatch, convId, ctx) : null;
+        await denyInternalRead("completed task logs", pathForMetrics);
       }
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct access to internal Antigravity execution state (.system_generated/tasks) is strictly prohibited to prevent polling loops. Rely on native Reactive Wakeup (<SYSTEM_MESSAGE>) upon completion." });
     }

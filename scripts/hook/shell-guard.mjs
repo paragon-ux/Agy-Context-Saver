@@ -1108,18 +1108,25 @@ function canCallerMutateTranscriptAccess(convId, ctx = {}) {
   return isTopLevelUnrestrictedSession(convId, lineage, evaluateCallerTranscriptAccess(convId, ctx));
 }
 
+const TRANSCRIPT_VALUE_FLAGS = {
+  read: new Set(["id", "mode", "last-turns", "last", "tail", "offset", "limit", "start", "end", "max-chars", "out", "output", "file"]),
+  query: new Set(["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"]),
+  step: new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]),
+  health: new Set(["id", "parent", "file"]),
+  list: new Set(["limit", "parent"]),
+  export: new Set(["id", "parent", "start", "end", "limit", "max-chars", "out", "output", "file"])
+};
+const KNOWN_TRANSCRIPT_VALUE_FLAGS = new Set(Object.values(TRANSCRIPT_VALUE_FLAGS).flatMap((flags) => [...flags]));
+const TRANSCRIPT_VALUE_FAMILY = {
+  grep: "query", search: "query", find: "query", tools: "query", outline: "query", summary: "query",
+  stats: "health", info: "health", ls: "list", dump: "export"
+};
+const POSITIONAL_QUERY_SUBS = new Set(["query", "grep", "search", "find"]);
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
-  const valueFlags = ["query", "grep", "search", "find", "tools"].includes(sub)
-    ? new Set(["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"])
-    : sub === "step"
-      ? new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"])
-      : ["health", "stats", "info"].includes(sub)
-        ? new Set(["id", "parent", "file"])
-        : ["list", "ls"].includes(sub)
-          ? new Set(["limit", "parent"])
-          : ["export", "dump"].includes(sub)
-            ? new Set(["id", "parent", "start", "end", "limit", "max-chars", "out", "output", "file"])
-            : new Set(["id", "query", "roles", "field", "mode", "last-turns", "last", "tail", "offset", "limit", "start", "end", "max-chars", "out", "output", "file"]);
+  const family = TRANSCRIPT_VALUE_FAMILY[sub] ?? sub;
+  const valueFlags = TRANSCRIPT_VALUE_FLAGS[family];
 
   const opts = {};
   const idValues = [];
@@ -1136,7 +1143,15 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
       sanitized = eq === -1 ? true : tok.slice(eq + 1) === "true";
       continue;
     }
-    if (!valueFlags.has(key)) continue;
+    if (!valueFlags.has(key)) {
+      if (!KNOWN_TRANSCRIPT_VALUE_FLAGS.has(key)) continue;
+      const error = `Antigravity Execution Governance: Flag '--${key}' is not supported on 'agy-context transcript ${sub}'`;
+      if ((family === "list" || family === "health") && (key === "out" || key === "output")) {
+        return { error: error + ". Pipe to 'jq'/'head' (or use '--out' on outline/query/read/step)." };
+      }
+      if (sub === "step" && key === "mode") return { error: error + " ('step' always loads full step records)." };
+      return { error: error + "." };
+    }
     const val = eq === -1 ? (i + 1 < restTokens.length ? restTokens[++i] : null) : tok.slice(eq + 1);
     if (val === null) continue;
     if (key === "id") String(val).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
@@ -1146,7 +1161,10 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
 
   const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
   const pos = [...positionals];
-  if (["query", "grep", "search", "find", "tools"].includes(sub)) {
+  if (POSITIONAL_QUERY_SUBS.has(sub) && opts.query === undefined && opts.id === undefined && pos.length === 1 && STRICT_UUID_RE.test(pos[0])) {
+    return { error: `Ambiguous positional UUID '${pos[0]}' for 'transcript ${sub}': pass '--id <uuid>' to inspect that conversation, or '--query <uuid>' to search for that UUID text.` };
+  }
+  if (POSITIONAL_QUERY_SUBS.has(sub) || sub === "tools") {
     if (opts.query === undefined && pos.length) opts.query = pos.shift();
     if (opts.id === undefined && pos.length) { opts.id = pos.shift(); idValues.push(opts.id); }
   } else if (sub === "step") {
@@ -1412,7 +1430,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   const seg0CleanDetailed = !seg.hasRedirect ? getSegTokens(seg) : filterAllowedStderrRedirects(getSegTokens(seg));
   const hasValidPipeline = totalSegs === 1 || (totalSegs <= 7 && (isReadSub || isHelpSub) && segments.slice(1).every(isSafeReadOnlyTranscriptFilterSegment));
   if (segIndex !== 0 || !hasValidPipeline || (seg.leadingSep && seg.leadingSep !== "\n") || hadWrapper || hasNodeFlags || invalidBinaryPath || !seg0CleanDetailed || seg.hasHeredoc || seg.hasSubshell) {
-    return fail(`Antigravity Execution Governance: 'agy-context transcript' access to .system_generated must be a single unchained command or piped strictly to read-only stdin filters (${TRANSCRIPT_FILTER_LABEL}; no &&, ;, write redirects, file operands, wrappers, env prefixes, node flags, heredocs, or subshells). Use: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.`);
+    return fail(`Antigravity Execution Governance: 'agy-context transcript' access to .system_generated must be a single unchained command or piped strictly to read-only stdin filters (${TRANSCRIPT_FILTER_LABEL}; no &&, ;, ||, write redirects, file operands, wrappers, env prefixes, node flags, heredocs, or subshells). Use: 'list --parent <uuid>'/'health --parent <uuid> or --id u1,u2' with --json, then parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.`);
   }
   const tokens = seg.hasRedirect ? seg0CleanDetailed.map((t) => t.value) : match.tokens;
   if (!isKnownSubcommand) {
@@ -2449,7 +2467,7 @@ export async function handleRunCommand(ctx) {
       if (supportedRead) {
         const target = validateSpilloverTarget(effectiveShellReadPath(supportedRead.operandWord), convId, ctx, callerAccess);
         if (!target.allowed) respond({ decision: "deny", reason: target.reason });
-        validatedSpillover = target.validatedPath;
+        if (isRestricted) validatedSpillover = target.validatedPath;
       }
       if (!supportedRead) {
         respond({
@@ -2488,10 +2506,9 @@ export async function handleRunCommand(ctx) {
             const st = fs.statSync(statPath);
             if (st.isFile()) {
               if (st.size > MAX_FULL_FILE_BYTES) {
-                const kib = (st.size / 1024).toFixed(1);
                 respond({
                   decision: "deny",
-                  reason: `Antigravity Execution Governance: Unbounded 'rtk read' on >45 KiB spillover/task log (${kib} KiB) is denied to prevent cascading spillovers. Pass '--head-lines ${MAX_SPILLOVER_SLICE_LINES}' or '--tail-lines ${MAX_SPILLOVER_SLICE_LINES}' explicitly${isSpillover && !taskMatch ? ` (or use bounded 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines)` : ""} instead.`
+                  reason: `Antigravity Execution Governance: Unbounded 'rtk read' on >45 KiB spillover/task log is denied to prevent cascading spillovers. Pass '--head-lines ${MAX_SPILLOVER_SLICE_LINES}' or '--tail-lines ${MAX_SPILLOVER_SLICE_LINES}' explicitly${isSpillover && !taskMatch ? ` (or use bounded 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines)` : ""} instead.`
                 });
               }
               break;

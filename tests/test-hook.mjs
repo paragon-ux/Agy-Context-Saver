@@ -3663,6 +3663,110 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
       assert.equal(res.decision, "deny", command);
     }
 
+    for (const [step, actual, limits] of [
+      [21, "801 lines, 8 KiB", "800 lines"],
+      [24, "100 lines, 46 KiB", "45 KiB"],
+      [25, "1326 lines, 83 KiB", "800 lines and 45 KiB"],
+      [27, "1057.5 KiB, lines unknown", "45 KiB"]
+    ]) {
+      const file = fixture(ownDir, step, step === 27 ? lineBytes(801, 1057.5 * 1024) : undefined);
+      const res = readInternal("native", file);
+      assert.equal(res.decision, "deny");
+      assert.ok(res.reason.includes(`(actual file: ${actual}). Exceeds ${limits}.`), res.reason);
+    }
+    const taskDir = path.dirname(childOwnTaskLog);
+    const taskRecord = (content, type = "SYSTEM_MESSAGE") => JSON.stringify({ step_index: 2, type, content });
+    const ownerTranscript = path.join(ownDir, ".system_generated", "logs", "transcript.jsonl");
+    const terminal = (owner, id) => `Task id "${owner}/${id}" finished with result:\nOK`;
+    fs.appendFileSync(ownerTranscript, [
+      taskRecord(`Task "${isoChildDeny}/task-cancel" cancelled.`),
+      taskRecord(`"${terminal(isoChildDeny, "task-quoted")}"`),
+      taskRecord(terminal(isoChildDeny, "task-model"), "PLANNER_RESPONSE"),
+      taskRecord(terminal(isoParent, "task-other-owner")),
+      taskRecord(`TimerCondition="${isoChildDeny}/task-own1"`, "PLANNER_RESPONSE"),
+      taskRecord(`Background task id: ${isoChildDeny}/task-timer\nTask Description: Timer: 45s`, "GENERIC")
+    ].join("\n") + "\n");
+    for (const [task, reportMetrics] of [
+      ["task-own1", true], ["task-cancel", true], ["task-quiet", false], ["task-quoted", false],
+      ["task-model", false], ["task-other-owner", false], ["task-timer", false]
+    ]) {
+      const file = path.join(taskDir, task + ".log");
+      const denials = [];
+      for (const [lines, bytes, limits] of [[801, 8192, "800 lines"], [100, 46 * 1024, "45 KiB"]]) {
+        fs.writeFileSync(file, lineBytes(lines, bytes));
+        if (task === "task-quiet") fs.utimesSync(file, new Date(0), new Date(0));
+        const denied = readInternal("native", file);
+        assert.equal(denied.decision, "deny", task);
+        assert.match(denied.reason, /completed task logs.*Pass a bounded slice.*--tail-lines 800/, task);
+        if (reportMetrics) {
+          assert.ok(denied.reason.includes(`(actual file: ${lines} lines, ${bytes / 1024} KiB). Exceeds ${limits}.`), denied.reason);
+        } else {
+          assert.doesNotMatch(denied.reason, /actual file:|Exceeds|\bKiB\b/);
+          denials.push(denied.reason);
+        }
+      }
+      if (!reportMetrics) assert.equal(denials[0], denials[1], task);
+    }
+    const running = path.join(taskDir, "task-metrics-running.log");
+    fs.writeFileSync(running, lineBytes(801, 46 * 1024));
+    const runningDeny = readInternal("native", running);
+    assert.equal(runningDeny.decision, "deny");
+    assert.match(runningDeny.reason, /Pure Yield/);
+    assert.doesNotMatch(runningDeny.reason, /actual file:|KiB|bounded slice/);
+    const foreign = readInternal("native", parentTaskLog);
+    assert.equal(foreign.decision, "deny");
+    assert.equal(foreign.reason, "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation.");
+
+    const uuid = "5acc4f8a-13a4-4a0f-9b15-cc8fcaf6340b";
+    const replay = (command, conversationId = isoParent) => runHook({
+      cwd: w0Dir, conversationId, toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript " + command } }
+    });
+    for (const [cmd, flag] of [
+      [`list --parent ${uuid} --json --out scratch/x.json`, "out"], ["list --out=scratch/x.json", "out"],
+      ["ls --output scratch/x.json", "output"], ["health --out scratch/x.json", "out"],
+      ["stats --output=scratch/x.json", "output"], ["info --out scratch/x.json", "out"],
+      [`step 1112,1323,1405 ${uuid} --mode compact --full`, "mode"], ["step 42 --mode=compact", "mode"],
+      [`read ${uuid} --roles error`, "roles"], [`outline ${uuid} --offset 10`, "offset"],
+      [`summary ${uuid} --offset=10`, "offset"], [`list --id ${uuid}`, "id"]
+    ]) {
+      const denied = replay(cmd);
+      assert.equal(denied.decision, "deny", cmd);
+      assert.ok(denied.reason.includes(`Flag '--${flag}' is not supported`), denied.reason);
+      assert.doesNotMatch(denied.reason, /Unexpected positional arguments/);
+      if (flag === "mode") assert.match(denied.reason, /'step' always loads full step records/);
+      if (flag === "out" || flag === "output") assert.match(denied.reason, /Pipe to 'jq'\/'head'/);
+    }
+    for (const command of [`query --roles error --full ${uuid}`, ...["query", "grep", "search", "find"].map((sub) => `${sub} ${uuid}`)]) {
+      const denied = replay(command);
+      assert.equal(denied.decision, "deny", command);
+      assert.match(denied.reason, /Ambiguous positional UUID.*--id <uuid>.*--query <uuid>/);
+      assert.equal(denied.overwrite, undefined);
+    }
+    for (const command of [
+      `query --query ${uuid}`, `query --id ${uuid} --roles error`, `query "pattern" ${uuid}`,
+      `query ${uuid} --id current`, "query current", `tools ${uuid}`, `outline ${uuid}`,
+      `outline ${uuid} --roles error --mode full`, `read ${uuid} --offset 10`,
+      `step 134 ${uuid} --field tool_args:Content --full | tail -n +174 | head -n 57`,
+      `outline ${uuid} | wc -l -c`
+    ]) {
+      const allowed = replay(command);
+      assert.equal(allowed.decision, "allow", allowed.reason || command);
+    }
+    const explicitForeign = replay(`query --id ${uuid} --roles error`, isoChildSelf);
+    assert.equal(explicitForeign.decision, "deny");
+    assert.match(explicitForeign.reason, /self-only/);
+
+    for (const command of [
+      `step 138 ${uuid} --field tool_calls --full --json | jq '.data' 2>&1 || true`,
+      `step 134 ${uuid} --field tool_calls --full --json | jq -r '.data[2].args.Content' | sed -n '174,230p'`
+    ]) {
+      const denied = replay(command);
+      assert.equal(denied.decision, "deny", command);
+      for (const hint of ["no &&, ;, ||", "| tail -n +A | head -n N", "--field tool_args:<Key> --full --line-start N --line-end M"]) {
+        assert.ok(denied.reason.includes(hint), denied.reason);
+      }
+    }
+
     // L.4: FRIC-SEC-001 - Truncated >512 KiB Step 0 USER_INPUT top-level session stays exempt from another session's deny policy
     const bigUserConv = "conv-w0-big-step0";
     const bigUserLogs = path.join(brainRoot, bigUserConv, ".system_generated", "logs");

@@ -2,6 +2,10 @@
 
 Run `agy-context` via `run_command` (`~/.gemini/antigravity/bin/agy-context`). Invoke `agy-context transcript ...` without `&&`, `||`, `;`, write redirects, or subshells. To avoid `run_command`'s `~10 KiB` middle-truncation: (1) pipe through stdin-only read-only filters (`| rg`, `| grep`, `| head`, `| tail`, `| jq`, `| wc`, `| cut`, `| sort`, `| uniq`, `| tr`, plus `2>/dev/null`) to keep batch queries `< 10 KiB` inline with zero spillover; (2) if a `10-45 KiB` command spills to `.system_generated/steps/<step>/output.txt`, inspect `output.txt` directly with `read_file` (omitted bounds when `<= 800` lines and `<= 45 KiB`, or `<= 800`-line slices above that); and (3) reserve `--out <path>` (prints `lineCount` and `bytesWritten`) mainly for `> 45 KiB` extractions.
 
+ACS limits compact output to 9.2 KB by default and step output to 45 KB. `--full` raises the ceiling to 512 KB. Antigravity can still truncate `run_command` stdout around 10 KiB, including `--full` output.
+
+Filters such as `| rg` and `| wc` only see emitted stdout. `| rg` can drop the ACS truncation footer. For complete coverage, retrieve bounded ranges with `--full` and verify the returned steps against expected counts. Use `| tail -n +A | head -n N` to retain N emitted lines starting at A.
+
 ## 1. `agy-context transcript health` (aliases: `stats`, `info`)
 Checks turn counts, step counts, raw transcript size, RTK status, and busy-polling events for a single session, comma-separated/repeatable `--id` list, or an entire parent cohort via `--parent <uuid|current>`.
 ```bash
@@ -14,18 +18,20 @@ Streams recent conversation turns in Markdown (default ~`9.2 KB` inline ceiling 
 agy-context transcript read [<id>] [--id <conv>] [--mode compact|full] [--last-turns N] [--offset N] [--limit N] [--outline] [--include-thinking] [--full] [--max-chars N] [--out <path>] [--json] [--file <path>]
 ```
 
+For large transcripts, bound the outline with `read --outline --start N --end M --full` or select records with `query --roles error`. Avoid full-session `--outline --include-tools --full` exports and full-session `--include-thinking`. Search existing exports with `rg` to read only the relevant sections.
+
 ## 3. `agy-context transcript query` (aliases: `grep`, `search`, `find`, `tools`, `outline`, `summary`)
 Searches conversation transcripts by regex or substring with automatic dereferencing of truncated fields, role filtering (`user`, `assistant`, `subagent`, `tool`, `generic`, `system`, `error`, `all`), and `--full-args` / `--field` projection. Default inline outputs stay within ~`9.2 KB` (with `--summary` defaulting to `100` steps, `date=YYYY-MM-DD UTC` header compaction, duplicate tool collapse `(xN)`, boilerplate stripping with `[spill: steps/<N>]`, and compact `{ step_index, type, role, created_at, status, summary }` items on `--summary`/`outline --json`); `--full` uses a `512 KB` ceiling and defaults to `500` steps. `--out` uses the same byte ceiling and `--max-chars` sets a specific ceiling (keeping `--summary`/`outline` lines compact and `LARGE_BODY_ARG_KEYS` summarized unless `--full-args` is also passed). The `tools` alias defaults to `--roles assistant --field tool_args --include-tools`, and `outline` / `summary` map to `query --summary --include-tools`. These aliases and `read --outline` default to 500 steps, or 2,000 with `--full` or `--out`.
 - **Recommended batched forensic workflow**:
   1. **Cohort discovery & metrics**: `agy-context transcript list --parent <uuid> --lineage` and `agy-context transcript health --parent <uuid> --json` (or `--id <u1,u2,...> --json`)
-  2. **Batched `--full` audit (one parallel turn across sessions)**: Pipe `agy-context transcript outline --id <conv> --full | rg "DENIED|ERROR"` (or `| tail -n 80`) to stay `< 10 KiB` inline; read `output.txt` with `read_file` if a `10-45 KiB` command spills (`<= 800` lines and `<= 45 KiB` needs no bounds); or pass `--full --out <path>` for `> 45 KiB` extractions (`lineCount` + `bytesWritten` for parallel `<= 800L` `read_file` slices)
+  2. **Batched `--full` audit (one parallel turn across sessions)**: Use `agy-context transcript outline --id <conv> --roles error --start N --end M --full` for a bounded step range. If a command spills, read `output.txt` with `read_file` or pass `--full --out <path>` for larger extractions. Use the exported `lineCount` and `bytesWritten` to plan bounded reads.
   3. **Targeted step extraction (only when specific truncated outputs remain)**: `agy-context transcript step <N,M,K|N..M> --id <conv> --field content --full` (batch-extract specific step outputs without 1-by-1 `--step <N>` loops)
 ```bash
 agy-context transcript query [<pattern>] [<id>] [--id <conv>] [--query <regex>] [--roles csv] [--mode auto|compact|full] [--start N] [--end N] [--last-turns N] [--limit N] [--summary] [--include-tools] [--full-args] [--field content|thinking|tool_calls|tool_args|tool_args:Key|all] [--include-thinking] [--full] [--max-chars N] [--out <path>] [--json] [--file <path>]
 ```
 
 ## 4. `agy-context transcript step`
-Extracts untruncated content or specific fields (`content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, `all`) for one step or a batch/range of steps (`2,8,14`, `2-10`, `2..10`, or `--start 2 --end 10`) from `transcript_full.jsonl`, with optional `--head <N>`, `--tail <N>`, `--line-start <N>`..`--line-end <N>`, `--max-chars <N>`, `--out <path>`, and `--full` (`512 KB` unclamped mode). JSON output (`--json`) is deduplicated: `--field all` emits `step` (`steps[].step` in batch mode), while projected fields (`content`, `thinking`, `tool_calls`, `tool_args*`) emit only `data` (`steps[].data` in batch mode) without duplicating raw steps.
+Loads full step records from `transcript_full.jsonl` for one step or a batch/range (`2,8,14`, `2-10`, `2..10`, or `--start 2 --end 10`). Use `step 42 --field tool_args:Content --full --line-start 174 --line-end 230` to extract a targeted string slice. `--full` uses the 512 KB ceiling. With `--json`, `--field all` emits `step` (`steps[].step` in batch mode), while field projections emit `data` (`steps[].data` in batch mode).
 ```bash
 agy-context transcript step (<spec> | --step <spec> | --start N --end M) [--id <conv>] [--field content|thinking|tool_calls|tool_args|tool_args:Key|all] [--head N] [--tail N] [--line-start N] [--line-end N] [--full] [--max-chars N] [--out <path>] [--json] [--file <path>]
 ```
@@ -35,6 +41,8 @@ Lists recent conversations across Antigravity's brain roots (`~/.gemini/antigrav
 ```bash
 agy-context transcript list [--limit N] [--parent <uuid>] [--lineage] [--json]
 ```
+
+Large `list` or `health` cohorts can still exceed the inline limit. Project the fields you need, filter sessions, or slice the array with `jq`. For example, pipe `list --parent <uuid> --json` to `jq -c '{total, items: [.conversations[:20][] | {id: .conversationId, steps: .stepCount}]}'`. For `health`, project from `.sessions` and retain `.totals` if needed. Printing every full object on its own line keeps the same data and can still spill.
 
 ## 6. `agy-context transcript export` (alias: `dump`)
 Exports a sanitized conversation transcript summary (`--sanitized` is required to redact tool payload bodies and secrets for safe sharing or restricted child review), keeping stdout within ~`9.2 KB` inline unless `--full` or `--out`/`--output <path>` unlocks the `512 KB` deep tier (`--max-chars` overrides up to `524,288` bytes).

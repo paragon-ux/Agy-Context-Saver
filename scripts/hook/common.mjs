@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { getCanonicalStateDir, getStateDir } from "../state-dir.mjs";
@@ -14,6 +15,7 @@ import {
   getProfileHomeDir,
   getBrainDir,
   getBrainDirs,
+  openRegularFile,
   realOrNull,
   resolveRealOrAncestorPath,
   isContainedInDir,
@@ -425,16 +427,54 @@ function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
 }
 
 export function validateSpilloverTarget(rawPath, convId, ctx, callerAccess) {
-  if (!callerAccess.isRestrictedChild && callerAccess.allowed && callerAccess.mode !== "self-only") return { allowed: true };
   const effective = resolveInternalOperand(rawPath, ctx);
-  const step = effective.match(/(?:^|[/\\])\.system_generated[/\\]steps[/\\](\d+)[/\\]output\.txt$/)?.[1];
+  const step = effective && rawPath.match(/(?:^|[/\\])\.system_generated[/\\]steps[/\\](\d+)[/\\]output\.txt$/)?.[1];
   const { validatedPath, multiplyLinked } = step
     ? verifyOwnInternalFile(effective, convId, ctx, path.join(".system_generated", "steps", step, "output.txt")) : {};
   if (validatedPath) return { allowed: true, validatedPath };
+  if (!callerAccess.isRestrictedChild && callerAccess.allowed && callerAccess.mode !== "self-only") return { allowed: true };
   const problem = multiplyLinked
     ? "Multiply linked spillover file (nlink > 1) is prohibited"
     : "Only a verified regular spillover file in the caller's own session may be read";
   return { allowed: false, reason: "Antigravity Execution Governance: " + problem + " under Parent Transcript Isolation." };
+}
+
+export async function verifyCompletedTaskLog(rawPath, match, convId, ctx) {
+  const effective = resolveInternalOperand(rawPath, ctx);
+  const name = path.basename(effective);
+  const taskName = "task-" + match.id;
+  if (name !== taskName + ".log" && name !== match.id + ".log") return null;
+  const { validatedPath } = verifyOwnInternalFile(effective, convId, ctx, path.join(".system_generated", "tasks", name));
+  if (!validatedPath) return null;
+  const transcriptRel = path.join(".system_generated", "logs", "transcript.jsonl");
+  const transcript = path.join(path.dirname(path.dirname(validatedPath)), "logs", "transcript.jsonl");
+  if (!verifyOwnInternalFile(transcript, convId, ctx, transcriptRel).validatedPath) return null;
+
+  try {
+    const opened = openRegularFile(transcript, { expectedPath: transcript });
+    if (!opened) return null;
+    if (opened.stat.nlink !== 1n || opened.stat.size === 0n) {
+      fs.closeSync(opened.fd);
+      return null;
+    }
+    const input = fs.createReadStream(transcript, { fd: opened.fd, end: Number(opened.stat.size) - 1 });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (!line.includes("SYSTEM_MESSAGE")) continue;
+        let record;
+        try { record = JSON.parse(line); } catch { continue; }
+        if (record?.type !== "SYSTEM_MESSAGE" || (record.source !== undefined && record.source !== "SYSTEM")) continue;
+        if (typeof record.content !== "string") continue;
+        const event = /^Task (?:id )?"([^"\r\n]+)" (?:finished with result:|was cancell?ed\b|cancell?ed\.)/.exec(record.content);
+        if (event?.[1] === convId + "/" + taskName) return validatedPath;
+      }
+    } finally {
+      lines.close();
+      input.destroy();
+    }
+  } catch {}
+  return null;
 }
 
 function isInsideAntigravityBrainPath(targetPath, ctx = {}) {
@@ -636,13 +676,6 @@ export function resolveInternalReadStatPaths(candidateTok, convId, ctx = {}, tas
   return [...new Set(results)];
 }
 
-export function isOversizedInternalTarget(target, convId, ctx = {}, taskMatch = null, isSpillover = false) {
-  for (const p of resolveInternalReadStatPaths(target, convId, ctx, taskMatch, isSpillover)) {
-    try { const st = fs.statSync(p); if (st.isFile()) return st.size > MAX_FULL_FILE_BYTES; } catch {}
-  }
-  return false;
-}
-
 export function getTaskState(match, convId, ctx = {}) {
   const { taskName, logPath, transcript } = resolveTaskPaths(match, convId, ctx);
   if (transcript) {
@@ -657,7 +690,7 @@ export function getTaskState(match, convId, ctx = {}) {
   return "UNKNOWN";
 }
 
-export const TRANSCRIPT_OUT_HINT = "(pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out)";
+export const TRANSCRIPT_OUT_HINT = "(no &&, ;, ||; pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out; slice with '| tail -n +A | head -n N' or 'step --field tool_args:<Key> --full --line-start N --line-end M')";
 
 function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matched = "") {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
@@ -673,13 +706,13 @@ function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matche
   if (accessEval.mode === "self-only") {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
-      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript' (read-only '|' ok; no '&&'/';'): 'outline'/'query'/'read'/'step --id ${convId} --full' ${TRANSCRIPT_OUT_HINT} via run_command.\n` +
+      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript': 'outline'/'query'/'read'/'step --id ${convId} --full' ${TRANSCRIPT_OUT_HINT} via run_command.\n` +
       taskLine
     );
   }
   return (
     `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n` +
-    `- To inspect conversation transcripts: Run 'agy-context transcript' (read-only '|' ok; no '&&'/';') via run_command: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.\n` +
+    `- To inspect conversation transcripts: Run 'agy-context transcript' via run_command: 'list --parent <uuid>'/'health --parent <uuid> or --id u1,u2' with --json, then parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.\n` +
     taskLine
   );
 }
