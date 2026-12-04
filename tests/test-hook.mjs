@@ -138,6 +138,26 @@ console.log("--- Group A: hooks.json Schema & Portability ---");
   console.log("✓ Registered hook wrapper handles healthy, crashed, empty, and missing scripts");
 }
 
+// The syntax gate reports the file containing a syntax error.
+{
+  const checker = path.join(repoRoot, "scripts", "check-syntax.mjs");
+  const healthy = spawnSync(process.execPath, [checker], { encoding: "utf8" });
+  assert.equal(healthy.status, 0, healthy.stderr);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook-syntax-test-"));
+  try {
+    for (const folder of ["scripts", "lib", "bin"]) fs.mkdirSync(path.join(dir, folder));
+    const copy = path.join(dir, "scripts", "check-syntax.mjs");
+    fs.copyFileSync(checker, copy);
+    fs.writeFileSync(path.join(dir, "lib", "broken.mjs"), "}}} broken module");
+    const broken = spawnSync(process.execPath, [copy], { encoding: "utf8" });
+    assert.equal(broken.status, 1, broken.stdout);
+    assert.match(broken.stderr, /lib[/\\]broken\.mjs/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("✓ Syntax gate passes healthy files and identifies the broken module");
+}
+
 // ============================================================================
 // GROUP B: RTK >= 1.1.0 Delegation & Edge-Case Guards (ACS-HOOK-05..09, 15)
 // ============================================================================
