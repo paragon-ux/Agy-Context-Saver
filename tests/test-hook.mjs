@@ -63,6 +63,45 @@ console.log("--- Group A: hooks.json Schema & Portability ---");
   console.log("✓ Plugin hooks.json is empty '{}' (Decision A2) and DEFAULT_HOOK_MATCHER covers all governed tools");
 }
 
+// A broken guard import names the affected tool family and offers a repair path.
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook-load-test-"));
+  try {
+    for (const source of ["scripts", "lib"]) {
+      fs.cpSync(path.join(repoRoot, source), path.join(dir, source), { recursive: true });
+    }
+    const tools = [
+      ["shell-guard", "run_command", { CommandLine: "wc -l README.md", WaitMsBeforeAsync: 3000 }],
+      ["file-guard", "read_file", { Path: path.join(repoRoot, "README.md"), StartLine: 1, EndLine: 5 }],
+      ["file-guard", "edit_file", { Path: path.join(repoRoot, "README.md"), Target: "old", Replacement: "new" }],
+      ["file-guard", "write_file", { Path: path.join(dir, "fixture.txt"), Content: "hello" }],
+      ["task-guard", "manage_task", { Action: "list" }]
+    ];
+    for (const broken of ["", "shell-guard", "file-guard", "task-guard", "common"]) {
+      const modulePath = path.join(dir, "scripts", "hook", `${broken}.mjs`);
+      const source = broken && fs.readFileSync(modulePath, "utf8");
+      if (broken) fs.appendFileSync(modulePath, "\n}}} broken module\n");
+      for (const [guard, name, args] of tools) {
+        const result = spawnSync(process.execPath, [path.join(dir, "scripts", "execution-guard-hook.mjs")], {
+          input: JSON.stringify({ cwd: repoRoot, toolCall: { name, args } }), encoding: "utf8"
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const out = JSON.parse(result.stdout);
+        const affected = broken === guard || broken === "common";
+        assert.equal(out.decision, affected ? "force_ask" : "allow", `${broken || "healthy"}: ${name}`);
+        if (affected) {
+          assert.ok(out.reason.includes(`./hook/${guard}.mjs`), out.reason);
+          assert.match(out.reason, /failed to load.*check-syntax\.mjs/);
+        }
+      }
+      if (broken) fs.writeFileSync(modulePath, source);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("✓ Broken imports prompt only the affected tool families and name the syntax checker");
+}
+
 // ============================================================================
 // GROUP B: RTK >= 1.1.0 Delegation & Edge-Case Guards (ACS-HOOK-05..09, 15)
 // ============================================================================
