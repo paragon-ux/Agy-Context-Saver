@@ -96,6 +96,38 @@ try {
     console.log(`✓ CircularRingBuffer bounded 500-step log with lastTurns=0 to ${resZero.selectedSteps} steps`);
   }
 
+  {
+    const writeFixture = (id, length, stepsPerTurn) => {
+      const logs = path.join(brainDir, id, ".system_generated", "logs");
+      fs.mkdirSync(logs, { recursive: true });
+      const steps = Array.from({ length }, (_, step_index) => ({
+        step_index,
+        type: step_index % stepsPerTurn === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+        content: `Transcript window step ${step_index}`
+      }));
+      for (const name of ["transcript.jsonl", "transcript_full.jsonl"]) {
+        fs.writeFileSync(path.join(logs, name), steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
+      }
+    };
+    const cliRead = (id, ...flags) => {
+      const result = runCli(["transcript", "read", "--id", id, ...flags]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const sparse = "aaaaaaaa-0000-4000-8000-00000000000a";
+    const dense = "bbbbbbbb-0000-4000-8000-00000000000b";
+    writeFixture(sparse, 120, 40);
+    writeFixture(dense, 50, 10);
+    const clipped = cliRead(sparse, "--last-turns", "3");
+    assert.match(clipped, /showing last 3 turns, clipped to 100 steps.*--offset\/--limit/);
+    assert.match(clipped, /Transcript window step 20\b/);
+    const intact = cliRead(dense, "--last-turns", "3");
+    assert.match(intact, /showing last 3 turns\)/);
+    assert.equal(JSON.parse(cliRead(dense, "--last-turns", "3", "--json")).steps[0].step_index, 20);
+    assert.match(cliRead(sparse, "--last-turns", "1", "--full"), /Transcript window step 80\b/);
+    console.log("✓ Streaming turns distinguish an intact window from a clipped one");
+  }
+
   // ==========================================================================
   // 2. ACS-MCP-04: Media/CRLF Stripping Before Slicing, Safe Base64, Line Clamp
   // ==========================================================================
