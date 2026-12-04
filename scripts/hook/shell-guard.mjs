@@ -2202,6 +2202,19 @@ function postProcessCommand(rawCmd, effCmd, rtkPrefix) {
 // Main Section 1 Entrypoint (`handleRunCommand`)
 // ============================================================================
 
+function expandStaticAgyAliases(text) {
+  const aliases = new Map();
+  for (const match of text.matchAll(/(?<![\w$])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|'"]+))/g)) {
+    const value = match[2] ?? match[3] ?? match[4];
+    if (/agy-context(?:-saver)?/i.test(value)) aliases.set(match[1], value);
+  }
+  let expanded = text;
+  for (const [name, value] of aliases) {
+    expanded = expanded.replace(new RegExp(`\\$(?:\\{${name}\\}|${name}(?![\\w]))`, "g"), () => value);
+  }
+  return expanded;
+}
+
 export async function handleRunCommand(ctx) {
   const { args, convId, cwd } = ctx;
   const rawCmd = args.CommandLine !== undefined ? args.CommandLine : args.command;
@@ -2228,7 +2241,15 @@ export async function handleRunCommand(ctx) {
     });
   }
 
-  const agyTranscriptCheck = checkAgyContextTranscriptCommand(segments, convId, ctx);
+  let agyTranscriptCheck = checkAgyContextTranscriptCommand(segments, convId, ctx);
+  if (!agyTranscriptCheck.matched) {
+    const expanded = expandStaticAgyAliases(rawCmd);
+    if (expanded !== rawCmd) {
+      const aliasCheck = checkAgyContextTranscriptCommand(splitShellSegments(expanded), convId, ctx);
+      // Offsets from an expanded command cannot grant access or rewrite the original.
+      if (aliasCheck.matched && !aliasCheck.allowed) agyTranscriptCheck = aliasCheck;
+    }
+  }
   if (agyTranscriptCheck.matched && !agyTranscriptCheck.allowed) {
     if (agyTranscriptCheck.isAccessDenial) {
       const { result } = updateSessionState(convId, (session) => {

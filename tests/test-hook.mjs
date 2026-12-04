@@ -544,6 +544,19 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
   }
   console.log("✓ Git global flags preserve grep pattern exemptions and protected operands");
 
+  // Static aliases receive the same advisory check as the literal transcript command.
+  for (const [command, expected] of [
+    [`bash -c 'T="agy-context transcript"; $T health --json; echo ok'`, "deny"],
+    ["X=agy-context; $X transcript list --json", "deny"],
+    ['T="echo hello"; $T world', "allow"],
+    ["agy-context transcript list --json | jq .total", "allow"],
+    ["agy-context transcript health --json && echo ok", "deny"]
+  ]) {
+    const result = runHook({ toolCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(result.decision, expected, command);
+  }
+  console.log("✓ Static aliases preserve transcript denials and harmless commands");
+
   // Benign markdown documentation heredoc writing to scratch report MUST still be ALLOWED
   const benignReportHeredoc = runHook({
     toolCall: {
