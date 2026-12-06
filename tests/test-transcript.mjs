@@ -4772,6 +4772,299 @@ try {
     }
     console.log("✓ Section 18 (Batch 1 O-B1a D1, O-B1b D3, O-B1d T4 + A1 + T4a..T4e) verified");
   }
+
+  // ==========================================================================
+  // 19. Batch 2 Bounded Internal Analytical Execution (A01-A07)
+  // ==========================================================================
+  console.log("\n--- 19. Batch 2 Bounded Internal Analyze Oracles (A01-A07) ---");
+  {
+    const { analyzeTranscript, captureAnalyzeSourceFile } = await import("../lib/transcript-core.mjs");
+    const { computeAnalyzeRequestDigest } = await import("../lib/access-policy.mjs");
+    const hasTrustedJq = fs.existsSync("/usr/bin/jq") || fs.existsSync("/usr/local/bin/jq") || fs.existsSync("/opt/homebrew/bin/jq") || fs.existsSync("/opt/local/bin/jq");
+    const aTop = "conv-a2-top";
+    const aChildOpen = "conv-a2-child-open";
+    const aChildDeny = "conv-a2-child-deny";
+    const aChildSelf = "conv-a2-child-self";
+    const aTarget = "conv-a2-target";
+    const aCompact = "conv-a2-compact";
+    const aTail = "conv-a2-tail";
+    const aNoLineage = "conv-a2-nolineage";
+    const grantsDir = path.join(getStateDir(), "grants");
+    const listGrants = () => (fs.existsSync(grantsDir) ? fs.readdirSync(grantsDir).filter((f) => f.startsWith("grant-") && f.endsWith(".json")) : []);
+    const clearGrants = () => { for (const f of listGrants()) { try { fs.unlinkSync(path.join(grantsDir, f)); } catch {} } };
+    const writeLog = (cid, file, body) => {
+      const ld = path.join(brainDir, cid, ".system_generated", "logs");
+      fs.mkdirSync(ld, { recursive: true });
+      fs.writeFileSync(path.join(ld, file), body, "utf8");
+    };
+    const spillHdr = "The tool's output was truncated due to being too long. You can find the full output in a file at /nonexistent/a2.txt";
+    const targetRecs = [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Audit target", thinking: "PRIVATE_THINKING_SECRET", input_tokens: 999, model: "secret-model" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "inspect ui_state.mjs --full-arg-check" } }, { name: "run_command", args: { CommandLine: "check masked 2>&1 || true" } }] },
+      { step_index: 2, type: "GENERIC", status: "ERROR", content: "Denied" },
+      { step_index: 3, type: "GENERIC", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\nUnknown JSON field" },
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "run_test main.ts" } }, { name: "run_command", args: { CommandLine: "bg inspect ui_state.mjs" } }] },
+      { step_index: 5, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nCommand output:\nSyntaxError" },
+      { step_index: 6, type: "SYSTEM_MESSAGE", status: "DONE", content: "Task finished ok" },
+      { step_index: 7, type: "GENERIC", status: "DONE", content: `${spillHdr}\nHere is a preview:\npreview line` },
+      { step_index: 8, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "send_message", args: { Message: "Final report: café 🚀\nline 2" } }] },
+      { step_index: 8, type: "GENERIC", status: "DONE", content: "duplicate-idx" },
+      { step_index: null, type: "GENERIC", status: "DONE", content: "null-idx" }
+    ];
+    writeLog(aTop, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "top" }) + "\n");
+    writeLog(aChildOpen, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${aTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nopen` }) + "\n");
+    const oldChildTs = new Date(Date.now() - 5000);
+    fs.utimesSync(path.join(brainDir, aChildOpen, ".system_generated", "logs", "transcript.jsonl"), oldChildTs, oldChildTs);
+    writeLog(aChildDeny, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${aTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\ndeny` }) + "\n");
+    writeLog(aChildSelf, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${aTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nself` }) + "\n");
+    writeLog(aTarget, "transcript_full.jsonl", targetRecs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    writeLog(aCompact, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "compact-only" }) + "\n");
+    writeLog(aTail, "transcript_full.jsonl", JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "ok" }) + "\n{\"content\":");
+    const mintAnalyze = (caller, target, expr, mode = "open", tsOverride = null) => {
+      const ok = recordTranscriptHookGrant({ callerConvId: caller, subcommand: "analyze", targetConvId: target, mode, requestDigest: computeAnalyzeRequestDigest(expr) });
+      assert.equal(ok, true);
+      if (tsOverride !== null) {
+        const latest = listGrants().map((f) => path.join(grantsDir, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+        const g = JSON.parse(fs.readFileSync(latest, "utf8"));
+        g.ts = tsOverride;
+        fs.writeFileSync(latest, JSON.stringify(g));
+      }
+    };
+    const b64u = (s) => Buffer.from(s, "utf8").toString("base64url");
+    const runAnalyzeCli = (args, env) => runCli(["transcript", "analyze", ...args], env);
+    const topEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aTop };
+    const aTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-a2-"));
+    try {
+      clearGrants();
+      // A01: help (0 grants), no stream/stage, strict CLI grammar, Watchpoint 4 (pendingErrorGrantContext stays null)
+      const helpRes = runAnalyzeCli(["--help"], topEnv);
+      assert.equal(helpRes.status, 0, helpRes.stderr);
+      assert.match(helpRes.stdout, /--jq64/);
+      assert.equal(listGrants().length, 0);
+      assert.notEqual(runCli(["transcript", "stream", aTarget], topEnv).status, 0);
+      assert.notEqual(runCli(["transcript", "stage", aTarget], topEnv).status, 0);
+      recordTranscriptHookGrant({ callerConvId: aTop, subcommand: "read", targetConvId: aTarget, mode: "open" });
+      for (const bad of [[], [aTarget], [aTarget, "--jq", "length", "extra"], [aTarget, "--id", aTarget, "--jq", "length"], [aTarget, "--jq64", "not=valid"], ["global", "--jq", "length"]]) {
+        const r = runAnalyzeCli(bad, topEnv);
+        assert.equal(r.status, 1, `A01 invalid args must exit 1: ${bad.join(" ")}`);
+        assert.equal(r.stdout, "");
+        assert.match(r.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+      }
+      assert.equal(listGrants().length, 1, "Watchpoint 4: analyze parse errors must not touch sibling grants");
+      assert.equal(runAnalyzeCli(["--help"], topEnv).status, 0);
+      assert.equal(listGrants().length, 1, "Watchpoint 4: analyze --help must not consume sibling grants");
+      clearGrants();
+
+      // A02: mandatory grant even in open, caller/lineage/policy/digest/TTL/future-ts/race/order-of-checks
+      const noGrant = runAnalyzeCli([aTarget, "--jq", "length"], topEnv);
+      assert.equal(noGrant.status, 1);
+      assert.equal(noGrant.stdout, "");
+      assert.match(noGrant.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+      // Denial precedes source existence check
+      const missingUnauth = runAnalyzeCli(["nonexistent-conv-xyz", "--jq", "length"], topEnv);
+      assert.equal(missingUnauth.status, 1);
+      assert.match(missingUnauth.stderr, /authorization|grant/i);
+      // Missing/conflicting/global/missing-lineage callers fail closed even with a grant
+      for (const [label, env, caller] of [
+        ["missing-env", testEnv, aTop],
+        ["conflicting-env", { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aTop, GEMINI_CONVERSATION_ID: aChildOpen }, aTop],
+        ["global-env", { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: "global" }, "global"],
+        ["missing-lineage", { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aNoLineage }, aNoLineage]
+      ]) {
+        clearGrants();
+        mintAnalyze(caller, aTarget, "length");
+        const r = runAnalyzeCli([aTarget, "--jq", "length"], env);
+        assert.equal(r.status, 1, `A02 ${label} must fail closed`);
+        assert.equal(r.stdout, "");
+      }
+      // Wrong digest, wrong target, future timestamp, sibling preservation
+      clearGrants();
+      mintAnalyze(aTop, aTarget, "length");
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "."], topEnv).status, 1, "A02 mismatched digest must fail");
+      assert.equal(runAnalyzeCli([aCompact, "--jq", "length"], topEnv).status, 1, "A02 mismatched target must fail");
+      assert.equal(listGrants().length, 1, "A02 mismatched analyze attempts must preserve pending grant");
+      clearGrants();
+      mintAnalyze(aTop, aTarget, "length", "open", Date.now() + 60000);
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "length"], topEnv).status, 1, "A02 future grant ts must fail");
+      clearGrants();
+      // Mid-TTL policy flip: mint open grant -> parent flips deny -> child analyze must fail closed
+      mintAnalyze(aChildOpen, aTarget, "length", "open");
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: aTop, mode: "deny" });
+      try {
+        const midFlip = runAnalyzeCli([aTarget, "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildOpen });
+        assert.equal(midFlip.status, 1, "A02 mid-TTL policy flip to deny must reject even after grant claim");
+        assert.equal(midFlip.stdout, "");
+      } finally { manageTranscriptAccessPolicy({ on: true, _testAuthorizedOwner: aTop }); }
+      // Child deny & self-only foreign fail; self-only own & current succeed
+      clearGrants();
+      mintAnalyze(aChildDeny, aTarget, "length", "deny");
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildDeny }).status, 1);
+      clearGrants();
+      mintAnalyze(aChildSelf, aTarget, "length", "self-only");
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildSelf }).status, 1);
+      clearGrants();
+
+      if (hasTrustedJq) {
+        // Real two-process race on identical analyze grant => exactly one wins
+        mintAnalyze(aTop, aTarget, "length");
+        const race = await Promise.all([0, 1].map(() => new Promise((resolve, reject) => {
+          const c = spawn(process.execPath, [cliScript, "transcript", "analyze", aTarget, "--jq", "length"], { env: topEnv });
+          c.on("error", reject);
+          c.on("close", (code) => resolve(code));
+        })));
+        assert.deepEqual(race.sort(), [0, 1], `A02 concurrent analyze race must have 1 winner (got ${race})`);
+
+        // Self-only current + --jq64 Unicode round-trip + delegated open child
+        mintAnalyze(aChildSelf, aChildSelf, "length", "self-only");
+        const selfCur = runAnalyzeCli(["current", "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildSelf });
+        assert.equal(selfCur.status, 0, selfCur.stderr);
+        assert.equal(JSON.parse(selfCur.stdout).records, 1);
+
+        const uniExpr = '[.[] | select(.step_index == 8) | .tool_calls[]? | select(.name == "send_message") | .args.Message]';
+        mintAnalyze(aChildOpen, aTarget, uniExpr);
+        const b64Res = runAnalyzeCli([aTarget, "--jq64", b64u(uniExpr)], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildOpen });
+        assert.equal(b64Res.status, 0, b64Res.stderr);
+        assert.deepEqual(JSON.parse(b64Res.stdout).results, [["Final report: café 🚀\nline 2"]]);
+
+        // A03: PATH shadow ignored, hostile host HOME/.jq & host env excluded, dangerous exprs denied, no raw child stderr leak
+        const hostHome = path.join(aTmp, "host-home");
+        const shadowBin = path.join(aTmp, "shadow-bin");
+        fs.mkdirSync(hostHome);
+        fs.mkdirSync(shadowBin);
+        fs.writeFileSync(path.join(hostHome, ".jq"), 'def synth_home_leak: "LEAKED";');
+        fs.writeFileSync(path.join(shadowBin, "jq"), "#!/bin/sh\nprintf SHADOW\n", { mode: 0o755 });
+        const hostileEnv = { ...topEnv, HOME: hostHome, USERPROFILE: hostHome, SYNTH_SECRET: "TOPSECRET", PATH: `${shadowBin}${path.delimiter}${process.env.PATH || ""}` };
+        mintAnalyze(aTop, aTarget, "length");
+        const shadowOk = runAnalyzeCli([aTarget, "--jq", "length"], hostileEnv);
+        assert.equal(shadowOk.status, 0, shadowOk.stderr);
+        assert.deepEqual(JSON.parse(shadowOk.stdout), { source: "full", records: 11, incompleteTrailingRecordOmitted: false, results: [11] });
+        mintAnalyze(aTop, aTarget, "synth_home_leak");
+        const noHomeJq = runAnalyzeCli([aTarget, "--jq", "synth_home_leak"], hostileEnv);
+        assert.equal(noHomeJq.status, 1, "A03 hostile HOME/.jq must not load");
+        assert.equal(noHomeJq.stdout, "");
+        assert.doesNotMatch(noHomeJq.stderr, /synth_home_leak|LEAKED|TOPSECRET/);
+        for (const badExpr of ["env", "$ENV", '"\\(env)"', 'import "x" as x; .', "import #c", '"x" | modulemeta', 'include "x"; .', "debug", "stderr", "halt_error(1)", "input_filename"]) {
+          const r = runAnalyzeCli([aTarget, "--jq", badExpr], topEnv);
+          assert.equal(r.status, 1, `A03 bad expr must reject: ${badExpr}`);
+          assert.equal(r.stdout, "");
+        }
+        // Child error after partial stdout must emit 0 stdout and never leak error string
+        mintAnalyze(aTop, aTarget, '1, error("SECRET_ERR_TOKEN")');
+        const partialErr = runAnalyzeCli([aTarget, "--jq", '1, error("SECRET_ERR_TOKEN")'], topEnv);
+        assert.equal(partialErr.status, 1);
+        assert.equal(partialErr.stdout, "");
+        assert.doesNotMatch(partialErr.stderr, /SECRET_ERR_TOKEN/);
+
+        // A04: closed schema (no thinking/tokens/model), D1/D3, dup/null step_index, compact fallback, partial tail, capture integrity, 16 MiB+1
+        mintAnalyze(aTop, aTarget, ".");
+        const allRes = runAnalyzeCli([aTarget, "--jq", "."], topEnv);
+        assert.equal(allRes.status, 0, allRes.stderr);
+        assert.equal(allRes.stdout.includes("PRIVATE_THINKING_SECRET"), false);
+        assert.equal(allRes.stdout.includes("input_tokens"), false);
+        assert.equal(allRes.stdout.includes("secret-model"), false);
+        const rows = JSON.parse(allRes.stdout).results[0];
+        assert.deepEqual(rows.slice(-2).map((r) => [r.fileOrdinal, r.step_index]), [[9, 8], [10, null]]);
+        assert.equal(rows[5].detectedError, true);
+        assert.equal(rows[5].status, "DONE");
+        assert.equal(rows[7].upstreamTruncated, true);
+        mintAnalyze(aTop, aCompact, "length");
+        const compRes = runAnalyzeCli([aCompact, "--jq", "length"], topEnv);
+        assert.equal(compRes.status, 0, compRes.stderr);
+        assert.equal(JSON.parse(compRes.stdout).source, "compact");
+        mintAnalyze(aTop, aTail, "length");
+        const tailRes = runAnalyzeCli([aTail, "--jq", "length"], topEnv);
+        assert.equal(tailRes.status, 0, tailRes.stderr);
+        assert.equal(JSON.parse(tailRes.stdout).incompleteTrailingRecordOmitted, true);
+        // Capture boundary: append excluded, truncation detected, same-path replacement detected, hardlink/symlink/>16MiB rejected
+        const capFile = path.join(aTmp, "cap.jsonl");
+        fs.writeFileSync(capFile, "{}\n");
+        const capReal = fs.realpathSync.native(capFile);
+        const capRoot = fs.realpathSync.native(aTmp);
+        assert.equal(captureAnalyzeSourceFile(capFile, capReal, capRoot, { afterOpen: () => fs.appendFileSync(capFile, "{}\n") }).toString("utf8"), "{}\n");
+        fs.writeFileSync(capFile, "{}\n");
+        assert.throws(() => captureAnalyzeSourceFile(capFile, capReal, capRoot, { afterOpen: () => fs.truncateSync(capFile, 0) }));
+        fs.writeFileSync(capFile, "{}\n");
+        assert.throws(() => captureAnalyzeSourceFile(capFile, capReal, capRoot, { afterRead: () => { fs.writeFileSync(capFile + ".new", "{}\n"); fs.renameSync(capFile + ".new", capFile); } }));
+        fs.linkSync(capFile, capFile + ".hard");
+        assert.throws(() => captureAnalyzeSourceFile(capFile, capReal, capRoot));
+        fs.unlinkSync(capFile + ".hard");
+        const giantFile = path.join(aTmp, "giant.jsonl");
+        fs.writeFileSync(giantFile, "x");
+        fs.truncateSync(giantFile, 16 * 1024 * 1024 + 1);
+        assert.throws(() => captureAnalyzeSourceFile(giantFile, fs.realpathSync.native(giantFile), capRoot));
+
+        // Invalid UTF-8, blank/malformed interior, non-object, mistyped field, non-ENOENT full leaf
+        for (const [cid, buf] of [
+          ["conv-a2-utf8", Buffer.from([0xff, 0xfe])],
+          ["conv-a2-blank", Buffer.from("{}\n\n{}\n")],
+          ["conv-a2-arr", Buffer.from("[]\n")],
+          ["conv-a2-badtype", Buffer.from('{"content":123}\n')]
+        ]) {
+          const ld = path.join(brainDir, cid, ".system_generated", "logs");
+          fs.mkdirSync(ld, { recursive: true });
+          fs.writeFileSync(path.join(ld, "transcript_full.jsonl"), buf);
+          mintAnalyze(aTop, cid, "length");
+          const r = runAnalyzeCli([cid, "--jq", "length"], topEnv);
+          assert.equal(r.status, 1, `A04 invalid record fixture ${cid} must fail`);
+          assert.equal(r.stdout, "");
+          fs.rmSync(path.join(brainDir, cid), { recursive: true, force: true });
+        }
+
+        // A05: exact 9,200 B envelope accepted, 9,201 B rejected, empty [], multi-values, Unicode bytes, timeout
+        mintAnalyze(aTop, aTarget, "empty");
+        const emptyRes = runAnalyzeCli([aTarget, "--jq", "empty"], topEnv);
+        assert.equal(emptyRes.status, 0, emptyRes.stderr);
+        assert.deepEqual(JSON.parse(emptyRes.stdout).results, []);
+        mintAnalyze(aTop, aTarget, '""');
+        const baseLen = Buffer.byteLength(runAnalyzeCli([aTarget, "--jq", '""'], topEnv).stdout, "utf8");
+        const edge = 9200 - baseLen;
+        const okExpr = `"x" * ${edge}`;
+        const overExpr = `"x" * ${edge + 1}`;
+        mintAnalyze(aTop, aTarget, okExpr);
+        const exactOk = runAnalyzeCli([aTarget, "--jq", okExpr], topEnv);
+        assert.equal(exactOk.status, 0, exactOk.stderr);
+        assert.equal(Buffer.byteLength(exactOk.stdout, "utf8"), 9200, "A05 exact 9,200 B envelope must succeed");
+        mintAnalyze(aTop, aTarget, overExpr);
+        const exactOver = runAnalyzeCli([aTarget, "--jq", overExpr], topEnv);
+        assert.equal(exactOver.status, 1, "A05 9,201 B envelope must reject");
+        assert.equal(exactOver.stdout, "");
+        // Multi-value ordering + timeout enforcement
+        mintAnalyze(aTop, aTarget, "1, 2, 3");
+        const multiRes = runAnalyzeCli([aTarget, "--jq", "1, 2, 3"], topEnv);
+        assert.equal(multiRes.status, 0);
+        assert.deepEqual(JSON.parse(multiRes.stdout).results, [1, 2, 3]);
+        const slowExpr = "reduce range(0;1000000000) as $i (0;.+$i)";
+        mintAnalyze(aTop, aTarget, slowExpr);
+        const timedOut = runAnalyzeCli([aTarget, "--jq", slowExpr], topEnv);
+        assert.equal(timedOut.status, 1, "A05 nonterminating jq filter must time out");
+        assert.equal(timedOut.stdout, "");
+        assert.match(timedOut.stderr, /timeout/i);
+
+        // A06: synthetic exact W1-W4 (full args, masked join, chronology, verbatim report, SYSTEM_MESSAGE & parent-only discovery)
+        const w1Expr = '(reduce .[] as $o ({}; if $o.type=="PLANNER_RESPONSE" then reduce range(0; ($o.tool_calls//[])|length) as $i (.; .[($o.step_index+1+$i|tostring)]={planner:$o.step_index,name:$o.tool_calls[$i].name,arg:$o.tool_calls[$i].args.CommandLine}) else . end)) as $tc | {errors:[.[]|select(.status=="ERROR" or .detectedError==true)|{step:.step_index,planner:$tc[(.step_index|tostring)].planner,arg:$tc[(.step_index|tostring)].arg}],masked:[.[]|select(.type=="GENERIC" and ((.content//"")|test("Unknown JSON field")))|{step:.step_index,planner:$tc[(.step_index|tostring)].planner,arg:$tc[(.step_index|tostring)].arg}]}';
+        mintAnalyze(aTop, aTarget, w1Expr);
+        const w1 = JSON.parse(runAnalyzeCli([aTarget, "--jq", w1Expr], topEnv).stdout).results[0];
+        assert.deepEqual(w1, {
+          errors: [{ step: 2, planner: 1, arg: "inspect ui_state.mjs --full-arg-check" }, { step: 5, planner: 4, arg: "run_test main.ts" }],
+          masked: [{ step: 3, planner: 1, arg: "check masked 2>&1 || true" }]
+        });
+        const w4Expr = '(reduce .[] as $o ({}; if $o.type=="PLANNER_RESPONSE" then reduce range(0; ($o.tool_calls//[])|length) as $i (.; .[($o.step_index+1+$i|tostring)]=$o.tool_calls[$i].args.CommandLine) else . end)) as $tc | [.[]|select((.type=="GENERIC" or .type=="SYSTEM_MESSAGE") and ((($tc[(.step_index|tostring)]//"")+"\\n"+(.content//""))|test("ui_state[.]mjs|preview line")))|{step:.step_index,type,upstreamTruncated:(.upstreamTruncated//false)}]';
+        mintAnalyze(aTop, aTarget, w4Expr);
+        const w4 = JSON.parse(runAnalyzeCli([aTarget, "--jq", w4Expr], topEnv).stdout).results[0];
+        assert.deepEqual(w4, [
+          { step: 2, type: "GENERIC", upstreamTruncated: false },
+          { step: 6, type: "SYSTEM_MESSAGE", upstreamTruncated: false },
+          { step: 7, type: "GENERIC", upstreamTruncated: true }
+        ]);
+      }
+      assert.equal(typeof analyzeTranscript, "function");
+    } finally {
+      clearGrants();
+      fs.rmSync(aTmp, { recursive: true, force: true });
+      for (const c of [aTop, aChildOpen, aChildDeny, aChildSelf, aTarget, aCompact, aTail]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+    }
+    console.log("✓ Section 19 (Batch 2 bounded internal analyze A01-A06) verified");
+  }
 } finally {
   fs.rmSync(tempHome, { recursive: true, force: true });
 }

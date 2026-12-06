@@ -30,7 +30,8 @@ import {
 import {
   recordTranscriptHookGrant,
   isTopLevelUnrestrictedSession,
-  isSafeSessionId
+  isSafeSessionId,
+  parseAnalyzeArgs
 } from "../../lib/access-policy.mjs";
 import {
   HOOK_REPO_ROOT,
@@ -1028,13 +1029,13 @@ const TRANSCRIPT_HELP_SUBCOMMANDS = new Set(["help", "--help", "-h"]);
 const TRANSCRIPT_ADMIN_SUBCOMMANDS = new Set(["access", "policy"]);
 const ADMIN_MUTATION_TOKENS = new Set(["--off", "--deny-children", "--on", "--reset", "--self-only", "--mode", "--allow", "--deny", "--ttl", "off", "deny", "lock", "on", "open", "reset", "unlock", "self-only"]);
 
-function isAllowedAgyContextScriptPath(scriptToken, cwd = "") {
+function isAllowedAgyContextScriptPath(scriptToken, cwd = "", strictCanonical = false) {
   if (!scriptToken || hasDotDotTraversal(scriptToken)) return false;
   const norm = scriptToken.replace(/\\/g, "/");
   if (!norm.endsWith("/bin/agy-context.mjs") && norm !== "bin/agy-context.mjs") return false;
   const pluginRoot = path.join(getProfileHomeDir(), ".gemini", "config", "plugins", "agy-context-saver");
   const allowed = new Set([resolveRealOrAncestorPath(path.join(HOOK_REPO_ROOT, "bin", "agy-context.mjs")), resolveRealOrAncestorPath(path.join(pluginRoot, "bin", "agy-context.mjs"))]);
-  return norm === "bin/agy-context.mjs" || allowed.has(resolveRealOrAncestorPath(resolveHookPath(scriptToken, cwd)));
+  return (!strictCanonical && norm === "bin/agy-context.mjs") || allowed.has(resolveRealOrAncestorPath(resolveHookPath(scriptToken, cwd)));
 }
 
 function isAllowedAgyContextBinaryToken(binToken, cwd = "") {
@@ -1065,10 +1066,14 @@ function parseAgyContextTranscriptTokens(tokens, cwd = "") {
   }
   if (subOffset === -1) return null;
   const subcommand = tokens[subOffset] !== undefined ? String(tokens[subOffset]).trim() : "help";
+  const isAnalyzeSub = subcommand === "analyze";
+  if (isAnalyzeSub && cmd0 === "node" && subOffset >= 2) {
+    invalidBinaryPath = !isAllowedAgyContextScriptPath(tokens[subOffset - 2], cwd, true);
+  }
   const isReadSub = TRANSCRIPT_READ_SUBCOMMANDS.has(subcommand);
   const isHelpSub = TRANSCRIPT_HELP_SUBCOMMANDS.has(subcommand);
   const isAdminSub = TRANSCRIPT_ADMIN_SUBCOMMANDS.has(subcommand);
-  return { subOffset, subcommand, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand: isReadSub || isHelpSub || isAdminSub, hasNodeFlags, invalidBinaryPath, tokens };
+  return { subOffset, subcommand, isAnalyzeSub, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand: isAnalyzeSub || isReadSub || isHelpSub || isAdminSub, hasNodeFlags, invalidBinaryPath, tokens };
 }
 
 function findAgyContextTranscriptUsage(segments, cwd = "", depth = 0) {
@@ -1426,8 +1431,25 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   const cwd = ctx?.cwd || "";
   const match = segments.length ? findAgyContextTranscriptUsage(segments, cwd) : null;
   if (!match) return { matched: false, allowed: false };
-  const { seg, segIndex, totalSegs, hadWrapper, subOffset, subcommand, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand, hasNodeFlags, invalidBinaryPath } = match;
+  const { seg, segIndex, totalSegs, hadWrapper, subOffset, subcommand, isAnalyzeSub, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand, hasNodeFlags, invalidBinaryPath } = match;
   const fail = (reason, isAccessDenial = false) => ({ matched: true, allowed: false, isAccessDenial, reason });
+
+  if (isAnalyzeSub) {
+    if (segIndex !== 0 || totalSegs !== 1 || (seg.leadingSep && seg.leadingSep !== "\n") || hadWrapper || hasNodeFlags || invalidBinaryPath || seg.hasRedirect || seg.hasHeredoc || seg.hasSubshell) {
+      return fail("Antigravity Execution Governance: 'agy-context transcript analyze' must be a single unchained command with no pipelines, redirects, wrappers, env prefixes, node flags, heredocs, or subshells.");
+    }
+    const rawDetailed = getSegTokens(seg).slice(subOffset + 1);
+    const parsed = parseAnalyzeArgs(rawDetailed.map((t) => t.value), { rawTokens: rawDetailed });
+    if (parsed.help) return { matched: true, allowed: true, subcommand, isAnalyze: true, mode: "open", needsReadGrant: false, injectSelfId: null };
+    if (parsed.error) return fail(`Antigravity Execution Governance: Invalid 'agy-context transcript analyze' request (${parsed.error}). Use: agy-context transcript analyze <id> --jq '<expr>' or --jq64 <base64url>.`);
+    if (!isSafeSessionId(convId) || convId === "global") return fail("Antigravity Execution Governance: Verified caller identity is required for 'agy-context transcript analyze'.", true);
+    const lineage = getCallerLineage(convId, ctx), accessEval = evaluateCallerTranscriptAccess(convId, ctx);
+    if (accessEval.error) return fail(accessEval.error);
+    if (lineage.lineageStatus !== "ok" || !accessEval.allowed) return fail(`Antigravity Execution Governance: 'agy-context transcript analyze' is restricted for this session (${accessEval.rosterName ? `@${accessEval.rosterName} (${convId})` : convId}) by parent governance [mode=${accessEval.mode}, source=${accessEval.source}]. Do NOT retry transcript inspection commands or attempt direct '.system_generated' file/shell reads.`, true);
+    const resolvedTarget = parsed.isCurrent ? convId : parsed.target;
+    if (accessEval.mode === "self-only" && resolvedTarget !== convId) return fail(`Antigravity Execution Governance: Cross-session 'agy-context transcript analyze' of '${resolvedTarget}' is disabled in self-only mode (caller: ${convId}).`, true);
+    return { matched: true, allowed: true, subcommand, isAnalyze: true, mode: accessEval.mode, targetConvId: resolvedTarget, requestDigest: parsed.requestDigest, needsReadGrant: true, injectSelfId: null };
+  }
 
   const seg0CleanDetailed = !seg.hasRedirect ? getSegTokens(seg) : filterAllowedStderrRedirects(getSegTokens(seg));
   const hasValidPipeline = totalSegs === 1 || (totalSegs <= 7 && (isReadSub || isHelpSub) && segments.slice(1).every(isSafeReadOnlyTranscriptFilterSegment));
@@ -1436,7 +1458,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   }
   const tokens = seg.hasRedirect ? seg0CleanDetailed.map((t) => t.value) : match.tokens;
   if (!isKnownSubcommand) {
-    return fail(`Antigravity Execution Governance: Unknown 'agy-context transcript' subcommand '${subcommand}'. Expected read, query, step, health, list, export, or access.`);
+    return fail(`Antigravity Execution Governance: Unknown 'agy-context transcript' subcommand '${subcommand}'. Expected read, query, step, analyze, health, list, export, or access.`);
   }
 
   const brainDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
@@ -2421,7 +2443,7 @@ export async function handleRunCommand(ctx) {
     if (protectedReason) respond({ decision: "deny", reason: buildProtectedShellReasonMessage(protectedReason, convId, ctx) });
   }
 
-  if (agyTranscriptCheck.allowed && (agyTranscriptCheck.needsReadGrant || agyTranscriptCheck.isAccessMutation)) {
+  if (agyTranscriptCheck.allowed && !agyTranscriptCheck.isAnalyze && (agyTranscriptCheck.needsReadGrant || agyTranscriptCheck.isAccessMutation)) {
     recordTranscriptHookGrant({
       callerConvId: convId,
       subcommand: agyTranscriptCheck.subcommand,
@@ -2437,7 +2459,7 @@ export async function handleRunCommand(ctx) {
   const allowInternalReadRewrite = Boolean(isSingleUnchainedShellCmd(segments) && (isSpillover || (taskMatch && taskState === "COMPLETED")));
   let effectiveCmd = rawCmd;
 
-  if (rtk) {
+  if (rtk && !agyTranscriptCheck.isAnalyze) {
     if (rtkMode === "pregate" || (rtkMode === "off" && allowInternalReadRewrite)) {
       const gated = rewriteCommandViaRtkPreGate(rawCmd, rtk, { allowInternalReadRewrite, preSegments: segments, cwd });
       if (gated.decision !== "allow") respond({ decision: gated.decision, reason: gated.reason });
@@ -2607,6 +2629,17 @@ export async function handleRunCommand(ctx) {
   const overwrite = {};
   if (effectiveCmd !== rawCmd) overwrite.CommandLine = effectiveCmd;
   if (!isDaemon && waitMs === undefined) overwrite.WaitMsBeforeAsync = Number(process.env.AGY_MAX_WAIT_MS) || 10000;
+
+  if (agyTranscriptCheck.allowed && agyTranscriptCheck.isAnalyze && agyTranscriptCheck.needsReadGrant) {
+    const minted = recordTranscriptHookGrant({
+      callerConvId: convId,
+      subcommand: "analyze",
+      targetConvId: agyTranscriptCheck.targetConvId,
+      mode: agyTranscriptCheck.mode || "open",
+      requestDigest: agyTranscriptCheck.requestDigest
+    });
+    if (!minted) respond({ decision: "deny", reason: "Antigravity Execution Governance: Unable to record authorization grant for 'agy-context transcript analyze'." });
+  }
 
   respond(Object.keys(overwrite).length > 0 ? { decision: "allow", overwrite } : { decision: "allow" });
 }

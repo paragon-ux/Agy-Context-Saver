@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add bounded transcript analysis with optional local jq for authorized cross-record joins and aggregations, returning compact validated JSON without raw streams or persistent transcript copies.
 - Run syntax checks before test suites and print an explicit status message when configuration disables the execution guard.
 
 ### Changed

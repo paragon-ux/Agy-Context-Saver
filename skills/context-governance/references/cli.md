@@ -36,6 +36,13 @@ Loads full step records from `transcript_full.jsonl` for one step or a batch/ran
 agy-context transcript step (<spec> | --step <spec> | --start N --end M) [--id <conv>] [--field content|thinking|tool_calls|tool_args|tool_args:Key|all] [--head N] [--tail N] [--line-start N] [--line-end N] [--full] [--max-chars N] [--out <path>] [--json] [--file <path>]
 ```
 
+## 4b. `agy-context transcript analyze`
+Use only for joins or aggregates. An optional trusted jq 1.7/1.8 installation evaluates a filter over one authorized array of normalized records (no top-level thinking; not sanitized). No external pipeline or output file. Success JSON includes source, records, incompleteTrailingRecordOmitted and results; source/normalized input <=16 MiB, result <=9.2 KB, filter timeout 5 s. If unavailable or the result exceeds the budget, use summary queries and projected step fields. An error means no valid analytical result.
+```bash
+agy-context transcript analyze <id> --jq '[.[] | select(.status=="ERROR" or .detectedError==true) | .step_index]'
+```
+For cmd.exe or shell quoting ambiguity, replace `--jq '<expr>'` with `--jq64 <unpadded-base64url-encoded-UTF8-expression>`; both forms require the same hook authorization.
+
 ## 5. `agy-context transcript list` (alias: `ls`)
 Lists recent conversations across Antigravity's brain roots (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-ide/brain`) sorted by modification time, with optional `--parent <uuid>` filtering and `--lineage` metadata.
 ```bash

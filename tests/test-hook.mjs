@@ -6670,6 +6670,121 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
   console.log("✓ Group Y: Batch 1 hardening oracles (E1-E3, GAP-01 + A2 lexical/canonical parity) verified");
 }
 
+// --- Group Z: Batch 2 Bounded Internal Analyze Hook Governance (A01-A03, Watchpoints 1 & 2) ---
+{
+  const zTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b2-z-"));
+  const zProf = path.join(zTmp, "prof");
+  const zBrain = path.join(zProf, ".gemini", "antigravity", "brain");
+  const zState = path.join(zTmp, "state");
+  const zWs = path.join(zTmp, "ws");
+  const zGrants = path.join(zProf, process.platform === "win32" ? path.join("AppData", "Local") : path.join(".local", "state"), "agy-context-saver", "grants");
+  fs.mkdirSync(zBrain, { recursive: true });
+  fs.mkdirSync(zState, { recursive: true });
+  fs.mkdirSync(zWs, { recursive: true });
+  const zParent = "z-parent-001";
+  const zOpen = "z-child-open-001";
+  const zDeny = "z-child-deny-001";
+  const zSelf = "z-child-self-001";
+  const zTarget = "z-target-001";
+  const zNoLineage = "z-nolineage-001";
+  const mkZLog = (cid, recs) => {
+    const ld = path.join(zBrain, cid, ".system_generated", "logs");
+    fs.mkdirSync(ld, { recursive: true });
+    fs.writeFileSync(path.join(ld, "transcript.jsonl"), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  };
+  mkZLog(zParent, [{ step_index: 0, type: "USER_INPUT", content: "parent" }]);
+  mkZLog(zOpen, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${zParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nopen` }]);
+  mkZLog(zDeny, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${zParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\ndeny` }]);
+  mkZLog(zSelf, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${zParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nself` }]);
+  mkZLog(zTarget, [{ step_index: 0, type: "USER_INPUT", content: "target" }]);
+  const zEnv = { ...process.env, AGY_TEST_PROFILE_DIR: zProf, XDG_STATE_HOME: zState };
+  const listZGrants = () => (fs.existsSync(zGrants) ? fs.readdirSync(zGrants).filter((f) => f.startsWith("grant-") && f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(zGrants, f), "utf8"))) : []);
+  const clearZGrants = () => { if (fs.existsSync(zGrants)) fs.rmSync(zGrants, { recursive: true, force: true }); };
+  const runZ = (cid, cmd) => runHook({ conversationId: cid, cwd: zWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, zEnv);
+  const b64u = (s) => Buffer.from(s, "utf8").toString("base64url");
+  try {
+    // A01: help bare (0 grants), valid --jq and --jq64 (1 digest-bound grant), Watchpoint 1 (current not rewritten to --id), Watchpoint 2 (.. allowed, redirects/pipes denied)
+    clearZGrants();
+    assert.equal(runZ(zParent, "agy-context transcript analyze --help").decision, "allow");
+    assert.equal(runZ(zParent, "agy-context transcript analyze -h").decision, "allow");
+    assert.equal(listZGrants().length, 0, "A01 analyze --help must mint 0 grants");
+
+    const ok1 = runZ(zParent, `agy-context transcript analyze ${zTarget} --jq '[.[] | select(.step_index < 50) | .step_index]'`);
+    assert.equal(ok1.decision, "allow", ok1.reason);
+    assert.equal(listZGrants().length, 1);
+    assert.equal(listZGrants()[0].subcommand, "analyze");
+    assert.equal(listZGrants()[0].targetConvId, zTarget);
+    assert.match(listZGrants()[0].requestDigest || "", /^[a-f0-9]{64}$/);
+    clearZGrants();
+
+    const ok64 = runZ(zOpen, `agy-context transcript analyze ${zTarget} --jq64 ${b64u("length")}`);
+    assert.equal(ok64.decision, "allow", ok64.reason);
+    assert.equal(listZGrants().length, 1);
+    clearZGrants();
+
+    // Watchpoint 1: analyze current must NOT rewrite current -> --id
+    const curRes = runZ(zSelf, "agy-context transcript analyze current --jq 'length'");
+    assert.equal(curRes.decision, "allow", curRes.reason);
+    assert.ok(!(curRes.overwrite?.CommandLine || "").includes("--id"), `Watchpoint 1: analyze current must not inject --id: ${curRes.overwrite?.CommandLine}`);
+    assert.equal(listZGrants()[0]?.targetConvId, zSelf);
+    clearZGrants();
+
+    // Watchpoint 2: jq recursive descent '..' must NOT be blocked as path traversal
+    const dotDotRes = runZ(zParent, `agy-context transcript analyze ${zTarget} --jq '[.. | numbers]'`);
+    assert.equal(dotDotRes.decision, "allow", `Watchpoint 2: jq '..' must allow: ${dotDotRes.reason}`);
+    clearZGrants();
+
+    // A01/A03 negative grammar, pipes, redirects (including 2>/dev/null), wrappers, stream/stage, bad quoting, bad jq exprs -> ALL deny with 0 grants
+    const badCmds = [
+      `agy-context transcript stream ${zTarget} | jq -c .`,
+      `agy-context transcript stage ${zTarget}`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' | head -n 5`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' 2>/dev/null`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' 2>&1`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' > out.json`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' && echo ok`,
+      `FOO=1 agy-context transcript analyze ${zTarget} --jq 'length'`,
+      `bash -c "agy-context transcript analyze ${zTarget} --jq 'length'"`,
+      `agy-context transcript analyze --id ${zTarget} --jq 'length'`,
+      `agy-context transcript analyze ${zTarget} --jq "length"`,
+      `agy-context transcript analyze ${zTarget} --jq length`,
+      `agy-context transcript analyze ${zTarget} --jq 'a''b'`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' --out ./x.json`,
+      `agy-context transcript analyze ${zTarget} --jq64 '${b64u("length")}'`,
+      `agy-context transcript analyze ${zTarget} --jq64 ${b64u("length")}=`,
+      `agy-context transcript analyze global --jq 'length'`,
+      `agy-context transcript analyze ../x --jq 'length'`,
+      `node bin/agy-context.mjs transcript analyze ${zTarget} --jq 'length'`,
+      `agy-context transcript analyze ${zTarget} --jq 'env'`,
+      `agy-context transcript analyze ${zTarget} --jq '$ENV'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq 'import "m" as m; .'`,
+      `agy-context transcript analyze ${zTarget} --jq '. # comment'`,
+      `agy-context transcript analyze ${zTarget} --jq 'debug'`,
+      `agy-context transcript analyze ${zTarget} --jq '"x" | modulemeta'`
+    ];
+    for (const cmd of badCmds) {
+      const r = runZ(zParent, cmd);
+      assert.equal(r.decision, "deny", `A01/A03 must deny: ${cmd}`);
+    }
+    assert.equal(listZGrants().length, 0, "Denied analyze commands must mint 0 grants");
+
+    // A02 caller matrix: deny child, self-only foreign, missing lineage, global caller all denied with 0 grants
+    for (const [cid, cmd] of [
+      [zDeny, `agy-context transcript analyze ${zTarget} --jq 'length'`],
+      [zSelf, `agy-context transcript analyze ${zTarget} --jq 'length'`],
+      [zNoLineage, `agy-context transcript analyze ${zTarget} --jq 'length'`],
+      ["global", `agy-context transcript analyze ${zTarget} --jq 'length'`]
+    ]) {
+      assert.equal(runZ(cid, cmd).decision, "deny", `A02 caller ${cid} must deny: ${cmd}`);
+    }
+    assert.equal(listZGrants().length, 0);
+  } finally {
+    fs.rmSync(zTmp, { recursive: true, force: true });
+  }
+  console.log("✓ Group Z: Batch 2 bounded internal analyze hook governance (A01-A03, Watchpoints 1 & 2) verified");
+}
+
 hermetic.cleanup();
 console.log("\n=================================================");
 console.log("ALL 2.0 PRETOOLUSE HOOK GOVERNANCE TESTS PASSED!");

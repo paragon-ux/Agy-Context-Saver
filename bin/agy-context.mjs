@@ -15,12 +15,14 @@ import { validateSafeExportOutPath } from "../lib/path-guards.mjs";
 import {
   consumeTranscriptAccessGrant,
   manageTranscriptAccessPolicy,
-  resolveCallerEnvId
+  resolveCallerEnvId,
+  parseAnalyzeArgs
 } from "../lib/access-policy.mjs";
 import {
   readTranscript,
   queryTranscript,
   getStepDetail,
+  analyzeTranscript,
   checkContextHealth,
   listTranscriptConversations,
   exportSanitizedTranscript,
@@ -68,6 +70,7 @@ Transcript Commands:
   transcript read [id]         Stream recent turns in Markdown/JSON (--outline, --full)
   transcript query [pat] [id]  Search turns and tool calls (grep, search, find, tools)
   transcript step <N|N..M>     Extract full fields for one step or range (--field, --tail)
+  transcript analyze <id>      Run a bounded jq query over one authorized transcript
   transcript health [id]       Audit turns, transcript size, RTK, and polling (stats, info)
   transcript list              List recent sessions with optional lineage (alias: ls)
   transcript export [id]       Export sanitized transcript index (--sanitized, dump)
@@ -119,6 +122,7 @@ const SUBCOMMAND_HELP = {
       "  read [id]            Stream recent conversation turns (--outline, --full, --out)",
       "  query [pat] [id]     Search turns and tool calls (grep, search, find, tools, outline)",
       "  step <N|N..M> [id]   Extract untruncated fields for a step, list, or range",
+      "  analyze <id>         Run a bounded jq query over one authorized transcript",
       "  health [id]          Check turn counts, byte size, RTK, and polling (stats, info)",
       "  list                 List recent conversations with optional lineage (alias: ls)",
       "  export [id]          Export sanitized transcript index (--sanitized, alias: dump)",
@@ -188,6 +192,17 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript step 42 --id <uuid> --field content --full --out ./step-42.md"
     ],
     footer: "Recorded upstream Antigravity spillover previews add '[Upstream note: ...]' in Markdown and\nupstreamTruncated: true in JSON; re-fetching the same step cannot recover omitted source bytes."
+  },
+  analyze: {
+    title: "transcript analyze",
+    usage: "agy-context transcript analyze <id> --jq '<expr>'",
+    body: [
+      "  --jq <expr>    jq expression over the authorized record array",
+      "  --jq64 <expr>  Unpadded base64url UTF-8 alternative for shell quoting",
+      "  Optional jq 1.7/1.8; 16 MiB input, 9.2 KB result, 5 s timeout; no pipes or redirects."
+    ],
+    examples: ["agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError==true) | .step_index]'"],
+    footer: "Use query --summary and step --field for selective retrieval. Analytical results are not sanitized."
   },
   health: {
     title: "transcript health (aliases: stats, info)",
@@ -839,6 +854,17 @@ const TRANSCRIPT_HANDLERS = {
     });
   },
 
+  analyze(sub, rest) {
+    pendingErrorGrantContext = null;
+    const failAnalyze = (reason) => { process.stderr.write(`[ACS_ANALYZE_ERROR] ${reason}; use query --summary / step --field or narrow expression\n`); process.exit(1); };
+    const parsed = parseAnalyzeArgs(rest);
+    if (parsed.help) { printSubcommandHelp("analyze"); process.exit(0); }
+    if (parsed.error) failAnalyze(parsed.error);
+    const res = analyzeTranscript({ conversationId: parsed.target, expression: parsed.expression });
+    if (res.isError) failAnalyze(res.error);
+    process.stdout.write(res.json);
+  },
+
   async health(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
       booleans: ["json"],
@@ -988,7 +1014,7 @@ async function handleTranscriptCommand(argv) {
   const canonical = HELP_ALIASES[sub] || sub;
   const handler = TRANSCRIPT_HANDLERS[canonical];
   if (!handler) {
-    throw new Error(`Unknown transcript subcommand '${sub}'. Expected read, query, step, health, list, export, or access.`);
+    throw new Error(`Unknown transcript subcommand '${sub}'. Expected read, query, step, analyze, health, list, export, or access.`);
   }
   await handler(sub, argv.slice(1));
 }
