@@ -30,7 +30,8 @@ import {
 import {
   recordTranscriptHookGrant,
   isTopLevelUnrestrictedSession,
-  isSafeSessionId
+  isSafeSessionId,
+  parseAnalyzeArgs
 } from "../../lib/access-policy.mjs";
 import {
   HOOK_REPO_ROOT,
@@ -41,25 +42,32 @@ import {
   writeAtomicJson,
   updateSessionState,
   resolveHookPath,
+  hasDotDotTraversal,
   expandLeadingTilde,
   hasInlineTranscriptCoreInvocation,
   cleanFileToken,
   getCallerLineage,
   evaluateCallerTranscriptAccess,
   isProtectedInternalState,
+  CODE_FILE_ACCESS_RE,
   isInsideAgyContextSaverRepo,
   isProtectedGovernanceFileMutationPath,
+  featureEditPrompt,
   isUserEditableGeminiConfigPath,
   isProtectedGovernanceDirPath,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
+  isSymlinkMaskedInternalPath,
+  hasInternalSymlinkSegment,
   isStepSpilloverPath,
+  validateSpilloverTarget,
   isExecutableScriptPath,
   matchTaskLogToken,
   extractTaskLogMatches,
   resolveInternalReadStatPaths,
   getTaskState,
+  TRANSCRIPT_OUT_HINT,
   buildInternalStateShellDenial
 } from "./common.mjs";
 
@@ -247,7 +255,6 @@ const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "eval"])
 const CODE_INTERPRETERS = new Set(["python", "python2", "python3", "node", "perl", "ruby", "php", "pwsh", "powershell"]);
 
 const normalizeCmdName = (tok) => path.basename(String(tok || "").replace(/\\/g, "/")).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
-const hasDotDotTraversal = (s) => Boolean(s && typeof s === "string" && /(?:^|[\/\\])\.\.(?:$|[\/\\])/.test(s));
 const isUnquotedRedir = (t) => Boolean(t && !t.quoted && (REDIRECT_OP_REGEX.test(t.raw) || REDIRECT_ATTACHED_REGEX.test(t.raw)));
 
 function parseHeredocTag(cmd, pos) {
@@ -988,7 +995,10 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
       if (isDirVerb && isProtectedGovernanceDirPath(tok, cwd)) {
         return { decision: "deny", reason: "Antigravity Execution Governance: Shell mutation of protected Antigravity hook, shim, or governance source files is strictly prohibited." };
       }
-      if (isProtectedGovernanceFileMutationPath(tok, convId, ctx)) {
+      const mutation = isProtectedGovernanceFileMutationPath(tok, convId, ctx);
+      if (mutation === "feature-source") {
+        record({ decision: "force_ask", reason: featureEditPrompt(tok) });
+      } else if (mutation) {
         if (!isDestructive && isUserEditableGeminiConfigPath(tok, convId, ctx)) {
           record({ decision: "force_ask", reason: `[GEMINI CONFIG MUTATION] Shell edit to Antigravity user configuration '${tok}' requires explicit user confirmation.` });
         } else {
@@ -1019,13 +1029,13 @@ const TRANSCRIPT_HELP_SUBCOMMANDS = new Set(["help", "--help", "-h"]);
 const TRANSCRIPT_ADMIN_SUBCOMMANDS = new Set(["access", "policy"]);
 const ADMIN_MUTATION_TOKENS = new Set(["--off", "--deny-children", "--on", "--reset", "--self-only", "--mode", "--allow", "--deny", "--ttl", "off", "deny", "lock", "on", "open", "reset", "unlock", "self-only"]);
 
-function isAllowedAgyContextScriptPath(scriptToken, cwd = "") {
+function isAllowedAgyContextScriptPath(scriptToken, cwd = "", strictCanonical = false) {
   if (!scriptToken || hasDotDotTraversal(scriptToken)) return false;
   const norm = scriptToken.replace(/\\/g, "/");
   if (!norm.endsWith("/bin/agy-context.mjs") && norm !== "bin/agy-context.mjs") return false;
   const pluginRoot = path.join(getProfileHomeDir(), ".gemini", "config", "plugins", "agy-context-saver");
   const allowed = new Set([resolveRealOrAncestorPath(path.join(HOOK_REPO_ROOT, "bin", "agy-context.mjs")), resolveRealOrAncestorPath(path.join(pluginRoot, "bin", "agy-context.mjs"))]);
-  return norm === "bin/agy-context.mjs" || allowed.has(resolveRealOrAncestorPath(resolveHookPath(scriptToken, cwd)));
+  return (!strictCanonical && norm === "bin/agy-context.mjs") || allowed.has(resolveRealOrAncestorPath(resolveHookPath(scriptToken, cwd)));
 }
 
 function isAllowedAgyContextBinaryToken(binToken, cwd = "") {
@@ -1056,10 +1066,14 @@ function parseAgyContextTranscriptTokens(tokens, cwd = "") {
   }
   if (subOffset === -1) return null;
   const subcommand = tokens[subOffset] !== undefined ? String(tokens[subOffset]).trim() : "help";
+  const isAnalyzeSub = subcommand === "analyze";
+  if (isAnalyzeSub && cmd0 === "node" && subOffset >= 2) {
+    invalidBinaryPath = !isAllowedAgyContextScriptPath(tokens[subOffset - 2], cwd, true);
+  }
   const isReadSub = TRANSCRIPT_READ_SUBCOMMANDS.has(subcommand);
   const isHelpSub = TRANSCRIPT_HELP_SUBCOMMANDS.has(subcommand);
   const isAdminSub = TRANSCRIPT_ADMIN_SUBCOMMANDS.has(subcommand);
-  return { subOffset, subcommand, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand: isReadSub || isHelpSub || isAdminSub, hasNodeFlags, invalidBinaryPath, tokens };
+  return { subOffset, subcommand, isAnalyzeSub, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand: isAnalyzeSub || isReadSub || isHelpSub || isAdminSub, hasNodeFlags, invalidBinaryPath, tokens };
 }
 
 function findAgyContextTranscriptUsage(segments, cwd = "", depth = 0) {
@@ -1101,18 +1115,25 @@ function canCallerMutateTranscriptAccess(convId, ctx = {}) {
   return isTopLevelUnrestrictedSession(convId, lineage, evaluateCallerTranscriptAccess(convId, ctx));
 }
 
+const TRANSCRIPT_VALUE_FLAGS = {
+  read: new Set(["id", "mode", "last-turns", "last", "tail", "offset", "limit", "start", "end", "max-chars", "out", "output", "file"]),
+  query: new Set(["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"]),
+  step: new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]),
+  health: new Set(["id", "parent", "file"]),
+  list: new Set(["limit", "parent"]),
+  export: new Set(["id", "parent", "start", "end", "limit", "max-chars", "out", "output", "file"])
+};
+const KNOWN_TRANSCRIPT_VALUE_FLAGS = new Set(Object.values(TRANSCRIPT_VALUE_FLAGS).flatMap((flags) => [...flags]));
+const TRANSCRIPT_VALUE_FAMILY = {
+  grep: "query", search: "query", find: "query", tools: "query", outline: "query", summary: "query",
+  stats: "health", info: "health", ls: "list", dump: "export"
+};
+const POSITIONAL_QUERY_SUBS = new Set(["query", "grep", "search", "find"]);
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
-  const valueFlags = ["query", "grep", "search", "find", "tools"].includes(sub)
-    ? new Set(["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"])
-    : sub === "step"
-      ? new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"])
-      : ["health", "stats", "info"].includes(sub)
-        ? new Set(["id", "parent", "file"])
-        : ["list", "ls"].includes(sub)
-          ? new Set(["limit", "parent"])
-          : ["export", "dump"].includes(sub)
-            ? new Set(["id", "parent", "start", "end", "limit", "max-chars", "out", "output", "file"])
-            : new Set(["id", "query", "roles", "field", "mode", "last-turns", "last", "tail", "offset", "limit", "start", "end", "max-chars", "out", "output", "file"]);
+  const family = TRANSCRIPT_VALUE_FAMILY[sub] ?? sub;
+  const valueFlags = TRANSCRIPT_VALUE_FLAGS[family];
 
   const opts = {};
   const idValues = [];
@@ -1129,7 +1150,15 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
       sanitized = eq === -1 ? true : tok.slice(eq + 1) === "true";
       continue;
     }
-    if (!valueFlags.has(key)) continue;
+    if (!valueFlags.has(key)) {
+      if (!KNOWN_TRANSCRIPT_VALUE_FLAGS.has(key)) continue;
+      const error = `Antigravity Execution Governance: Flag '--${key}' is not supported on 'agy-context transcript ${sub}'`;
+      if ((family === "list" || family === "health") && (key === "out" || key === "output")) {
+        return { error: error + ". Pipe to 'jq'/'head' (or use '--out' on outline/query/read/step)." };
+      }
+      if (sub === "step" && key === "mode") return { error: error + " ('step' always loads full step records)." };
+      return { error: error + "." };
+    }
     const val = eq === -1 ? (i + 1 < restTokens.length ? restTokens[++i] : null) : tok.slice(eq + 1);
     if (val === null) continue;
     if (key === "id") String(val).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
@@ -1139,7 +1168,10 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
 
   const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
   const pos = [...positionals];
-  if (["query", "grep", "search", "find", "tools"].includes(sub)) {
+  if (POSITIONAL_QUERY_SUBS.has(sub) && opts.query === undefined && opts.id === undefined && pos.length === 1 && STRICT_UUID_RE.test(pos[0])) {
+    return { error: `Ambiguous positional UUID '${pos[0]}' for 'transcript ${sub}': pass '--id <uuid>' to inspect that conversation, or '--query <uuid>' to search for that UUID text.` };
+  }
+  if (POSITIONAL_QUERY_SUBS.has(sub) || sub === "tools") {
     if (opts.query === undefined && pos.length) opts.query = pos.shift();
     if (opts.id === undefined && pos.length) { opts.id = pos.shift(); idValues.push(opts.id); }
   } else if (sub === "step") {
@@ -1166,6 +1198,8 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
   };
 }
 
+// Keep in sync with the filter set. egrep and fgrep are grep variants.
+const TRANSCRIPT_FILTER_LABEL = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
 const SAFE_TRANSCRIPT_FILTER_CMDS = new Set(["head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "jq", "cut", "sort", "uniq", "tr"]);
 const GREP_FILTER_SHORT_BOOL = new Set(["i", "v", "n", "c", "E", "F", "P", "G", "w", "x", "o", "q", "s", "S", "h", "H", "a", "U"]);
 const GREP_FILTER_SHORT_NUM = new Set(["m", "A", "B", "C"]);
@@ -1397,17 +1431,34 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   const cwd = ctx?.cwd || "";
   const match = segments.length ? findAgyContextTranscriptUsage(segments, cwd) : null;
   if (!match) return { matched: false, allowed: false };
-  const { seg, segIndex, totalSegs, hadWrapper, subOffset, subcommand, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand, hasNodeFlags, invalidBinaryPath } = match;
+  const { seg, segIndex, totalSegs, hadWrapper, subOffset, subcommand, isAnalyzeSub, isReadSub, isHelpSub, isAdminSub, isKnownSubcommand, hasNodeFlags, invalidBinaryPath } = match;
   const fail = (reason, isAccessDenial = false) => ({ matched: true, allowed: false, isAccessDenial, reason });
+
+  if (isAnalyzeSub) {
+    if (segIndex !== 0 || totalSegs !== 1 || (seg.leadingSep && seg.leadingSep !== "\n") || hadWrapper || hasNodeFlags || invalidBinaryPath || seg.hasRedirect || seg.hasHeredoc || seg.hasSubshell) {
+      return fail("Antigravity Execution Governance: 'agy-context transcript analyze' must be a single unchained command with no pipelines, redirects, wrappers, env prefixes, node flags, heredocs, or subshells.");
+    }
+    const rawDetailed = getSegTokens(seg).slice(subOffset + 1);
+    const parsed = parseAnalyzeArgs(rawDetailed.map((t) => t.value), { rawTokens: rawDetailed });
+    if (parsed.help) return { matched: true, allowed: true, subcommand, isAnalyze: true, mode: "open", needsReadGrant: false, injectSelfId: null };
+    if (parsed.error) return fail(`Antigravity Execution Governance: Invalid 'agy-context transcript analyze' request (${parsed.error}). Use: agy-context transcript analyze <id> --jq '<expr>' or --jq64 <base64url>.`);
+    if (!isSafeSessionId(convId) || convId === "global") return fail("Antigravity Execution Governance: Verified caller identity is required for 'agy-context transcript analyze'.", true);
+    const lineage = getCallerLineage(convId, ctx), accessEval = evaluateCallerTranscriptAccess(convId, ctx);
+    if (accessEval.error) return fail(accessEval.error);
+    if (lineage.lineageStatus !== "ok" || !accessEval.allowed) return fail(`Antigravity Execution Governance: 'agy-context transcript analyze' is restricted for this session (${accessEval.rosterName ? `@${accessEval.rosterName} (${convId})` : convId}) by parent governance [mode=${accessEval.mode}, source=${accessEval.source}]. Do NOT retry transcript inspection commands or attempt direct '.system_generated' file/shell reads.`, true);
+    const resolvedTarget = parsed.isCurrent ? convId : parsed.target;
+    if (accessEval.mode === "self-only" && resolvedTarget !== convId) return fail(`Antigravity Execution Governance: Cross-session 'agy-context transcript analyze' of '${resolvedTarget}' is disabled in self-only mode (caller: ${convId}).`, true);
+    return { matched: true, allowed: true, subcommand, isAnalyze: true, mode: accessEval.mode, targetConvId: resolvedTarget, requestDigest: parsed.requestDigest, needsReadGrant: true, injectSelfId: null };
+  }
 
   const seg0CleanDetailed = !seg.hasRedirect ? getSegTokens(seg) : filterAllowedStderrRedirects(getSegTokens(seg));
   const hasValidPipeline = totalSegs === 1 || (totalSegs <= 7 && (isReadSub || isHelpSub) && segments.slice(1).every(isSafeReadOnlyTranscriptFilterSegment));
   if (segIndex !== 0 || !hasValidPipeline || (seg.leadingSep && seg.leadingSep !== "\n") || hadWrapper || hasNodeFlags || invalidBinaryPath || !seg0CleanDetailed || seg.hasHeredoc || seg.hasSubshell) {
-    return fail("Antigravity Execution Governance: 'agy-context transcript' access to .system_generated must be a single unchained command or piped strictly to read-only stdin filters (rg/grep/head/tail/jq/wc/cut/sort/uniq/tr; no &&, ;, write redirects, file operands, wrappers, env prefixes, node flags, heredocs, or subshells). Use: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ('--out <path>' if >9 KB raw).");
+    return fail(`Antigravity Execution Governance: 'agy-context transcript' access to .system_generated must be a single unchained command or piped strictly to read-only stdin filters (${TRANSCRIPT_FILTER_LABEL}; no &&, ;, ||, write redirects, file operands, wrappers, env prefixes, node flags, heredocs, or subshells). Use: 'list --parent <uuid>'/'health --parent <uuid> or --id u1,u2' with --json, then parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.`);
   }
   const tokens = seg.hasRedirect ? seg0CleanDetailed.map((t) => t.value) : match.tokens;
   if (!isKnownSubcommand) {
-    return fail(`Antigravity Execution Governance: Unknown 'agy-context transcript' subcommand '${subcommand}'. Expected read, query, step, health, list, export, or access.`);
+    return fail(`Antigravity Execution Governance: Unknown 'agy-context transcript' subcommand '${subcommand}'. Expected read, query, step, analyze, health, list, export, or access.`);
   }
 
   const brainDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
@@ -1545,6 +1596,8 @@ function filterProseFlags(detailed, subIdx, allTokens, envPrefix, shouldSkipPair
   return kept.join(" ");
 }
 
+const GIT_GLOBAL_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+
 function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
   const allTokens = getSegTokens(seg);
   const { prefix: envPrefix, body } = splitEnvPrefix(seg.text, allTokens);
@@ -1573,16 +1626,16 @@ function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
 
   // git commit/tag (-m) and git log/rev-list/shortlog (--grep/-S/-G)
   const gitBase = rtkBase("git");
+  const gitSubIdx = gitBase !== -1 ? skipGlobal(gitBase + 1, GIT_GLOBAL_VALUE_FLAGS) : -1;
+  const gitSub = gitSubIdx !== -1 && gitSubIdx < detailed.length ? normalizeCmdName(detailed[gitSubIdx].value) : "";
   if (gitBase !== -1) {
-    const subIdx = skipGlobal(gitBase + 1, new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]));
-    const gitSub = subIdx < detailed.length ? normalizeCmdName(detailed[subIdx].value) : "";
     if (gitSub === "commit" || gitSub === "tag") {
       const preRe = gitSub === "commit" ? /^-[apsnvqezoih]*m$/ : /^-[asfdvin]*m$/;
       const inlRe = gitSub === "commit" ? /^-[apsnvqezoih]*m.+/ : /^-[asfdvin]*m.+/;
-      return filterProseFlags(detailed, subIdx, allTokens, envPrefix, (v) => v === "-m" || v === "--message" || preRe.test(v), (v) => v.startsWith("--message=") || (!v.startsWith("--") && inlRe.test(v)));
+      return filterProseFlags(detailed, gitSubIdx, allTokens, envPrefix, (v) => v === "-m" || v === "--message" || preRe.test(v), (v) => v.startsWith("--message=") || (!v.startsWith("--") && inlRe.test(v)));
     }
     if (["log", "rev-list", "shortlog"].includes(gitSub)) {
-      return filterProseFlags(detailed, subIdx, allTokens, envPrefix, (v) => v === "--grep" || v === "-S" || v === "-G", (v) => v.startsWith("--grep=") || ((v.startsWith("-S") || v.startsWith("-G")) && v.length > 2));
+      return filterProseFlags(detailed, gitSubIdx, allTokens, envPrefix, (v) => v === "--grep" || v === "-S" || v === "-G", (v) => v.startsWith("--grep=") || ((v.startsWith("-S") || v.startsWith("-G")) && v.length > 2));
     }
   }
 
@@ -1616,7 +1669,8 @@ function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
   // Search commands (`grep`, `rg`, `git grep`, `rtk grep/rg`): skip pattern, inspect only target paths / -f files / redirects
   let argStart = -1;
   if (SEARCH_COMMANDS.has(cmd0)) argStart = 1;
-  else if ((cmd0 === "rtk" && (cmd1 === "grep" || cmd1 === "rg")) || (cmd0 === "git" && cmd1 === "grep")) argStart = 2;
+  else if (gitSub === "grep") argStart = gitSubIdx + 1;
+  else if (cmd0 === "rtk" && (cmd1 === "grep" || cmd1 === "rg")) argStart = 2;
   else if (cmd0 === "node" && detailed[1] && isTrustedLocalRtkLauncherPath(detailed[1].value) && (cmd2 === "grep" || cmd2 === "rg")) argStart = 3;
 
   if (argStart !== -1) {
@@ -1650,7 +1704,6 @@ function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
   return unquoted && unquoted !== seg.text ? `${seg.text}\n${unquoted}` : seg.text;
 }
 
-const CODE_FILE_ACCESS_RE = /\b(?:open|read|readFile|readFileSync|createReadStream|readdir|listdir|scandir|walk|glob|iglob|readlines|Path|subprocess|popen|system|exec|spawn|eval|require|import|from\s+\w+\s+import|__import__|fs\.|os\.|io\.|path\.)\b/i;
 
 function collectInspectableTexts(segments, depth = 0) {
   if (depth > 4) return [];
@@ -1692,39 +1745,44 @@ function hasNonCanonicalAgyTranscriptInvocation(text, depth = 0) {
   return segs.some((seg) => (seg.heredocBodies || []).some((hd) => hd && hasNonCanonicalAgyTranscriptInvocation(hd, depth + 1)));
 }
 
+function internalStateReason(text) {
+  const matched = tokenizeShellWordsDetailed(text).find(({ value }) => isProtectedInternalState(value));
+  return { code: "internal-state", token: matched?.value ?? text.slice(0, 60) };
+}
+
 function getProtectedShellOperationReason(text, { isRestrictedChild = false } = {}) {
   if (!text || typeof text !== "string") return null;
-  if (isProtectedInternalState(text)) return "internal-state";
-  if (hasNonCanonicalAgyTranscriptInvocation(text)) return "non-canonical-cli";
+  if (isProtectedInternalState(text)) return internalStateReason(text);
+  if (hasNonCanonicalAgyTranscriptInvocation(text)) return { code: "non-canonical-cli" };
   // PT-RUN-001: Only block direct inline import/require/spawn of transcript-core / bin/agy-context for restricted children
   if (isRestrictedChild && hasInlineTranscriptCoreInvocation(text)) {
-    return "inline-transcript-core";
+    return { code: "inline-transcript-core" };
   }
   if (
     /(?:^|[\s;|&(])(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID)=/i.test(text) ||
     /(?:process\.env|os\.environ)\s*(?:\.\s*(?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID)\b|\[\s*['"](?:AGY_TEST_PROFILE_DIR|AGY_BRAIN_DIR|(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID)['"]\s*\])/i.test(text) ||
     /(?:^|[\s;|&(])(?:unset\s+(?:--\s+)?|env\s+(?:-u\s+|--unset[=\s]+))(?:ANTIGRAVITY|GEMINI)_CONVERSATION_ID\b/i.test(text)
-  ) return "governance-env";
+  ) return { code: "governance-env" };
 
   const touchesStateEnv =
     /(?:^|[\s;|&(])(?:XDG_STATE_HOME|LOCALAPPDATA)=/i.test(text) ||
     /(?:process\.env|os\.environ)\s*(?:\.\s*(?:XDG_STATE_HOME|LOCALAPPDATA)\b|\[\s*['"](?:XDG_STATE_HOME|LOCALAPPDATA)['"]\s*\])/i.test(text);
   if (touchesStateEnv && (isRestrictedChild || /\bagy-context(?:-saver)?\b|\bexecution-guard\b|\btranscript(?:-access|-core)?\b|\.gemini\b/i.test(text))) {
-    return "governance-env";
+    return { code: "governance-env" };
   }
 
   if (
     /\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+(?![^\/\\\s'"]+[\/\\](?:scratch|browser_sandbox|swarm_view|\.agents)(?:$|[\/\\])|[^\/\\\s'"]+[\/\\][^\/\\\s'"]+\.(?:md|txt|json|csv|tsv|yaml|yml|xml|zip|png|jpg|jpeg|gif|svg|html|css|webp|bmp|ico|pdf|mp3|wav|mp4|webm|mov)\b)/i.test(text) &&
     /\b(?:ln|cp|mv|rsync|tar|zip|find|readdir|readdirSync|scandir|listdir|walk|glob|iglob|readFile|readFileSync|createReadStream|open|openSync)\b/i.test(text)
-  ) return "internal-state";
+  ) return internalStateReason(text);
   return null;
 }
 
-function buildProtectedShellReasonMessage(code, convId, ctx) {
-  if (code === "non-canonical-cli") return "Antigravity Execution Governance: 'agy-context transcript' must be invoked as a single unchained command or piped strictly to read-only stdin filters (rg/grep/head/tail/jq/wc; no &&, ;, write redirects, subshells, or '..' traversal). Follow: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ('--out <path>' if >9 KB raw).";
+function buildProtectedShellReasonMessage({ code, token }, convId, ctx) {
+  if (code === "non-canonical-cli") return `Antigravity Execution Governance: 'agy-context transcript' must be invoked as a single unchained command or piped strictly to read-only stdin filters (${TRANSCRIPT_FILTER_LABEL}; no &&, ;, write redirects, subshells, or '..' traversal). Follow: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.`;
   if (code === "inline-transcript-core") return "Antigravity Execution Governance: Direct inline script or interpreter imports of 'transcript-core.mjs' or 'bin/agy-context.mjs' are prohibited. Invoke 'agy-context transcript' (read-only '|' ok; no '&&'/';') directly via run_command instead.";
   if (code === "governance-env") return "Antigravity Execution Governance: Overriding Antigravity governance/state environment variables (AGY_TEST_PROFILE_DIR, AGY_BRAIN_DIR, ANTIGRAVITY_CONVERSATION_ID, GEMINI_CONVERSATION_ID, or governance-scoped XDG_STATE_HOME/LOCALAPPDATA) inside shell commands is prohibited.";
-  return buildInternalStateShellDenial(convId, ctx);
+  return buildInternalStateShellDenial(convId, ctx, token);
 }
 
 // 1B.1: Repo-scoped restricted-child lifecycle guard (zero hardcoded `/agy-squad/` regex)
@@ -1819,7 +1877,8 @@ const RTK_READ_ALLOWED_LEVELS = new Set(["none", "minimal", "aggressive"]);
 
 function parseBoundedReadCommand(cmd, mode) {
   if (!cmd || typeof cmd !== "string") return null;
-  const tokens = tokenizeShellWords(cmd);
+  const words = tokenizeShellWordsDetailed(cmd);
+  const tokens = words.map((word) => word.value);
   if (tokens.length < 2) return null;
   let argStart = -1;
   if (mode === "rtk") {
@@ -1832,6 +1891,7 @@ function parseBoundedReadCommand(cmd, mode) {
   if (argStart === -1) return null;
 
   const operands = [];
+  let operandWord;
   const lineLimits = [];
   let hasInvalidBound = false;
   let hasDisallowedFlag = false;
@@ -1845,7 +1905,7 @@ function parseBoundedReadCommand(cmd, mode) {
   for (let i = argStart; i < tokens.length; i++) {
     const tok = tokens[i];
     if (!afterDD && tok === "--") { afterDD = true; continue; }
-    if (afterDD || !tok.startsWith("-") || tok === "-") { operands.push(tok); continue; }
+    if (afterDD || !tok.startsWith("-") || tok === "-") { operands.push(tok); operandWord = words[i]; continue; }
 
     if (mode === "rtk") {
       if (["--head-lines", "--tail-lines", "--max-lines", "-m"].includes(tok)) { if (i + 1 >= tokens.length) hasInvalidBound = true; else recordLimit(tokens[++i]); continue; }
@@ -1869,7 +1929,19 @@ function parseBoundedReadCommand(cmd, mode) {
       hasDisallowedFlag = true;
     }
   }
-  return { operands, hasSafeLineBound: lineLimits.length > 0 && !hasInvalidBound, hasDisallowedFlag };
+  return { operands, operandWord, hasSafeLineBound: lineLimits.length > 0 && !hasInvalidBound, hasDisallowedFlag };
+}
+
+function effectiveShellReadPath(word) {
+  if (!word) return "";
+  const { value, raw } = word;
+  const win = process.platform === "win32";
+  if (/['"$%!\x60\r\n]/.test(value) || (!win && raw.includes("\\"))) return "";
+  if (raw === '"' + value + '"' || raw === "'" + value + "'") return value.startsWith("~") ? "" : value;
+  if (raw !== value || /[\s\\*?[\]{}#<>&|;]/.test(value)) return "";
+  if (!value.startsWith("~")) return value;
+  const home = process.env.HOME;
+  return !win && value.startsWith("~/") && home && path.isAbsolute(home) ? home + value.slice(1) : "";
 }
 
 // ============================================================================
@@ -1900,7 +1972,7 @@ const RTK_HIGH_ROI_SUBCMDS = {
 };
 const RTK_HIGH_ROI_PKG_RUN_SCRIPTS = new Set(["lint"]);
 const RTK_RUNNER_VALUE_FLAGS = {
-  git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]),
+  git: GIT_GLOBAL_VALUE_FLAGS,
   npm: new Set(["--prefix", "-C", "--cwd", "--workspace", "-w"]),
   pnpm: new Set(["--dir", "-C", "--filter", "-F", "--prefix"]),
   bun: new Set(["--cwd"]),
@@ -2199,6 +2271,61 @@ function postProcessCommand(rawCmd, effCmd, rtkPrefix) {
 // Main Section 1 Entrypoint (`handleRunCommand`)
 // ============================================================================
 
+function expandStaticAgyAliases(text) {
+  const aliases = new Map();
+  for (const match of text.matchAll(/(?<![\w$])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|'"]+))/g)) {
+    const value = match[2] ?? match[3] ?? match[4];
+    if (/agy-context(?:-saver)?/i.test(value)) aliases.set(match[1], value);
+  }
+  let expanded = text;
+  for (const [name, value] of aliases) {
+    expanded = expanded.replace(new RegExp(`\\$(?:\\{${name}\\}|${name}(?![\\w]))`, "g"), () => value);
+  }
+  return expanded;
+}
+
+function checkShellCrossConversationBrainAccess(segments, inspectableCombined, convId, ctx, callerAccess) {
+  const access = callerAccess || evaluateCallerTranscriptAccess(convId, ctx);
+  if (!access.isRestrictedChild && access.allowed && access.mode !== "self-only") return null;
+  const checkVal = (raw) => {
+    if (!raw || typeof raw !== "string") return false;
+    if (isCrossConversationTargetDenied(raw, convId, ctx, access)) return true;
+    const eq = raw.indexOf("=");
+    return eq > 0 && eq < raw.length - 1 && isCrossConversationTargetDenied(raw.slice(eq + 1), convId, ctx, access);
+  };
+  const brainDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" }).map((d) => d.replace(/\\/g, "/").replace(/\/+$/, "")).filter(Boolean);
+  const scanLiteral = (text) => {
+    if (!text || typeof text !== "string") return false;
+    for (const m of text.matchAll(/(?:[A-Za-z]:)?[^\s"'`<>|;()\[\]{}]*\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+[^\s"'`<>|;()\[\]{}]+/gi)) {
+      if (checkVal(m[0])) return true;
+    }
+    const norm = text.replace(/\\/g, "/");
+    for (const bDir of brainDirs) {
+      for (let pos = norm.indexOf(bDir + "/"); pos !== -1; pos = norm.indexOf(bDir + "/", pos + bDir.length + 1)) {
+        const owner = norm.slice(pos + bDir.length + 1).split(/[/\s"'`<>|;()\[\]{}]/)[0];
+        if (owner && (!convId || convId === "global" || owner !== convId)) return true;
+      }
+    }
+    return false;
+  };
+  const scanSegs = (segs, depth = 0) => {
+    if (depth > 4) return false;
+    for (const seg of segs) {
+      const toks = getSegTokens(seg);
+      if (toks.some((t) => checkVal(t.value) || (t.raw !== t.value && checkVal(t.raw))) || extractRedirectTargets(toks).some(checkVal)) return true;
+      const wrap = extractSimpleWrappedScript(seg.text);
+      if (wrap?.innerScript && scanSegs(splitShellSegments(wrap.innerScript), depth + 1)) return true;
+      if ((seg.subshells || []).some((sub) => scanSegs(splitShellSegments(sub), depth + 1))) return true;
+      if ((seg.heredocBodies || []).some((hd) => hd && (scanLiteral(hd) || scanSegs(splitShellSegments(hd), depth + 1)))) return true;
+    }
+    return false;
+  };
+  if ((ctx?.cwd && checkVal(ctx.cwd)) || scanSegs(segments) || scanLiteral(inspectableCombined)) {
+    return { decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation shell access to another session's brain artifacts is prohibited under Parent Transcript Isolation." };
+  }
+  return null;
+}
+
 export async function handleRunCommand(ctx) {
   const { args, convId, cwd } = ctx;
   const rawCmd = args.CommandLine !== undefined ? args.CommandLine : args.command;
@@ -2212,7 +2339,11 @@ export async function handleRunCommand(ctx) {
   const segments = splitShellSegments(rawCmd);
 
   const mutVerdict = checkShellMutations(segments, convId, ctx);
-  if (mutVerdict) respond(mutVerdict);
+  if (mutVerdict?.decision === "deny") respond(mutVerdict);
+  if (mutVerdict) {
+    const crossBeforePrompt = checkShellCrossConversationBrainAccess(segments, collectInspectableTexts(segments).join("\n"), convId, ctx);
+    respond(crossBeforePrompt || mutVerdict);
+  }
 
   const blockingWatch = findBlockingWatchLoop(segments);
   if (blockingWatch) {
@@ -2225,7 +2356,15 @@ export async function handleRunCommand(ctx) {
     });
   }
 
-  const agyTranscriptCheck = checkAgyContextTranscriptCommand(segments, convId, ctx);
+  let agyTranscriptCheck = checkAgyContextTranscriptCommand(segments, convId, ctx);
+  if (!agyTranscriptCheck.matched) {
+    const expanded = expandStaticAgyAliases(rawCmd);
+    if (expanded !== rawCmd) {
+      const aliasCheck = checkAgyContextTranscriptCommand(splitShellSegments(expanded), convId, ctx);
+      // Offsets from an expanded command cannot grant access or rewrite the original.
+      if (aliasCheck.matched && !aliasCheck.allowed) agyTranscriptCheck = aliasCheck;
+    }
+  }
   if (agyTranscriptCheck.matched && !agyTranscriptCheck.allowed) {
     if (agyTranscriptCheck.isAccessDenial) {
       const { result } = updateSessionState(convId, (session) => {
@@ -2262,16 +2401,19 @@ export async function handleRunCommand(ctx) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Restricted child sessions cannot execute plugin lifecycle setup or uninstall commands." });
     }
 
+    const crossBrain = checkShellCrossConversationBrainAccess(segments, inspectableCombined, convId, ctx, callerAccess);
+    if (crossBrain) respond(crossBrain);
+
     if ((isSpillover || taskMatch) && !isSingleUnchainedShellCmd(segments)) {
       const hasRtk = Boolean(resolveCachedHostEnv().rtk);
       const reason = isSpillover
         ? (hasRtk
             ? "Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'rtk read <path>' command (no chaining, redirects, subshells, or '..' traversal)."
-            : "Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'head -n 150 <path>' or 'tail -n 150 <path>' command (or bounded 'read_file' <= 150 lines; no chaining, redirects, subshells, or '..' traversal).")
+            : `Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines; no chaining, redirects, subshells, or '..' traversal).`)
         : (taskMatches.length > 0 && taskMatches.every((m) => getTaskState(m, convId, ctx) === "COMPLETED")
             ? (hasRtk
                 ? "Antigravity Execution Governance: Completed task logs must be inspected using a single unchained 'rtk read <path>' command (no chaining, pipes, redirects, subshells, or '..' traversal)."
-                : "Antigravity Execution Governance: Completed task logs must be inspected using a single unchained 'head -n 150 <path>' or 'tail -n 150 <path>' command (or bounded 'read_file' <= 150 lines; no chaining, pipes, redirects, subshells, or '..' traversal).")
+                : `Antigravity Execution Governance: Completed task logs must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines; no chaining, pipes, redirects, subshells, or '..' traversal).`)
             : buildInternalStateShellDenial(convId, ctx));
       respond({ decision: "deny", reason });
     }
@@ -2301,7 +2443,7 @@ export async function handleRunCommand(ctx) {
     if (protectedReason) respond({ decision: "deny", reason: buildProtectedShellReasonMessage(protectedReason, convId, ctx) });
   }
 
-  if (agyTranscriptCheck.allowed && (agyTranscriptCheck.needsReadGrant || agyTranscriptCheck.isAccessMutation)) {
+  if (agyTranscriptCheck.allowed && !agyTranscriptCheck.isAnalyze && (agyTranscriptCheck.needsReadGrant || agyTranscriptCheck.isAccessMutation)) {
     recordTranscriptHookGrant({
       callerConvId: convId,
       subcommand: agyTranscriptCheck.subcommand,
@@ -2317,7 +2459,7 @@ export async function handleRunCommand(ctx) {
   const allowInternalReadRewrite = Boolean(isSingleUnchainedShellCmd(segments) && (isSpillover || (taskMatch && taskState === "COMPLETED")));
   let effectiveCmd = rawCmd;
 
-  if (rtk) {
+  if (rtk && !agyTranscriptCheck.isAnalyze) {
     if (rtkMode === "pregate" || (rtkMode === "off" && allowInternalReadRewrite)) {
       const gated = rewriteCommandViaRtkPreGate(rawCmd, rtk, { allowInternalReadRewrite, preSegments: segments, cwd });
       if (gated.decision !== "allow") respond({ decision: gated.decision, reason: gated.reason });
@@ -2385,23 +2527,51 @@ export async function handleRunCommand(ctx) {
     };
     const isDegradedBoundedRead = Boolean(parsedDegraded?.hasSafeLineBound && isSingleMatchingTarget(parsedDegraded));
 
+    const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
+    const isRestricted = Boolean(callerAccess.isRestrictedChild || !callerAccess.allowed || callerAccess.mode === "self-only");
+    let validatedSpillover;
+
+    // E3: Validate all restricted spillover/task targets BEFORE multi-operand or reader-syntax hints
+    if (isRestricted) {
+      if (isSpillover) {
+        const seg0Words = getSegTokens(segments[0] || { text: "" });
+        const spillWords = [...(parsedEff?.operandWord ? [parsedEff.operandWord] : []), ...(parsedDegraded?.operandWord ? [parsedDegraded.operandWord] : []), ...seg0Words]
+          .filter((w) => w && isStepSpilloverPath(cleanFileToken(w.value)));
+        for (const w of spillWords) {
+          const t = validateSpilloverTarget(effectiveShellReadPath(w), convId, ctx, callerAccess);
+          if (!t.allowed) respond({ decision: "deny", reason: t.reason });
+          validatedSpillover = validatedSpillover || t.validatedPath;
+        }
+      }
+      if (taskMatch && isCrossConversationTargetDenied(taskMatch.realPath || taskMatch.token || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
+        respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
+      }
+    }
+
     if (parsedEff && !isSingleMatchingTarget(parsedEff)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Internal step spillovers and task logs must be inspected strictly one file at a time using 'rtk read <path>' with valid read flags (multi-file operands and mixed targets are prohibited)." });
     }
 
-    const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
-    const isRestricted = Boolean(callerAccess.isRestrictedChild || !callerAccess.allowed || callerAccess.mode === "self-only");
-
     if (isSpillover) {
-      if (isCrossConversationTargetDenied(spilloverTok || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
-        respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's step spillover is prohibited under Parent Transcript Isolation." });
+      const supportedRead = rtk ? parsedEff : (isDegradedBoundedRead ? parsedDegraded : null);
+      if (supportedRead) {
+        const target = validateSpilloverTarget(effectiveShellReadPath(supportedRead.operandWord), convId, ctx, callerAccess);
+        if (!target.allowed) respond({ decision: "deny", reason: target.reason });
+        if (isRestricted) validatedSpillover = target.validatedPath;
+        else {
+          const op = cleanFileToken(supportedRead.operands[0]);
+          const sp = resolveInternalReadStatPaths(op, convId, ctx, null, true);
+          if (isSymlinkMaskedInternalPath(op, cwd) || sp.some((p) => hasInternalSymlinkSegment(p, ctx))) {
+            respond({ decision: "deny", reason: "Antigravity Execution Governance: Symlinked internal Antigravity step spillover or task-log paths are prohibited." });
+          }
+        }
       }
-      if (rtk ? !parsedEff : !isDegradedBoundedRead) {
+      if (!supportedRead) {
         respond({
           decision: "deny",
           reason: rtk
-            ? "Antigravity Execution Governance: Runtime step output spillover files must be inspected using 'rtk read <path>' via run_command (or bounded 'read_file' <= 150 lines) to prevent context blowouts."
-            : "Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'head -n 150 <path>' or 'tail -n 150 <path>' via run_command (or bounded 'read_file' <= 150 lines) to prevent context blowouts."
+            ? `Antigravity Execution Governance: Runtime step output spillover files must be inspected using 'rtk read <path>' via run_command (or 'read_file': omitted bounds <=45 KiB & <=${MAX_SPILLOVER_SLICE_LINES} lines, or slice <=${MAX_SPILLOVER_SLICE_LINES} lines) to prevent context blowouts.`
+            : `Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' via run_command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines) to prevent context blowouts.`
         });
       }
     }
@@ -2410,6 +2580,13 @@ export async function handleRunCommand(ctx) {
       if (isCrossConversationTargetDenied(taskMatch.realPath || taskMatch.token || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
         respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
       }
+      if (!isRestricted) {
+        const op = cleanFileToken(taskMatch.token || parsedEff?.operands?.[0] || "");
+        const sp = resolveInternalReadStatPaths(op, convId, ctx, taskMatch, false);
+        if (isSymlinkMaskedInternalPath(op, cwd) || sp.some((p) => hasInternalSymlinkSegment(p, ctx))) {
+          respond({ decision: "deny", reason: "Antigravity Execution Governance: Symlinked internal Antigravity step spillover or task-log paths are prohibited." });
+        }
+      }
       const allowedTaskRead = rtk
         ? (taskState === "COMPLETED" ? Boolean(parsedEff) : (!isRestricted && Boolean(parsedRaw && parsedEff)))
         : (taskState === "COMPLETED" && isDegradedBoundedRead);
@@ -2417,23 +2594,25 @@ export async function handleRunCommand(ctx) {
         respond({
           decision: "deny",
           reason: rtk
-            ? "Antigravity Execution Governance: Direct shell access to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n- Once completed, inspect output using 'rtk read <path>' via run_command (or bounded 'read_file' <= 150 lines).\n- If actively running, use Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>)."
-            : "Antigravity Execution Governance: Direct shell access to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n- Once completed, inspect output using a single unchained 'head -n 150 <path>' or 'tail -n 150 <path>' via run_command (or bounded 'read_file' <= 150 lines).\n- If actively running, use Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>)."
+            ? `Antigravity Execution Governance: Direct shell access to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n- Once completed, inspect output using 'rtk read <path>' via run_command (or 'read_file': omitted bounds <=45 KiB & <=${MAX_SPILLOVER_SLICE_LINES} lines, or slice <=${MAX_SPILLOVER_SLICE_LINES} lines).\n- If actively running, use Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>).`
+            : `Antigravity Execution Governance: Direct shell access to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n- Once completed, inspect output using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' via run_command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines).\n- If actively running, use Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>).`
         });
       }
     }
 
     if (parsedEff && !parsedEff.hasSafeLineBound) {
-      for (const tok of new Set([spilloverTok, taskMatch?.token, ...parsedEff.operands].filter(Boolean))) {
-        for (const statPath of resolveInternalReadStatPaths(tok, convId, ctx, taskMatch, isSpillover)) {
+      const statGroups = validatedSpillover ? [[validatedSpillover]] :
+        [...new Set([spilloverTok, taskMatch?.token, ...parsedEff.operands].filter(Boolean))]
+          .map((tok) => resolveInternalReadStatPaths(tok, convId, ctx, taskMatch, isSpillover));
+      for (const group of statGroups) {
+        for (const statPath of group) {
           try {
             const st = fs.statSync(statPath);
             if (st.isFile()) {
               if (st.size > MAX_FULL_FILE_BYTES) {
-                const kib = (st.size / 1024).toFixed(1);
                 respond({
                   decision: "deny",
-                  reason: `Antigravity Execution Governance: Unbounded 'rtk read' on >45 KiB spillover/task log (${kib} KiB) is denied to prevent cascading spillovers. Pass '--head-lines 150' or '--tail-lines 150' explicitly${isSpillover && !taskMatch ? " (or use bounded 'read_file' <= 150 lines)" : ""} instead.`
+                  reason: `Antigravity Execution Governance: Unbounded 'rtk read' on >45 KiB spillover/task log is denied to prevent cascading spillovers. Pass '--head-lines ${MAX_SPILLOVER_SLICE_LINES}' or '--tail-lines ${MAX_SPILLOVER_SLICE_LINES}' explicitly${isSpillover && !taskMatch ? ` (or use bounded 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines)` : ""} instead.`
                 });
               }
               break;
@@ -2450,6 +2629,17 @@ export async function handleRunCommand(ctx) {
   const overwrite = {};
   if (effectiveCmd !== rawCmd) overwrite.CommandLine = effectiveCmd;
   if (!isDaemon && waitMs === undefined) overwrite.WaitMsBeforeAsync = Number(process.env.AGY_MAX_WAIT_MS) || 10000;
+
+  if (agyTranscriptCheck.allowed && agyTranscriptCheck.isAnalyze && agyTranscriptCheck.needsReadGrant) {
+    const minted = recordTranscriptHookGrant({
+      callerConvId: convId,
+      subcommand: "analyze",
+      targetConvId: agyTranscriptCheck.targetConvId,
+      mode: agyTranscriptCheck.mode || "open",
+      requestDigest: agyTranscriptCheck.requestDigest
+    });
+    if (!minted) respond({ decision: "deny", reason: "Antigravity Execution Governance: Unable to record authorization grant for 'agy-context transcript analyze'." });
+  }
 
   respond(Object.keys(overwrite).length > 0 ? { decision: "allow", overwrite } : { decision: "allow" });
 }

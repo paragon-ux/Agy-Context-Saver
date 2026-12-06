@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 const INSPECTION_TOOLS = new Set(["read_file", "view_file", "read_many_files", "grep_search", "find_by_name", "list_dir"]);
 const MUTATION_TOOLS = new Set(["write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"]);
@@ -68,6 +69,18 @@ function readStdinUtf8() {
   return Buffer.concat(chunks).toString("utf-8");
 }
 
+async function loadGuard(rel) {
+  try {
+    return await import(rel);
+  } catch (err) {
+    const checker = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-syntax.mjs");
+    exitJson({
+      decision: "force_ask",
+      reason: `Antigravity Governance: guard module '${rel}' (or a file it imports) failed to load: ${err.message}. Confirm to continue, then find the broken file with: node ${JSON.stringify(checker)}`
+    });
+  }
+}
+
 let failClosed = true;
 
 try {
@@ -99,20 +112,21 @@ try {
     args: toolCall.args || toolCall.arguments || {},
     convId: payload.conversationId || "global",
     cwd: typeof rawCwd === "string" ? rawCwd.trim() : "",
+    hasExplicitCwd: typeof payload.cwd === "string" && payload.cwd === payload.cwd.trim() && path.isAbsolute(payload.cwd),
     transcriptPath: typeof payload.transcriptPath === "string" ? payload.transcriptPath.trim() : ""
   };
 
   if (toolName === "run_command") {
-    const { handleRunCommand } = await import("./hook/shell-guard.mjs");
+    const { handleRunCommand } = await loadGuard("./hook/shell-guard.mjs");
     await handleRunCommand(ctx);
   } else if (INSPECTION_TOOLS.has(toolName)) {
-    const { handleInspectionTool } = await import("./hook/file-guard.mjs");
+    const { handleInspectionTool } = await loadGuard("./hook/file-guard.mjs");
     await handleInspectionTool(ctx);
   } else if (MUTATION_TOOLS.has(toolName)) {
-    const { handleMutationTool } = await import("./hook/file-guard.mjs");
+    const { handleMutationTool } = await loadGuard("./hook/file-guard.mjs");
     handleMutationTool(ctx);
   } else if (TASK_TOOLS.has(toolName)) {
-    const { handleTaskOrSchedule } = await import("./hook/task-guard.mjs");
+    const { handleTaskOrSchedule } = await loadGuard("./hook/task-guard.mjs");
     handleTaskOrSchedule(ctx);
   }
 

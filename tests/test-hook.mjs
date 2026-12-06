@@ -63,6 +63,101 @@ console.log("--- Group A: hooks.json Schema & Portability ---");
   console.log("✓ Plugin hooks.json is empty '{}' (Decision A2) and DEFAULT_HOOK_MATCHER covers all governed tools");
 }
 
+// A broken guard import names the affected tool family and offers a repair path.
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook-load-test-"));
+  try {
+    for (const source of ["scripts", "lib"]) {
+      fs.cpSync(path.join(repoRoot, source), path.join(dir, source), { recursive: true });
+    }
+    const tools = [
+      ["shell-guard", "run_command", { CommandLine: "wc -l README.md", WaitMsBeforeAsync: 3000 }],
+      ["file-guard", "read_file", { Path: path.join(repoRoot, "README.md"), StartLine: 1, EndLine: 5 }],
+      ["file-guard", "edit_file", { Path: path.join(repoRoot, "README.md"), Target: "old", Replacement: "new" }],
+      ["file-guard", "write_file", { Path: path.join(dir, "fixture.txt"), Content: "hello" }],
+      ["task-guard", "manage_task", { Action: "list" }]
+    ];
+    for (const broken of ["", "shell-guard", "file-guard", "task-guard", "common"]) {
+      const modulePath = path.join(dir, "scripts", "hook", `${broken}.mjs`);
+      const source = broken && fs.readFileSync(modulePath, "utf8");
+      if (broken) fs.appendFileSync(modulePath, "\n}}} broken module\n");
+      for (const [guard, name, args] of tools) {
+        const result = spawnSync(process.execPath, [path.join(dir, "scripts", "execution-guard-hook.mjs")], {
+          input: JSON.stringify({ cwd: repoRoot, toolCall: { name, args } }), encoding: "utf8"
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const out = JSON.parse(result.stdout);
+        const affected = broken === guard || broken === "common";
+        assert.equal(out.decision, affected ? "force_ask" : "allow", `${broken || "healthy"}: ${name}`);
+        if (affected) {
+          assert.ok(out.reason.includes(`./hook/${guard}.mjs`), out.reason);
+          assert.match(out.reason, /failed to load.*check-syntax\.mjs/);
+        }
+      }
+      if (broken) fs.writeFileSync(modulePath, source);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("✓ Broken imports prompt only the affected tool families and name the syntax checker");
+}
+
+// The registered hook returns an explicit decision for every entry-script outcome.
+{
+  const { formatGlobalHookCommand } = await import("../scripts/install-register.mjs");
+  assert.equal(
+    formatGlobalHookCommand("C:/test/guard.mjs", "win32"),
+    `node -e "const p=process.argv[1];if(!require('fs').existsSync(p)){console.log(JSON.stringify({decision:'allow'}));process.exit(0)}import(require('url').pathToFileURL(p).href)" "C:/test/guard.mjs"`
+  );
+  if (process.platform !== "win32") {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook wrapper-"));
+    try {
+      const run = (script) => spawnSync("sh", ["-c", formatGlobalHookCommand(path.join(dir, script), "linux")], {
+        input: '{"decision":"allow"}\n', encoding: "utf8"
+      });
+      fs.writeFileSync(path.join(dir, "healthy.mjs"), 'process.stdin.pipe(process.stdout);');
+      fs.writeFileSync(path.join(dir, "crash.mjs"), "process.exit(1);");
+      fs.writeFileSync(path.join(dir, "empty.mjs"), "");
+      for (const script of ["healthy.mjs", "missing.mjs"]) {
+        const result = run(script);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, '{"decision":"allow"}\n');
+      }
+      for (const [script, code] of [["crash.mjs", 1], ["empty.mjs", 0]]) {
+        const result = run(script);
+        assert.equal(result.status, 0, `${script} should return a decision`);
+        const decision = JSON.parse(result.stdout);
+        assert.equal(decision.decision, "force_ask");
+        assert.ok(decision.reason.includes(`exit ${code}`), decision.reason);
+        assert.match(decision.reason, /check-syntax\.mjs/);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  console.log("✓ Registered hook wrapper handles healthy, crashed, empty, and missing scripts");
+}
+
+// The syntax gate reports the file containing a syntax error.
+{
+  const checker = path.join(repoRoot, "scripts", "check-syntax.mjs");
+  const healthy = spawnSync(process.execPath, [checker], { encoding: "utf8" });
+  assert.equal(healthy.status, 0, healthy.stderr);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook-syntax-test-"));
+  try {
+    for (const folder of ["scripts", "lib", "bin"]) fs.mkdirSync(path.join(dir, folder));
+    const copy = path.join(dir, "scripts", "check-syntax.mjs");
+    fs.copyFileSync(checker, copy);
+    fs.writeFileSync(path.join(dir, "lib", "broken.mjs"), "}}} broken module");
+    const broken = spawnSync(process.execPath, [copy], { encoding: "utf8" });
+    assert.equal(broken.status, 1, broken.stdout);
+    assert.match(broken.stderr, /lib[/\\]broken\.mjs/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("✓ Syntax gate passes healthy files and identifies the broken module");
+}
+
 // ============================================================================
 // GROUP B: RTK >= 1.1.0 Delegation & Edge-Case Guards (ACS-HOOK-05..09, 15)
 // ============================================================================
@@ -434,6 +529,119 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
     });
     assert.equal(outBypass.decision, "deny", `Dangerous chained/escape command must be DENIED: ${dangerous}`);
   }
+
+  // Git global flags preserve the pattern exemption, including under rtk.
+  for (const [command, expected] of [
+    [`git -C "${repoRoot}" grep -n -c "transcript_full.jsonl" -- lib/transcript-core.mjs`, "allow"],
+    ['git -c core.safecrlf=false grep -n "transcript.jsonl" -- lib', "allow"],
+    [`git --no-pager -C "${repoRoot}" grep "transcript.jsonl"`, "allow"],
+    [`rtk git -C "${repoRoot}" grep "transcript.jsonl"`, "allow"],
+    [`git -C "${repoRoot}" grep x -- "${validBrainTranscript}"`, "deny"],
+    [`git -C "${repoRoot}" grep -f "${validBrainTranscript}" x`, "deny"]
+  ]) {
+    const result = runHook({ toolCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(result.decision, expected, command);
+  }
+  console.log("✓ Git global flags preserve grep pattern exemptions and protected operands");
+
+  // Static aliases receive the same advisory check as the literal transcript command.
+  for (const [command, expected] of [
+    [`bash -c 'T="agy-context transcript"; $T health --json; echo ok'`, "deny"],
+    ["X=agy-context; $X transcript list --json", "deny"],
+    ['T="echo hello"; $T world', "allow"],
+    ["agy-context transcript list --json | jq .total", "allow"],
+    ["agy-context transcript health --json && echo ok", "deny"]
+  ]) {
+    const result = runHook({ toolCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(result.decision, expected, command);
+  }
+  console.log("✓ Static aliases preserve transcript denials and harmless commands");
+
+  // Transcript denials agree on filters and the commands that support --out.
+  {
+    const child = "hint-self-only-child";
+    const target = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain", child, ".system_generated", "logs", "transcript.jsonl");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify({
+      type: "SYSTEM_MESSAGE", step_index: 0,
+      content: "[Message] sender=hint-parent priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nChild task"
+    }) + "\n");
+    const filters = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
+    const outputHint = "pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out";
+    for (const command of [
+      "agy-context transcript list && echo done",
+      `node -e "require('child_process').spawn('agy-context', ['transcript', 'health'])"`
+    ]) {
+      const result = runHook({ toolCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(result.decision, "deny", command);
+      assert.ok(result.reason.includes(filters), result.reason);
+      assert.ok(result.reason.includes(outputHint), result.reason);
+    }
+    for (const conversationId of ["hint-parent", child]) {
+      const result = runHook({ conversationId, toolCall: { name: "read_file", args: { Path: target } } });
+      assert.equal(result.decision, "deny", conversationId);
+      assert.ok(result.reason.includes(outputHint), result.reason);
+      assert.equal(result.reason.includes("mode: self-only"), conversationId === child);
+    }
+  }
+  console.log("✓ Transcript denials agree on the filter list and output destinations");
+
+  // Child source edits prompt for feature code and still deny guard mutations.
+  {
+    const child = "mutation-boundary-child";
+    const logs = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain", child, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, "transcript.jsonl"), JSON.stringify({
+      step_index: 0, type: "SYSTEM_MESSAGE",
+      content: "[Message] sender=mutation-parent priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\nChild task"
+    }) + "\n");
+    const run = (conversationId, name, args) => runHook({ conversationId, cwd: repoRoot, toolCall: { name, args } });
+    for (const file of ["lib/transcript-core.mjs", "bin/agy-context.mjs"]) {
+      for (const [name, args] of [
+        ["edit_file", { Path: file, Target: "before", Replacement: "after" }],
+        ["run_command", { CommandLine: `printf a >> ${file}` }]
+      ]) {
+        const result = run(child, name, args);
+        assert.equal(result.decision, "force_ask", file);
+        assert.match(result.reason, /feature code.*Confirm to allow/);
+        assert.equal(run("mutation-parent", name, args).decision, "allow", file);
+      }
+    }
+    for (const [name, args] of [
+      ["write_file", { Path: "scripts/hook/new.mjs", Content: "export {};" }],
+      ["edit_file", { Path: "lib/access-policy.mjs", Target: "before", Replacement: "after" }],
+      ["run_command", { CommandLine: "printf a >> lib/transcript-core.mjs; printf a >> lib/access-policy.mjs" }]
+    ]) {
+      assert.equal(run(child, name, args).decision, "deny", name);
+      assert.equal(run("mutation-parent", name, args).decision, "allow", name);
+    }
+    for (const [file, content, expected] of [
+      ["tests/new-fixture.mjs", "const f = 'transcript.jsonl';", "allow"],
+      ["tests/read-fixture.mjs", `fs.readFileSync(${JSON.stringify(path.join(logs, "transcript.jsonl"))})`, "deny"],
+      ["tests/cli-fixture.mjs", "require('child_process').execSync('agy-context transcript list');", "deny"],
+      ["tests/read-fixture.sh", "cat .system_generated/logs/transcript.jsonl", "deny"]
+    ]) {
+      const args = { Path: file, Content: content };
+      assert.equal(run(child, "write_file", args).decision, expected, file);
+      assert.equal(run("mutation-parent", "write_file", args).decision, "allow", file);
+    }
+  }
+  console.log("✓ Restricted children need confirmation for feature edits and cannot edit guards");
+
+  // Internal-state denials identify the path that matched.
+  {
+    const file = "tests/transcript_full.jsonl";
+    for (const [name, args] of [
+      ["run_command", { CommandLine: `git diff --stat -- ${file}` }],
+      ["read_file", { Path: file }],
+      ["write_file", { Path: file, Content: "" }]
+    ]) {
+      const result = runHook({ toolCall: { name, args } });
+      assert.equal(result.decision, "deny", name);
+      assert.ok(result.reason.includes(`Matched: '${file}'`), result.reason);
+    }
+  }
+  console.log("✓ Internal-state denials identify the triggering operand");
 
   // Benign markdown documentation heredoc writing to scratch report MUST still be ALLOWED
   const benignReportHeredoc = runHook({
@@ -2177,8 +2385,8 @@ console.log("\n--- Group H: Multi-Root, Lineage Chunking, Cross-Swarm Isolation 
       "deny",
       "Unbounded rtk read on >45 KiB spillover must deny with explicit --head-lines/--tail-lines guidance rather than silently rewriting to --tail-lines 150 (ACS-HOOK-GREP-CLAMP)"
     );
-    assert.match(unboundedLargeSpill.reason, /--head-lines 150/);
-    assert.match(unboundedLargeSpill.reason, /--tail-lines 150/);
+    assert.match(unboundedLargeSpill.reason, /--head-lines 800/);
+    assert.match(unboundedLargeSpill.reason, /--tail-lines 800/);
 
     // Filter --level/-l does not bound line counts and must not bypass >45 KiB spillover protection
     for (const nonBoundFlag of ["-l none", "--level minimal", "--level=none", "-n"]) {
@@ -2519,11 +2727,11 @@ console.log("\n--- Group J: Launch UX Day-One Regressions (Local RTK, Degraded M
     );
     assert.equal(degradedReadMany.decision, "deny");
     assert.equal(degradedReadMany.reason.includes("rtk read"), false);
-    assert.match(degradedReadMany.reason, /head -n 150/);
+    assert.match(degradedReadMany.reason, /head -n 800/);
 
     // Bounded spillover head/tail allowed, unbounded/multi-file denied
     assert.equal(
-      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 150 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
+      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 800 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
       "allow"
     );
     assert.equal(
@@ -2531,7 +2739,7 @@ console.log("\n--- Group J: Launch UX Day-One Regressions (Local RTK, Degraded M
       "allow"
     );
     assert.equal(
-      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 200 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
+      runHook({ toolCall: { name: "run_command", args: { CommandLine: "head -n 801 .system_generated/steps/1/output.txt" } } }, degradedEnv).decision,
       "deny"
     );
     assert.equal(
@@ -3374,6 +3582,191 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
     );
     console.log("✓ IND-SEC-003 & IND-SEC-005: Cross-conversation spillover, task-log, and brain artifact isolation verified");
 
+    const ownDir = path.dirname(path.dirname(path.dirname(path.dirname(childOwnSpill))));
+    const spillRel = path.relative(ownDir, childOwnSpill);
+    const fixture = (base, step, content) => {
+      const file = path.join(base, ".system_generated", "steps", String(step), "output.txt");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (content !== undefined) fs.writeFileSync(file, content);
+      return file;
+    };
+    const lineBytes = (lines, bytes) => ("x\n").repeat(lines - 1) + "x".repeat(bytes - 2 * lines + 1) + "\n";
+    const equallyOwned = fixture(path.join(hermetic.profileDir, ".gemini", "antigravity-cli", "brain", isoChildDeny), 10, "other root\n");
+    const outside = fixture(w0Dir, 10, "outside\n");
+    const missing = fixture(ownDir, 11);
+    const nonRegular = fixture(ownDir, 12);
+    fs.mkdirSync(nonRegular);
+    const linked = fixture(ownDir, 13);
+    fs.linkSync(parentSpill, linked);
+    const linkFile = fixture(ownDir, 14);
+    fs.symlinkSync(parentSpill, linkFile, "file");
+    const linkStep = path.join(path.dirname(path.dirname(childOwnSpill)), "15");
+    const dirLinkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(path.dirname(parentSpill), linkStep, dirLinkType);
+    const linkSession = path.join(w0Dir, "linked-session");
+    fs.symlinkSync(path.dirname(path.dirname(path.dirname(path.dirname(parentSpill)))), linkSession, dirLinkType);
+
+    const noRtk = withEnvPath(path.join(w0Dir, "empty-path"));
+    const formatShellPath = (file) => process.platform === "win32" ? file.replace(/\\/g, "/") : file;
+    const readInternal = (reader, file, where = {}, bounds = {}) => {
+      const name = reader === "native" ? "read_file" : "run_command";
+      const args = reader === "native" ? { Path: file, ...bounds } : { CommandLine: `${reader} "${formatShellPath(file)}"` };
+      return runHook({ conversationId: isoChildDeny, ...where, toolCall: { name, args } },
+        /^(head|tail)\b/.test(reader) ? noRtk : process.env);
+    };
+    const slice = { StartLine: 1, EndLine: 50 };
+    for (const [file, where, expected] of [
+      [childOwnSpill, {}, "allow"], [equallyOwned, {}, "allow"], [spillRel, { cwd: ownDir }, "allow"],
+      [spillRel, {}, "deny"], [spillRel, { cwd: "." }, "deny"], [spillRel, { workspacePath: ownDir }, "deny"],
+      [childOwnSpill, { cwd: "." }, "allow"], [childOwnSpill, { workspacePath: ownDir }, "allow"],
+      [spillRel, { cwd: w0Dir }, "deny"], [outside, {}, "deny"], [missing, {}, "deny"],
+      [parentSpill, {}, "deny"], [path.join(isoParent, spillRel), { cwd: brainRoot }, "deny"],
+      [`steps/../${formatShellPath(spillRel)}`, { cwd: ownDir }, "deny"],
+      [childOwnSpill.replace(".system_generated", ".SYSTEM_GENERATED"), {}, "deny"],
+      [nonRegular, {}, "deny"], [linked, {}, "deny"], [linkFile, {}, "deny"],
+      [path.join(linkStep, "output.txt"), {}, "deny"], [path.join(linkSession, spillRel), {}, "deny"],
+      [`file://${formatShellPath(childOwnSpill)}`, {}, "deny"], [`~/${formatShellPath(spillRel)}`, { cwd: ownDir }, "deny"]
+    ]) {
+      for (const reader of ["native", "rtk read", "head -n 800", "tail -n 50"]) {
+        const res = readInternal(reader, file, where, slice);
+        assert.equal(res.decision, expected, `${reader} ${file} ${JSON.stringify(where)}: ${res.reason}`);
+        if (expected === "deny") assert.doesNotMatch(res.reason, /actual file:/);
+      }
+    }
+    assert.match(readInternal("native", linked).reason, /multiply linked/i);
+    const rewrite = readInternal("cat", childOwnSpill);
+    assert.equal(rewrite.decision, "allow");
+    assert.match(rewrite.overwrite.CommandLine, /\bread\b/);
+
+    for (const [idx, lines, bytes, nativeAllowed, rtkAllowed] of [
+      [20, 800, 8192, true, true], [21, 801, 8192, false, true],
+      [22, 100, 46080, true, true], [23, 100, 46081, false, false],
+      [24, 100, 46 * 1024, false, false], [25, 1326, 83 * 1024, false, false],
+      [26, 1, 46081, false, false]
+    ]) {
+      const file = fixture(ownDir, idx, lineBytes(lines, bytes));
+      assert.equal(readInternal("native", file).decision, nativeAllowed ? "allow" : "deny", `read_file: ${lines}L/${bytes}B`);
+      assert.equal(readInternal("rtk read", file).decision, rtkAllowed ? "allow" : "deny", `rtk read: ${lines}L/${bytes}B`);
+      for (const reader of ["native", "rtk read --tail-lines 800", "head -n 800", "tail -n 50"]) {
+        assert.equal(readInternal(reader, file, {}, slice).decision, "allow", `bounded ${reader}: ${lines}L/${bytes}B`);
+      }
+    }
+    fs.writeFileSync(childOwnTaskLog, lineBytes(801, 8192));
+    assert.equal(readInternal("native", childOwnTaskLog).decision, "deny");
+    for (const file of [childOwnSpill, parentSpill, childOwnTaskLog, parentTaskLog]) {
+      for (const reader of ["wc -l -c", "stat"]) assert.equal(readInternal(reader, file).decision, "deny");
+    }
+    for (const command of ["ln", "ln -s", "cp"]) {
+      const res = runHook({ conversationId: isoChildDeny, cwd: w0Dir, toolCall: {
+        name: "run_command", args: { CommandLine: `${command} "${formatShellPath(parentSpill)}" copy.txt` }
+      } });
+      assert.equal(res.decision, "deny", command);
+    }
+
+    for (const [step, actual, limits] of [
+      [21, "801 lines, 8 KiB", "800 lines"],
+      [24, "100 lines, 46 KiB", "45 KiB"],
+      [25, "1326 lines, 83 KiB", "800 lines and 45 KiB"],
+      [27, "1057.5 KiB, lines unknown", "45 KiB"]
+    ]) {
+      const file = fixture(ownDir, step, step === 27 ? lineBytes(801, 1057.5 * 1024) : undefined);
+      const res = readInternal("native", file);
+      assert.equal(res.decision, "deny");
+      assert.ok(res.reason.includes(`(actual file: ${actual}). Exceeds ${limits}.`), res.reason);
+    }
+    const taskDir = path.dirname(childOwnTaskLog);
+    const taskRecord = (content, type = "SYSTEM_MESSAGE") => JSON.stringify({ step_index: 2, type, content });
+    const ownerTranscript = path.join(ownDir, ".system_generated", "logs", "transcript.jsonl");
+    const terminal = (owner, id) => `Task id "${owner}/${id}" finished with result:\nOK`;
+    fs.appendFileSync(ownerTranscript, [
+      taskRecord(`Task "${isoChildDeny}/task-cancel" cancelled.`),
+      taskRecord(`"${terminal(isoChildDeny, "task-quoted")}"`),
+      taskRecord(terminal(isoChildDeny, "task-model"), "PLANNER_RESPONSE"),
+      taskRecord(terminal(isoParent, "task-other-owner")),
+      taskRecord(`TimerCondition="${isoChildDeny}/task-own1"`, "PLANNER_RESPONSE"),
+      taskRecord(`Background task id: ${isoChildDeny}/task-timer\nTask Description: Timer: 45s`, "GENERIC")
+    ].join("\n") + "\n");
+    for (const [task, reportMetrics] of [
+      ["task-own1", true], ["task-cancel", true], ["task-quiet", false], ["task-quoted", false],
+      ["task-model", false], ["task-other-owner", false], ["task-timer", false]
+    ]) {
+      const file = path.join(taskDir, task + ".log");
+      const denials = [];
+      for (const [lines, bytes, limits] of [[801, 8192, "800 lines"], [100, 46 * 1024, "45 KiB"]]) {
+        fs.writeFileSync(file, lineBytes(lines, bytes));
+        if (task === "task-quiet") fs.utimesSync(file, new Date(0), new Date(0));
+        const denied = readInternal("native", file);
+        assert.equal(denied.decision, "deny", task);
+        assert.match(denied.reason, /completed task logs.*Pass a bounded slice.*--tail-lines 800/, task);
+        if (reportMetrics) {
+          assert.ok(denied.reason.includes(`(actual file: ${lines} lines, ${bytes / 1024} KiB). Exceeds ${limits}.`), denied.reason);
+        } else {
+          assert.doesNotMatch(denied.reason, /actual file:|Exceeds|\bKiB\b/);
+          denials.push(denied.reason);
+        }
+      }
+      if (!reportMetrics) assert.equal(denials[0], denials[1], task);
+    }
+    const running = path.join(taskDir, "task-metrics-running.log");
+    fs.writeFileSync(running, lineBytes(801, 46 * 1024));
+    const runningDeny = readInternal("native", running);
+    assert.equal(runningDeny.decision, "deny");
+    assert.match(runningDeny.reason, /Pure Yield/);
+    assert.doesNotMatch(runningDeny.reason, /actual file:|KiB|bounded slice/);
+    const foreign = readInternal("native", parentTaskLog);
+    assert.equal(foreign.decision, "deny");
+    assert.equal(foreign.reason, "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation.");
+
+    const uuid = "5acc4f8a-13a4-4a0f-9b15-cc8fcaf6340b";
+    const replay = (command, conversationId = isoParent) => runHook({
+      cwd: w0Dir, conversationId, toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript " + command } }
+    });
+    for (const [cmd, flag] of [
+      [`list --parent ${uuid} --json --out scratch/x.json`, "out"], ["list --out=scratch/x.json", "out"],
+      ["ls --output scratch/x.json", "output"], ["health --out scratch/x.json", "out"],
+      ["stats --output=scratch/x.json", "output"], ["info --out scratch/x.json", "out"],
+      [`step 1112,1323,1405 ${uuid} --mode compact --full`, "mode"], ["step 42 --mode=compact", "mode"],
+      [`read ${uuid} --roles error`, "roles"], [`outline ${uuid} --offset 10`, "offset"],
+      [`summary ${uuid} --offset=10`, "offset"], [`list --id ${uuid}`, "id"]
+    ]) {
+      const denied = replay(cmd);
+      assert.equal(denied.decision, "deny", cmd);
+      assert.ok(denied.reason.includes(`Flag '--${flag}' is not supported`), denied.reason);
+      assert.doesNotMatch(denied.reason, /Unexpected positional arguments/);
+      if (flag === "mode") assert.match(denied.reason, /'step' always loads full step records/);
+      if (flag === "out" || flag === "output") assert.match(denied.reason, /Pipe to 'jq'\/'head'/);
+    }
+    for (const command of [`query --roles error --full ${uuid}`, ...["query", "grep", "search", "find"].map((sub) => `${sub} ${uuid}`)]) {
+      const denied = replay(command);
+      assert.equal(denied.decision, "deny", command);
+      assert.match(denied.reason, /Ambiguous positional UUID.*--id <uuid>.*--query <uuid>/);
+      assert.equal(denied.overwrite, undefined);
+    }
+    for (const command of [
+      `query --query ${uuid}`, `query --id ${uuid} --roles error`, `query "pattern" ${uuid}`,
+      `query ${uuid} --id current`, "query current", `tools ${uuid}`, `outline ${uuid}`,
+      `outline ${uuid} --roles error --mode full`, `read ${uuid} --offset 10`,
+      `step 134 ${uuid} --field tool_args:Content --full | tail -n +174 | head -n 57`,
+      `outline ${uuid} | wc -l -c`
+    ]) {
+      const allowed = replay(command);
+      assert.equal(allowed.decision, "allow", allowed.reason || command);
+    }
+    const explicitForeign = replay(`query --id ${uuid} --roles error`, isoChildSelf);
+    assert.equal(explicitForeign.decision, "deny");
+    assert.match(explicitForeign.reason, /self-only/);
+
+    for (const command of [
+      `step 138 ${uuid} --field tool_calls --full --json | jq '.data' 2>&1 || true`,
+      `step 134 ${uuid} --field tool_calls --full --json | jq -r '.data[2].args.Content' | sed -n '174,230p'`
+    ]) {
+      const denied = replay(command);
+      assert.equal(denied.decision, "deny", command);
+      for (const hint of ["no &&, ;, ||", "| tail -n +A | head -n N", "--field tool_args:<Key> --full --line-start N --line-end M"]) {
+        assert.ok(denied.reason.includes(hint), denied.reason);
+      }
+    }
+
     // L.4: FRIC-SEC-001 - Truncated >512 KiB Step 0 USER_INPUT top-level session stays exempt from another session's deny policy
     const bigUserConv = "conv-w0-big-step0";
     const bigUserLogs = path.join(brainRoot, bigUserConv, ".system_generated", "logs");
@@ -3725,13 +4118,13 @@ console.log("\n--- Group N: Wave 2 Narrow RTK Pre-Gate, 800L/45KiB read_file & E
     assert.equal(hugeDeny.decision, "deny", ">45 KiB omitted-bound file must be denied without reading full content");
     assert.match(hugeDeny.reason, /60\.0 KiB > 45 KiB/, "Oversized denial must report exact KiB");
 
-    // Step spillovers stay tightly bounded at 150 lines even with 300-line workspace slices
+    // Step spillovers stay bounded at 800 lines matching read_file slices
     assert.equal(
       runHook({
-        toolCall: { name: "read_file", args: { Path: "/home/u/.gemini/antigravity/brain/c1/.system_generated/steps/9/output.txt", StartLine: 1, EndLine: 200 } }
+        toolCall: { name: "read_file", args: { Path: "/home/u/.gemini/antigravity/brain/c1/.system_generated/steps/9/output.txt", StartLine: 1, EndLine: 801 } }
       }).decision,
       "deny",
-      "Step spillover read_file must stay capped at 150 lines"
+      "Step spillover read_file must stay capped at 800 lines"
     );
 
     // N.3: Decision B1 (IND-RUN-002 & FRIC-RUN-003) - Narrow High-ROI Pre-Gate + AGY_RTK_MODE=pregate|off
@@ -4254,8 +4647,8 @@ console.log("\n--- Group P: v2.1.2 Boost Pass Regressions ---");
     );
     assert.equal(
       runHook({ conversationId: compConv, toolCall: { name: "read_file", args: { Path: compLog } } }).decision,
-      "deny",
-      "Unbounded read_file on COMPLETED task log must remain denied"
+      "allow",
+      "Single-shot read_file on <=800L & <=45 KiB COMPLETED task log must allow symmetrically with spillovers"
     );
 
     // P.5: Remote CI per-PR buckets & shell prose precision
@@ -6108,6 +6501,288 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     else fs.rmSync(xCfgPath, { force: true });
   }
   console.log("✓ Group X: v2.2.3 plugin disable fast-allow and fail-closed config.json guards verified");
+}
+
+// --- Group Y: Batch 1 Hardening Oracles (O-B1c E1-E3, O-B1e GAP-01 + A2) ---
+{
+  const yTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b1-y-"));
+  const yRealProfile = path.join(yTmp, "real-prof");
+  const yAliasProfile = path.join(yTmp, "alias-prof");
+  const yBrain = path.join(yRealProfile, ".gemini", "antigravity", "brain");
+  const yCliBrain = path.join(yRealProfile, ".gemini", "antigravity-cli", "brain");
+  const yWs = path.join(yTmp, "ws");
+  const yEmptyPath = path.join(yTmp, "empty-path");
+  fs.mkdirSync(yBrain, { recursive: true });
+  fs.mkdirSync(yCliBrain, { recursive: true });
+  fs.mkdirSync(yWs, { recursive: true });
+  fs.mkdirSync(yEmptyPath, { recursive: true });
+  fs.writeFileSync(path.join(yWs, "ok.txt"), "workspace ok\n");
+  fs.writeFileSync(path.join(yWs, "tool.mjs"), "console.log('ok');\n");
+  const yParent = "y-parent-001";
+  const yChildDeny = "y-child-deny-001";
+  const yChildSelf = "y-child-self-001";
+  const yChildOpen = "y-child-open-001";
+  const yOpen = "y-open-001";
+  const mkLinesB = (lines, bytes) => ("x\n").repeat(lines - 1) + "x".repeat(bytes - 2 * lines + 1) + "\n";
+  for (const [cid, step0] of [
+    [yParent, [{ step_index: 0, type: "USER_INPUT", content: "parent" }]],
+    [yChildDeny, [
+      { step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${yParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\nAudit` },
+      { step_index: 1, type: "SYSTEM_MESSAGE", content: `Task id "${yChildDeny}/task-7" finished with result:\nOK` }
+    ]],
+    [yChildSelf, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${yParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nSelf` }]],
+    [yChildOpen, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${yParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nOpen` }]],
+    [yOpen, [{ step_index: 0, type: "USER_INPUT", content: "open" }]]
+  ]) {
+    const base = path.join(yBrain, cid);
+    fs.mkdirSync(path.join(base, ".system_generated", "logs"), { recursive: true });
+    fs.mkdirSync(path.join(base, ".system_generated", "steps", "1"), { recursive: true });
+    fs.mkdirSync(path.join(base, ".system_generated", "steps", "2"), { recursive: true });
+    fs.mkdirSync(path.join(base, ".system_generated", "tasks"), { recursive: true });
+    fs.mkdirSync(path.join(base, "scratch"), { recursive: true });
+    fs.writeFileSync(path.join(base, ".system_generated", "logs", "transcript.jsonl"), step0.map((s) => JSON.stringify(s)).join("\n") + "\n");
+    fs.writeFileSync(path.join(base, ".system_generated", "steps", "1", "output.txt"), mkLinesB(10, 512));
+    fs.writeFileSync(path.join(base, ".system_generated", "steps", "2", "output.txt"), mkLinesB(100, 46081));
+    fs.writeFileSync(path.join(base, ".system_generated", "tasks", "task-7.log"), mkLinesB(100, 46081));
+    fs.writeFileSync(path.join(base, "scratch", "note.txt"), `note-${cid}\n`);
+  }
+  const yAltForeign = path.join(yCliBrain, yParent, "scratch", "alt.txt");
+  fs.mkdirSync(path.dirname(yAltForeign), { recursive: true });
+  fs.writeFileSync(yAltForeign, "alt-secret\n");
+  const yStateDir = path.join(yTmp, "state");
+  fs.mkdirSync(yStateDir, { recursive: true });
+  const yEnv = { ...process.env, AGY_TEST_PROFILE_DIR: yAliasProfile, XDG_STATE_HOME: yStateDir };
+  const yNoRtkEnv = { ...withEnvPath(yEmptyPath, yEnv) };
+  const runY = (payload, env = yEnv) => runHook(payload, env);
+
+  try {
+    if (process.platform !== "win32") {
+      // E2: symlink strictly ABOVE <brainDir> (alias-prof -> real-prof)
+      fs.symlinkSync(yRealProfile, yAliasProfile, "dir");
+      const aliasOwnSmall = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "steps", "1", "output.txt");
+      const aliasOwn46081 = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "steps", "2", "output.txt");
+      const realOwn46081 = path.join(yBrain, yChildDeny, ".system_generated", "steps", "2", "output.txt");
+      const aliasOwnTask7 = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "tasks", "task-7.log");
+      const parentSpill = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yParent, ".system_generated", "steps", "2", "output.txt");
+      const parentScratch = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yParent, "scratch", "note.txt");
+      const ownScratch = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, "scratch", "note.txt");
+
+      assert.equal(runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: aliasOwnSmall } } }).decision, "allow", "E2: symlink strictly above brainDir must allow own small spillover");
+      for (const p of [aliasOwn46081, realOwn46081, aliasOwnTask7]) {
+        const res = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: p } } });
+        assert.equal(res.decision, "deny", `E1/E2: 46081B file must deny unbounded read: ${p}`);
+        assert.ok(res.reason.includes("(actual file: 100 lines, 45.1 KiB (46,081 bytes)). Exceeds 45 KiB"), `E1/E2 exact formatting expected, got: ${res.reason}`);
+      }
+
+      // E2: symlink AT <brainDir> & symlink-to-hardlink must emit generic isolation (no nlink/metrics)
+      const symBrainProf = path.join(yTmp, "symbrain-prof");
+      fs.mkdirSync(path.join(symBrainProf, ".gemini", "antigravity"), { recursive: true });
+      fs.symlinkSync(yBrain, path.join(symBrainProf, ".gemini", "antigravity", "brain"), "dir");
+      const symBrainFile = path.join(symBrainProf, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "steps", "1", "output.txt");
+      const symBrainRes = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: symBrainFile } } }, { ...yEnv, AGY_TEST_PROFILE_DIR: symBrainProf });
+      assert.equal(symBrainRes.decision, "deny", "E2: symlink AT brainDir must deny");
+      assert.doesNotMatch(symBrainRes.reason, /multiply linked|actual file:/i);
+
+      const hardTarget = path.join(yBrain, yChildDeny, ".system_generated", "steps", "3", "output.txt");
+      const symHard = path.join(yBrain, yChildDeny, ".system_generated", "steps", "4", "output.txt");
+      fs.mkdirSync(path.dirname(hardTarget), { recursive: true });
+      fs.mkdirSync(path.dirname(symHard), { recursive: true });
+      fs.linkSync(path.join(yBrain, yParent, ".system_generated", "steps", "1", "output.txt"), hardTarget);
+      fs.symlinkSync(hardTarget, symHard);
+      const symHardRes = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: symHard } } });
+      assert.equal(symHardRes.decision, "deny");
+      assert.doesNotMatch(symHardRes.reason, /multiply linked|actual file:/i, "E2: symlink-to-hardlink must deny BEFORE nlink disclosure");
+      assert.match(runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: hardTarget } } }).reason, /multiply linked/i);
+
+      // E3: two-pass native isolation before size metrics, pre-syntax shell isolation, open-mode shell symlink parity
+      for (const foreignAlias of [parentSpill, parentScratch]) {
+        const multiAlias = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: aliasOwn46081, AbsolutePath: foreignAlias } } });
+        assert.equal(multiAlias.decision, "deny");
+        assert.match(multiAlias.reason, /Parent Transcript Isolation/);
+        assert.doesNotMatch(multiAlias.reason, /actual file:/);
+      }
+      for (const cmd of [
+        `rtk read "${aliasOwn46081}" "${parentSpill}"`,
+        `head -n 9999 "${parentSpill}"`,
+        `head -n 9999 "file://${aliasOwn46081}"`
+      ]) {
+        const res = runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, cmd.startsWith("head") ? yNoRtkEnv : yEnv);
+        assert.equal(res.decision, "deny", `E3 shell precedence: ${cmd}`);
+        assert.match(res.reason, /Parent Transcript Isolation/, `E3 isolation must precede syntax hint for: ${cmd} (got: ${res.reason})`);
+      }
+      const openSymSpill = path.join(yBrain, yOpen, ".system_generated", "steps", "5", "output.txt");
+      fs.mkdirSync(path.dirname(openSymSpill), { recursive: true });
+      fs.symlinkSync(path.join(yBrain, yParent, ".system_generated", "steps", "1", "output.txt"), openSymSpill);
+      for (const [cmd, env] of [[`rtk read "${openSymSpill}"`, yEnv], [`head -n 800 "${openSymSpill}"`, yNoRtkEnv]]) {
+        assert.equal(runY({ conversationId: yOpen, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, env).decision, "deny", `E3 open-mode existing symlink must deny: ${cmd}`);
+      }
+      assert.equal(runY({ conversationId: yOpen, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: "head -n 800 .system_generated/steps/999/output.txt", WaitMsBeforeAsync: 5000 } } }, yNoRtkEnv).decision, "allow", "E3 open-mode non-existent synthetic spillover must still allow");
+
+      // O-B1e (GAP-01 + A2): lexical + canonical cross-conversation brain isolation across native + shell
+      const wsSymForeign = path.join(yWs, "sym-foreign.txt");
+      const ownToForeignSym = path.join(yBrain, yChildDeny, "scratch", "own-to-foreign.txt");
+      const foreignToOwnSym = path.join(yBrain, yParent, "scratch", "foreign-to-own.txt");
+      fs.symlinkSync(path.join(yBrain, yParent, "scratch", "note.txt"), wsSymForeign);
+      fs.symlinkSync(path.join(yBrain, yParent, "scratch", "note.txt"), ownToForeignSym);
+      fs.symlinkSync(path.join(yBrain, yChildDeny, "scratch", "note.txt"), foreignToOwnSym);
+      for (const aliasPath of [ownToForeignSym, foreignToOwnSym]) {
+        const nat = runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "read_file", args: { Path: aliasPath } } });
+        assert.equal(nat.decision, "deny", `A2 native symlink direction must deny: ${aliasPath}`);
+        assert.match(nat.reason, /Parent Transcript Isolation/);
+      }
+      const shellNegatives = [
+        [`cat "${parentScratch}"`, yWs],
+        [`head -n 5 "${parentScratch}"`, yWs],
+        [`rg "note" "${path.dirname(parentScratch)}"`, yWs],
+        [`jq . "${parentScratch}"`, yWs],
+        [`ls "${path.dirname(parentScratch)}"`, yWs],
+        [`find "${path.join(yAliasProfile, ".gemini", "antigravity", "brain", yParent)}" -maxdepth 2`, yWs],
+        [`rm "${parentScratch}"`, yWs],
+        [`cp "${parentScratch}" ./out.txt`, yWs],
+        [`echo hi > "${parentScratch}"`, yWs],
+        [`sed -i 's/a/b/' "${parentScratch}"`, yWs],
+        [`python3 -c 'print(open("${parentScratch}").read())'`, yWs],
+        [`node -e 'console.log(require("fs").readFileSync("${parentScratch}","utf8"))'`, yWs],
+        [`cat ./ok.txt "${parentScratch}"`, yWs],
+        [`cat "${wsSymForeign}"`, yWs],
+        [`cat "${ownToForeignSym}"`, yWs],
+        [`cat "${foreignToOwnSym}"`, yWs],
+        [`cat "${yAltForeign}"`, yWs],
+        [`cat note.txt`, path.join(yBrain, yParent, "scratch")],
+        [`cat 'C:\\Users\\u\\.gemini\\antigravity\\brain\\${yParent}\\scratch\\a.md'`, yWs]
+      ];
+      for (const [cmd, dir] of shellNegatives) {
+        for (const cid of [yChildDeny, yChildSelf]) {
+          const res = runY({ conversationId: cid, cwd: dir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } });
+          assert.equal(res.decision, "deny", `GAP-01 (${cid}) must deny (never allow/force_ask): ${cmd} -> ${JSON.stringify(res)}`);
+          assert.match(res.reason, /Parent Transcript Isolation/, `GAP-01 isolation reason expected for: ${cmd} (got: ${res.reason})`);
+        }
+      }
+      // Positive matrix preserved
+      assert.equal(runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "read_file", args: { Path: ownScratch } } }).decision, "allow", "GAP-01 own scratch native allow");
+      assert.equal(runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: `cat "${ownScratch}"`, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "GAP-01 own scratch shell allow");
+      assert.equal(runY({ conversationId: yChildOpen, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: `cat "${parentScratch}"`, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "GAP-01 CHILD_OPEN allow");
+      assert.equal(runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: "node ./tool.mjs", WaitMsBeforeAsync: 5000 } } }).decision, "allow", "GAP-01 ordinary workspace script allow");
+    }
+  } finally {
+    fs.rmSync(yTmp, { recursive: true, force: true });
+  }
+  console.log("✓ Group Y: Batch 1 hardening oracles (E1-E3, GAP-01 + A2 lexical/canonical parity) verified");
+}
+
+// --- Group Z: Batch 2 Bounded Internal Analyze Hook Governance (A01-A03, Watchpoints 1 & 2) ---
+{
+  const zTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b2-z-"));
+  const zProf = path.join(zTmp, "prof");
+  const zBrain = path.join(zProf, ".gemini", "antigravity", "brain");
+  const zState = path.join(zTmp, "state");
+  const zWs = path.join(zTmp, "ws");
+  const zGrants = path.join(zProf, process.platform === "win32" ? path.join("AppData", "Local") : path.join(".local", "state"), "agy-context-saver", "grants");
+  fs.mkdirSync(zBrain, { recursive: true });
+  fs.mkdirSync(zState, { recursive: true });
+  fs.mkdirSync(zWs, { recursive: true });
+  const zParent = "z-parent-001";
+  const zOpen = "z-child-open-001";
+  const zDeny = "z-child-deny-001";
+  const zSelf = "z-child-self-001";
+  const zTarget = "z-target-001";
+  const zNoLineage = "z-nolineage-001";
+  const mkZLog = (cid, recs) => {
+    const ld = path.join(zBrain, cid, ".system_generated", "logs");
+    fs.mkdirSync(ld, { recursive: true });
+    fs.writeFileSync(path.join(ld, "transcript.jsonl"), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  };
+  mkZLog(zParent, [{ step_index: 0, type: "USER_INPUT", content: "parent" }]);
+  mkZLog(zOpen, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${zParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nopen` }]);
+  mkZLog(zDeny, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${zParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\ndeny` }]);
+  mkZLog(zSelf, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${zParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nself` }]);
+  mkZLog(zTarget, [{ step_index: 0, type: "USER_INPUT", content: "target" }]);
+  const zEnv = { ...process.env, AGY_TEST_PROFILE_DIR: zProf, XDG_STATE_HOME: zState };
+  const listZGrants = () => (fs.existsSync(zGrants) ? fs.readdirSync(zGrants).filter((f) => f.startsWith("grant-") && f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(zGrants, f), "utf8"))) : []);
+  const clearZGrants = () => { if (fs.existsSync(zGrants)) fs.rmSync(zGrants, { recursive: true, force: true }); };
+  const runZ = (cid, cmd) => runHook({ conversationId: cid, cwd: zWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, zEnv);
+  const b64u = (s) => Buffer.from(s, "utf8").toString("base64url");
+  try {
+    // A01: help bare (0 grants), valid --jq and --jq64 (1 digest-bound grant), Watchpoint 1 (current not rewritten to --id), Watchpoint 2 (.. allowed, redirects/pipes denied)
+    clearZGrants();
+    assert.equal(runZ(zParent, "agy-context transcript analyze --help").decision, "allow");
+    assert.equal(runZ(zParent, "agy-context transcript analyze -h").decision, "allow");
+    assert.equal(listZGrants().length, 0, "A01 analyze --help must mint 0 grants");
+
+    const ok1 = runZ(zParent, `agy-context transcript analyze ${zTarget} --jq '[.[] | select(.step_index < 50) | .step_index]'`);
+    assert.equal(ok1.decision, "allow", ok1.reason);
+    assert.equal(listZGrants().length, 1);
+    assert.equal(listZGrants()[0].subcommand, "analyze");
+    assert.equal(listZGrants()[0].targetConvId, zTarget);
+    assert.match(listZGrants()[0].requestDigest || "", /^[a-f0-9]{64}$/);
+    clearZGrants();
+
+    const ok64 = runZ(zOpen, `agy-context transcript analyze ${zTarget} --jq64 ${b64u("length")}`);
+    assert.equal(ok64.decision, "allow", ok64.reason);
+    assert.equal(listZGrants().length, 1);
+    clearZGrants();
+
+    // Watchpoint 1: analyze current must NOT rewrite current -> --id
+    const curRes = runZ(zSelf, "agy-context transcript analyze current --jq 'length'");
+    assert.equal(curRes.decision, "allow", curRes.reason);
+    assert.ok(!(curRes.overwrite?.CommandLine || "").includes("--id"), `Watchpoint 1: analyze current must not inject --id: ${curRes.overwrite?.CommandLine}`);
+    assert.equal(listZGrants()[0]?.targetConvId, zSelf);
+    clearZGrants();
+
+    // Watchpoint 2: jq recursive descent '..' must NOT be blocked as path traversal
+    const dotDotRes = runZ(zParent, `agy-context transcript analyze ${zTarget} --jq '[.. | numbers]'`);
+    assert.equal(dotDotRes.decision, "allow", `Watchpoint 2: jq '..' must allow: ${dotDotRes.reason}`);
+    clearZGrants();
+
+    // A01/A03 negative grammar, pipes, redirects (including 2>/dev/null), wrappers, stream/stage, bad quoting, bad jq exprs -> ALL deny with 0 grants
+    const badCmds = [
+      `agy-context transcript stream ${zTarget} | jq -c .`,
+      `agy-context transcript stage ${zTarget}`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' | head -n 5`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' 2>/dev/null`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' 2>&1`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' > out.json`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' && echo ok`,
+      `FOO=1 agy-context transcript analyze ${zTarget} --jq 'length'`,
+      `bash -c "agy-context transcript analyze ${zTarget} --jq 'length'"`,
+      `agy-context transcript analyze --id ${zTarget} --jq 'length'`,
+      `agy-context transcript analyze ${zTarget} --jq "length"`,
+      `agy-context transcript analyze ${zTarget} --jq length`,
+      `agy-context transcript analyze ${zTarget} --jq 'a''b'`,
+      `agy-context transcript analyze ${zTarget} --jq 'length' --out ./x.json`,
+      `agy-context transcript analyze ${zTarget} --jq64 '${b64u("length")}'`,
+      `agy-context transcript analyze ${zTarget} --jq64 ${b64u("length")}=`,
+      `agy-context transcript analyze global --jq 'length'`,
+      `agy-context transcript analyze ../x --jq 'length'`,
+      `node bin/agy-context.mjs transcript analyze ${zTarget} --jq 'length'`,
+      `agy-context transcript analyze ${zTarget} --jq 'env'`,
+      `agy-context transcript analyze ${zTarget} --jq '$ENV'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq 'import "m" as m; .'`,
+      `agy-context transcript analyze ${zTarget} --jq '. # comment'`,
+      `agy-context transcript analyze ${zTarget} --jq 'debug'`,
+      `agy-context transcript analyze ${zTarget} --jq '"x" | modulemeta'`
+    ];
+    for (const cmd of badCmds) {
+      const r = runZ(zParent, cmd);
+      assert.equal(r.decision, "deny", `A01/A03 must deny: ${cmd}`);
+    }
+    assert.equal(listZGrants().length, 0, "Denied analyze commands must mint 0 grants");
+
+    // A02 caller matrix: deny child, self-only foreign, missing lineage, global caller all denied with 0 grants
+    for (const [cid, cmd] of [
+      [zDeny, `agy-context transcript analyze ${zTarget} --jq 'length'`],
+      [zSelf, `agy-context transcript analyze ${zTarget} --jq 'length'`],
+      [zNoLineage, `agy-context transcript analyze ${zTarget} --jq 'length'`],
+      ["global", `agy-context transcript analyze ${zTarget} --jq 'length'`]
+    ]) {
+      assert.equal(runZ(cid, cmd).decision, "deny", `A02 caller ${cid} must deny: ${cmd}`);
+    }
+    assert.equal(listZGrants().length, 0);
+  } finally {
+    fs.rmSync(zTmp, { recursive: true, force: true });
+  }
+  console.log("✓ Group Z: Batch 2 bounded internal analyze hook governance (A01-A03, Watchpoints 1 & 2) verified");
 }
 
 hermetic.cleanup();
