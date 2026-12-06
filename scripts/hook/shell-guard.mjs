@@ -24,6 +24,9 @@ import {
   isContainedInAnyBrainDir,
   isProtectedExportOutPath,
   isSafeSelfOnlyOutPath,
+  hasUncOrDevicePrefix,
+  parseWslUncPath,
+  validateSafeExportOutDir,
   openRegularFile,
   readBoundedFile
 } from "../../lib/path-guards.mjs";
@@ -1121,7 +1124,7 @@ const TRANSCRIPT_VALUE_FLAGS = {
   step: new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]),
   health: new Set(["id", "parent", "file"]),
   list: new Set(["limit", "parent"]),
-  export: new Set(["id", "parent", "start", "end", "limit", "max-chars", "out", "output", "file"])
+  export: new Set(["id", "parent", "start", "end", "limit", "max-chars", "out", "output", "file", "user-export"])
 };
 const KNOWN_TRANSCRIPT_VALUE_FLAGS = new Set(Object.values(TRANSCRIPT_VALUE_FLAGS).flatMap((flags) => [...flags]));
 const TRANSCRIPT_VALUE_FAMILY = {
@@ -1131,21 +1134,29 @@ const TRANSCRIPT_VALUE_FAMILY = {
 const POSITIONAL_QUERY_SUBS = new Set(["query", "grep", "search", "find"]);
 const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
+const stripOuterMatchingQuotes = (s) => {
+  const t = String(s ?? "");
+  return t.length >= 2 && ((t[0] === "'" && t.at(-1) === "'") || (t[0] === '"' && t.at(-1) === '"')) ? t.slice(1, -1) : t;
+};
+
+function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed = null) {
   const family = TRANSCRIPT_VALUE_FAMILY[sub] ?? sub;
   const valueFlags = TRANSCRIPT_VALUE_FLAGS[family];
-
   const opts = {};
   const idValues = [];
   const outPaths = [];
+  const userExportEntries = [];
   const positionals = [];
+  const seenFlags = new Set();
   let sanitized = false;
   for (let i = 0; i < restTokens.length; i++) {
     const tok = restTokens[i];
-    if (!tok.startsWith("-") || tok === "-") { positionals.push(tok); continue; }
+    if (!tok.startsWith("-") || tok === "-") { positionals.push({ value: tok, detail: restDetailed?.[i] || null }); continue; }
+    if (tok === "-h") { seenFlags.add("help"); continue; }
     if (!tok.startsWith("--")) continue;
     const eq = tok.indexOf("=");
     const key = eq === -1 ? tok.slice(2) : tok.slice(2, eq);
+    seenFlags.add(key);
     if (key === "sanitized") {
       sanitized = eq === -1 ? true : tok.slice(eq + 1) === "true";
       continue;
@@ -1159,40 +1170,57 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens) {
       if (sub === "step" && key === "mode") return { error: error + " ('step' always loads full step records)." };
       return { error: error + "." };
     }
-    const val = eq === -1 ? (i + 1 < restTokens.length ? restTokens[++i] : null) : tok.slice(eq + 1);
+    const inline = eq !== -1;
+    const valIdx = inline ? i : i + 1;
+    const val = inline ? tok.slice(eq + 1) : (valIdx < restTokens.length ? restTokens[++i] : null);
     if (val === null) continue;
     if (key === "id") String(val).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
     if ((key === "out" || key === "output") && String(val).trim()) outPaths.push(String(val).trim());
+    if (key === "user-export") {
+      const rawTok = restDetailed?.[valIdx]?.raw ?? (inline ? tok : val);
+      const rawEq = inline ? rawTok.indexOf("=") : -1;
+      const rawVal = stripOuterMatchingQuotes(inline && rawEq !== -1 ? rawTok.slice(rawEq + 1) : rawTok).trim();
+      userExportEntries.push({ val: String(val).trim(), rawVal, inline });
+    }
     opts[key] = val;
   }
 
   const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
   const pos = [...positionals];
-  if (POSITIONAL_QUERY_SUBS.has(sub) && opts.query === undefined && opts.id === undefined && pos.length === 1 && STRICT_UUID_RE.test(pos[0])) {
-    return { error: `Ambiguous positional UUID '${pos[0]}' for 'transcript ${sub}': pass '--id <uuid>' to inspect that conversation, or '--query <uuid>' to search for that UUID text.` };
+  let positionalCurrentToken = null;
+  const takePosId = () => {
+    const item = pos.shift();
+    opts.id = item.value;
+    if (String(item.value).trim().toLowerCase() === "current" && item.detail) {
+      positionalCurrentToken = { start: item.detail.start, end: item.detail.end };
+    }
+    return item.value;
+  };
+  if (POSITIONAL_QUERY_SUBS.has(sub) && opts.query === undefined && opts.id === undefined && pos.length === 1 && STRICT_UUID_RE.test(pos[0].value)) {
+    return { error: `Ambiguous positional UUID '${pos[0].value}' for 'transcript ${sub}': pass '--id <uuid>' to inspect that conversation, or '--query <uuid>' to search for that UUID text.` };
   }
   if (POSITIONAL_QUERY_SUBS.has(sub) || sub === "tools") {
-    if (opts.query === undefined && pos.length) opts.query = pos.shift();
-    if (opts.id === undefined && pos.length) { opts.id = pos.shift(); idValues.push(opts.id); }
+    if (opts.query === undefined && pos.length) opts.query = pos.shift().value;
+    if (opts.id === undefined && pos.length) idValues.push(takePosId());
   } else if (sub === "step") {
-    if (opts.step === undefined && pos.length) opts.step = pos.shift();
-    if (opts.id === undefined && pos.length) { opts.id = pos.shift(); idValues.push(opts.id); }
+    if (opts.step === undefined && pos.length) opts.step = pos.shift().value;
+    if (opts.id === undefined && pos.length) idValues.push(takePosId());
   } else if (["read", "outline", "summary", "health", "stats", "info", "export", "dump"].includes(sub)) {
     const canTakeId = !isMultiCapable || (opts.parent === undefined && opts.file === undefined);
     if (opts.id === undefined && canTakeId && pos.length) {
-      opts.id = pos.shift();
-      if (isMultiCapable) String(opts.id).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
-      else idValues.push(opts.id);
+      const idTok = takePosId();
+      if (isMultiCapable) String(idTok).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
+      else idValues.push(idTok);
     }
   }
-  if (pos.length) return { error: `Antigravity Execution Governance: Unexpected positional arguments '${pos.join(" ")}' for 'agy-context transcript ${sub}'.` };
+  if (pos.length) return { error: `Antigravity Execution Governance: Unexpected positional arguments '${pos.map((p) => p.value).join(" ")}' for 'agy-context transcript ${sub}'.` };
 
   const uniqueIds = [...new Set(idValues.map((s) => String(s).trim()).filter(Boolean))];
   return {
     targetId: isMultiCapable && uniqueIds.length === 1 ? uniqueIds[0] : (opts.id ? String(opts.id).trim() : null),
     targetIds: uniqueIds,
     targetParent: opts.parent !== undefined ? String(opts.parent).trim() : null,
-    outPaths,
+    outPaths, userExportEntries, seenFlags, positionalCurrentToken,
     explicitFile: opts.file ? String(opts.file).trim() : null,
     sanitized
   };
@@ -1497,14 +1525,97 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       const label = accessEval.rosterName ? `@${accessEval.rosterName} (${convId})` : convId;
       return fail(`Antigravity Execution Governance: 'agy-context transcript ${subcommand}' is restricted for this session (${label}) by parent governance [mode=${accessEval.mode}, source=${accessEval.source}].${detail ? " " + detail : ""} Do NOT retry transcript inspection commands or attempt direct '.system_generated' file/shell reads; proceed with your assigned task using your workspace files and task brief.`, true);
     };
-    if (!accessEval.allowed) return denyAccess();
-
-    const targetInfo = extractTargetConvIdFromTranscriptTokens(subcommand, restTokens);
-    if (targetInfo.error) return fail(targetInfo.error);
     const isExport = subcommand === "export" || subcommand === "dump";
     const isHealth = subcommand === "health" || subcommand === "stats" || subcommand === "info";
     const isMultiTargetSub = isExport || isHealth;
     const isList = subcommand === "list" || subcommand === "ls";
+    if (!accessEval.allowed) {
+      if (isExport && restTokens.some((t) => t === "--user-export" || t.startsWith("--user-export="))) {
+        return fail("Antigravity Execution Governance: Full readable '--user-export' is restricted to verified top-level user sessions and is disabled for child/subagent/swarm or restricted sessions.", false);
+      }
+      return denyAccess();
+    }
+
+    const targetInfo = extractTargetConvIdFromTranscriptTokens(subcommand, restTokens, seg0CleanDetailed.slice(subOffset + 1));
+    if (targetInfo.error) return fail(targetInfo.error);
+    const { seenFlags } = targetInfo;
+    const isUserExport = isExport && (seenFlags.has("user-export") || targetInfo.userExportEntries.length > 0);
+
+    const resolveOpenTarget = (rejectFile) => {
+      let resolvedTarget = targetInfo.targetId || null;
+      const injectParentId = (isMultiTargetSub || isList) && targetInfo.targetParent?.toLowerCase() === "current" && convId && convId !== "global" ? convId : null;
+      if (isMultiTargetSub || (isList && targetInfo.targetParent)) {
+        if (targetInfo.targetParent) resolvedTarget = `parent:${injectParentId || targetInfo.targetParent}`;
+        else if (targetInfo.targetIds.length > 1) resolvedTarget = `multi:${[...targetInfo.targetIds].sort().join(",")}`;
+        else if (targetInfo.targetIds.length === 1) resolvedTarget = targetInfo.targetIds[0];
+      }
+      if (targetInfo.explicitFile) {
+        const file = resolveHookPath(targetInfo.explicitFile, cwd);
+        const matchedDir = isContainedInAnyBrainDir(file, brainDirs);
+        if (accessEval.ownerId && !accessEval.isOwner && !matchedDir) {
+          return { error: rejectFile(`'--file' paths outside ${dirDesc} are disabled while a parent transcript access policy is active.`) };
+        }
+        if (matchedDir) {
+          const canonicalFile = realOrNull(file);
+          resolvedTarget = canonicalFile && extractConvId(canonicalFile, { strictBrainContainment: true, brainDir: matchedDir });
+          if (!isSafeSessionId(resolvedTarget)) return { error: rejectFile("'--file' must identify an existing transcript inside a valid conversation directory.") };
+        }
+      }
+      const wasCur = Boolean(targetInfo.targetId && targetInfo.targetId.toLowerCase() === "current");
+      const injectSelfId = !isList && !(isMultiTargetSub && (targetInfo.targetParent || targetInfo.targetIds.length > 1)) && !targetInfo.explicitFile && (!targetInfo.targetId || wasCur) && convId && convId !== "global" ? convId : null;
+      if (injectSelfId) resolvedTarget = convId;
+      return { resolvedTarget, injectParentId, injectSelfId, wasCur };
+    };
+
+    if (isUserExport) {
+      if (["help", "sanitized", "out", "output", "max-chars", "full"].some((f) => seenFlags.has(f))) {
+        return fail("Antigravity Execution Governance: '--user-export' cannot be combined with '--help', '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
+      }
+      if ((targetInfo.explicitFile && (targetInfo.targetParent !== null || targetInfo.targetIds.length > 0)) ||
+          (targetInfo.targetParent !== null && targetInfo.targetIds.length > 0)) {
+        return fail("Antigravity Execution Governance: Conflicting selectors for 'agy-context transcript export': pass only one of '--id', '--parent', or '--file'.");
+      }
+      if (targetInfo.userExportEntries.length !== 1 || !targetInfo.userExportEntries[0].val) {
+        return fail("Antigravity Execution Governance: '--user-export' requires a single non-empty target directory.");
+      }
+      const entry = targetInfo.userExportEntries[0];
+      if (!entry.inline && entry.val.startsWith("-")) {
+        return fail(`Antigravity Execution Governance: Invalid '--user-export' directory '${entry.val}': missing destination path before flag.`);
+      }
+      const lineage = getCallerLineage(convId, ctx);
+      if (!isSafeSessionId(convId) || convId === "global" || lineage.lineageStatus !== "ok" || !isTopLevelUnrestrictedSession(convId, lineage, accessEval)) {
+        return fail("Antigravity Execution Governance: Full readable '--user-export' is restricted to verified top-level user sessions and is disabled for child/subagent/swarm or unverified sessions.", false);
+      }
+      if (hasUncOrDevicePrefix(entry.rawVal) && !parseWslUncPath(entry.rawVal)) {
+        return fail(`Antigravity Execution Governance: '--user-export' path '${entry.rawVal}' uses a prohibited UNC or device prefix.`);
+      }
+      const candidateDir = process.platform === "win32" ? entry.rawVal : entry.val;
+      const wslExport = parseWslUncPath(candidateDir);
+      const envVarRe = /\$|%[^%\s/\\]+%/;
+      if ((wslExport ? envVarRe.test(wslExport.posixPath) : envVarRe.test(candidateDir)) || hasDotDotTraversal(candidateDir)) {
+        return fail(`Antigravity Execution Governance: '--user-export' path '${candidateDir}' cannot contain shell variables or '..' traversal.`);
+      }
+      let validatedOutDir;
+      try { validatedOutDir = validateSafeExportOutDir(candidateDir, { cwd }); }
+      catch (err) { return fail(`Antigravity Execution Governance: ${err.message}`); }
+      const dirChecks = wslExport ? [wslExport.posixPath, validatedOutDir] : [validatedOutDir];
+      if (dirChecks.some((p) => isProtectedInternalState(p) || isProtectedBenchmarkFilePath(p, cwd) || isProtectedGovernanceFileMutationPath(p, convId, ctx) || isProtectedGovernanceDirPath(p, cwd))) {
+        return fail(`Antigravity Execution Governance: Refusing '--user-export' inside protected internal state, governance, brain, or benchmark directory: '${candidateDir}'.`);
+      }
+      const tRes = resolveOpenTarget((msg) => fail(`Antigravity Execution Governance: ${msg}`, false));
+      if (tRes.error) return tRes.error;
+      const targetDesc = tRes.resolvedTarget || convId || "current session";
+      return {
+        matched: true, allowed: true, subcommand: "user-export", mode: "open", needsReadGrant: true, forceAsk: true,
+        forceAskReason: `[USER TRANSCRIPT EXPORT] Export full human-readable Markdown transcript for '${targetDesc}' into '${validatedOutDir}'? Explicit user confirmation is required before writing unclamped conversation transcripts to disk.`,
+        targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId,
+        targetWasCurrentPlaceholder: tRes.wasCur, positionalCurrentToken: targetInfo.positionalCurrentToken,
+        injectParentId: tRes.injectParentId, seg0Start: seg.start, seg0End: seg.end
+      };
+    }
+    if (isExport && seenFlags.has("include-thinking")) {
+      return fail("Antigravity Execution Governance: '--include-thinking' on 'agy-context transcript export' is only supported with '--user-export <dir>'.");
+    }
     if (isExport && !targetInfo.sanitized) {
       return fail("Antigravity Execution Governance: Flag '--sanitized' is required for 'agy-context transcript export' to enforce transcript isolation (raw transcript export is prohibited).");
     }
@@ -1541,27 +1652,14 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       return { matched: true, allowed: true, subcommand, mode: "self-only", targetConvId: convId, needsReadGrant: true, injectSelfId, targetWasCurrentPlaceholder: wasCur, seg0Start: seg.start, seg0End: seg.end };
     }
 
-    let resolvedTarget = targetInfo.targetId || null;
-    const injectParentId = (isMultiTargetSub || isList) && targetInfo.targetParent?.toLowerCase() === "current" && convId && convId !== "global" ? convId : null;
-    if (isMultiTargetSub || (isList && targetInfo.targetParent)) {
-      if (targetInfo.targetParent) resolvedTarget = `parent:${injectParentId || targetInfo.targetParent}`;
-      else if (targetInfo.targetIds.length > 1) resolvedTarget = `multi:${[...targetInfo.targetIds].sort().join(",")}`;
-      else if (targetInfo.targetIds.length === 1) resolvedTarget = targetInfo.targetIds[0];
-    }
-    if (targetInfo.explicitFile) {
-      const file = resolveHookPath(targetInfo.explicitFile, cwd);
-      const matchedDir = isContainedInAnyBrainDir(file, brainDirs);
-      if (accessEval.ownerId && !accessEval.isOwner && !matchedDir) return denyAccess(`'--file' paths outside ${dirDesc} are disabled while a parent transcript access policy is active.`);
-      if (matchedDir) {
-        const canonicalFile = realOrNull(file);
-        resolvedTarget = canonicalFile && extractConvId(canonicalFile, { strictBrainContainment: true, brainDir: matchedDir });
-        if (!isSafeSessionId(resolvedTarget)) return denyAccess("'--file' must identify a transcript inside a valid conversation directory.");
-      }
-    }
-    const wasCur = Boolean(targetInfo.targetId && targetInfo.targetId.toLowerCase() === "current");
-    const injectSelfId = !isList && !(isMultiTargetSub && (targetInfo.targetParent || targetInfo.targetIds.length > 1)) && !targetInfo.explicitFile && (!targetInfo.targetId || wasCur) && convId && convId !== "global" ? convId : null;
-    if (injectSelfId) resolvedTarget = convId;
-    return { matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: true, targetConvId: resolvedTarget, injectSelfId, targetWasCurrentPlaceholder: wasCur, injectParentId, seg0Start: seg.start, seg0End: seg.end };
+    const tRes = resolveOpenTarget((msg) => denyAccess(msg));
+    if (tRes.error) return tRes.error;
+    return {
+      matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: true,
+      targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId,
+      targetWasCurrentPlaceholder: tRes.wasCur, positionalCurrentToken: targetInfo.positionalCurrentToken,
+      injectParentId: tRes.injectParentId, seg0Start: seg.start, seg0End: seg.end
+    };
   }
   return { matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: false };
 }
@@ -2340,10 +2438,6 @@ export async function handleRunCommand(ctx) {
 
   const mutVerdict = checkShellMutations(segments, convId, ctx);
   if (mutVerdict?.decision === "deny") respond(mutVerdict);
-  if (mutVerdict) {
-    const crossBeforePrompt = checkShellCrossConversationBrainAccess(segments, collectInspectableTexts(segments).join("\n"), convId, ctx);
-    respond(crossBeforePrompt || mutVerdict);
-  }
 
   const blockingWatch = findBlockingWatchLoop(segments);
   if (blockingWatch) {
@@ -2379,6 +2473,10 @@ export async function handleRunCommand(ctx) {
       respond(result);
     }
     respond({ decision: "deny", reason: agyTranscriptCheck.reason });
+  }
+  if (mutVerdict) {
+    const crossBeforePrompt = checkShellCrossConversationBrainAccess(segments, collectInspectableTexts(segments).join("\n"), convId, ctx);
+    respond(crossBeforePrompt || mutVerdict);
   }
 
   let isSpillover = false;
@@ -2483,8 +2581,13 @@ export async function handleRunCommand(ctx) {
       if (/(^|\s)--id(?:=|\s+)(["']?)current\2(?=\s|$)/i.test(seg0Cmd)) {
         seg0Cmd = seg0Cmd.replace(/(^|\s)--id(?:=|\s+)(["']?)current\2(?=\s|$)/gi, `$1--id ${agyTranscriptCheck.injectSelfId}`);
       } else if (agyTranscriptCheck.targetWasCurrentPlaceholder) {
-        const upd = seg0Cmd.replace(/(^|\s)(["']?)current\2(?=(?:\s|$)(?!.*\s["']?current["']?(?:\s|$)))/i, `$1--id ${agyTranscriptCheck.injectSelfId}`);
-        seg0Cmd = upd !== seg0Cmd ? upd : appendFlagToSeg0(seg0Cmd, `--id ${agyTranscriptCheck.injectSelfId}`);
+        const posTok = agyTranscriptCheck.positionalCurrentToken;
+        if (posTok && seg0Cmd.slice(posTok.start, posTok.end).replace(/^["']|["']$/g, "").toLowerCase() === "current") {
+          seg0Cmd = `${seg0Cmd.slice(0, posTok.start)}--id ${agyTranscriptCheck.injectSelfId}${seg0Cmd.slice(posTok.end)}`;
+        } else {
+          const upd = seg0Cmd.replace(/(^|\s)(["']?)current\2(?=(?:\s|$)(?!.*\s["']?current["']?(?:\s|$)))/i, `$1--id ${agyTranscriptCheck.injectSelfId}`);
+          seg0Cmd = upd !== seg0Cmd ? upd : appendFlagToSeg0(seg0Cmd, `--id ${agyTranscriptCheck.injectSelfId}`);
+        }
       } else {
         seg0Cmd = appendFlagToSeg0(seg0Cmd, `--id ${agyTranscriptCheck.injectSelfId}`);
       }
@@ -2639,6 +2742,12 @@ export async function handleRunCommand(ctx) {
       requestDigest: agyTranscriptCheck.requestDigest
     });
     if (!minted) respond({ decision: "deny", reason: "Antigravity Execution Governance: Unable to record authorization grant for 'agy-context transcript analyze'." });
+  }
+
+  if (agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk) {
+    respond(Object.keys(overwrite).length > 0
+      ? { decision: "force_ask", reason: agyTranscriptCheck.forceAskReason, overwrite }
+      : { decision: "force_ask", reason: agyTranscriptCheck.forceAskReason });
   }
 
   respond(Object.keys(overwrite).length > 0 ? { decision: "allow", overwrite } : { decision: "allow" });

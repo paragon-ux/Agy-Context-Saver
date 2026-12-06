@@ -173,24 +173,33 @@ agy-context transcript list --parent 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --line
 ## 6. `agy-context transcript export`
 
 - **Alias:** `dump`
-- **Usage:** `agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] --sanitized [--start N] [--end N] [--limit N] [--full] [--max-chars N] [--out|--output <path>] [--file <path>] [--json]`
+- **Usage:** `agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] (--sanitized [index options] | --user-export <dir> [--include-thinking]) [--start N] [--end N] [--limit N] [--file <path>] [--json]`
 
-Generates a transcript-isolated sanitized Markdown (or `--json`) summary index of executed steps and compact tool calls, omitting raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded media/base64 payloads and token strings. `--sanitized` is required; raw transcript export is prohibited. Standard stdout exports obey the `9,200`-byte inline ceiling, while `--full` or `--out` opts into the `524,288`-byte (`512 KB`) deep tier (`--max-chars` sets any custom ceiling up to `524,288` bytes, sizing Markdown and JSON independently in UTF-8 bytes and failing nonzero without overwriting existing files if metadata cannot fit).
+Supports two mutually exclusive export modes:
+
+- **Sanitized index (`--sanitized`):** Generates a transcript-isolated sanitized Markdown (or `--json`) summary index of executed steps and compact tool calls, omitting raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded media/base64 payloads and token strings. Standard stdout exports obey the `9,200`-byte inline ceiling, while `--full` or `--out` opts into the `524,288`-byte (`512 KB`) deep tier (`--max-chars` sets any custom ceiling up to `524,288` bytes, sizing Markdown and JSON independently in UTF-8 bytes and failing nonzero without overwriting existing files if metadata cannot fit).
+- **User-only full readable export (`--user-export <dir>`):** Streams unclamped, human-readable Markdown (`<convId>.md` per session, mode `0600` on POSIX, atomically overwritten on re-export) from `transcript_full.jsonl` (falling back to `transcript.jsonl`) into a directory you choose, stripping raw base64 blobs (including inside tool call arguments) while keeping full dialogue, tool calls, and tool outputs. Model `thinking` blocks are omitted unless you pass `--include-thinking`. Inside Antigravity chat, `PreToolUse` requires explicit `force_ask` confirmation for verified top-level user sessions and hard-denies all child, subagent, swarm, and unverified sessions; standalone terminal runs write directly when no restrictive parent transcript policy or active launch-restricted child session is active. Path rules for `--user-export`: exact leading `~/` expands via Antigravity's profile home (`getProfileHomeDir()`, while bare `~`, `~user/`, and environment variables such as `$HOME` or `%USERPROFILE%` are not expanded); on Windows, local paths and WSL loopback UNC paths (`\\wsl.localhost\<distro>\...`, `\\wsl$\<distro>\...`) are allowed while remote UNC paths (`\\server\share`) and protected Antigravity directories stay blocked; inside WSL/Linux, local POSIX paths work directly and matching `\\wsl.localhost\<current-distro>\...` paths translate automatically. Note: `--out` keeps its existing literal-path contract without `~/` expansion, and an unquoted `~/` in bash is expanded by the shell before `agy-context` receives it (which can differ if your shell home and Antigravity profile home differ).
 
 | Flag / Argument | Value | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `[<id>]` / `--id` | `<uuid[,uuid...]>` | Active / auto | One or more conversation UUIDs (positional, comma-separated, or repeatable `--id`). |
-| `--parent` | `<uuid \| current>` | `(none)` | Export sanitized summary tables for all child sessions belonging to `<uuid>`. |
-| `--sanitized` | `(none)` | Required | Explicit sanitization opt-in required on all `transcript export` calls. |
+| `--parent` | `<uuid \| current>` | `(none)` | Export all child sessions belonging to `<uuid>`. |
+| `--sanitized` | `(none)` | Required for index | Explicit sanitization opt-in for agent-safe summary exports. Mutually exclusive with `--user-export`. |
+| `--user-export` | `<dir>` | `(none)` | User-only full human-readable Markdown export writing `<convId>.md` per session into `<dir>` (supports exact leading `~/`, local paths, and WSL UNC). Mutually exclusive with `--sanitized`, `--out`/`--output`, `--full`, and `--max-chars`. |
+| `--include-thinking` | `(none)` | `false` | Include model `thinking` blocks in `--user-export` Markdown files (rejected on `--sanitized`). |
 | `--start` / `--end` | `<N>` | `(none)` | Inclusive `step_index` range filter. |
-| `--limit` | `<N>` | `150` (max `500`) | Maximum steps retained per exported session. |
-| `--full` | `(none)` | `false` | Opt into the deep `524,288`-byte (`512 KB`) stdout rendering tier. |
-| `--max-chars` | `<N>` | `(tier default)` | Override the serialized UTF-8 byte ceiling (up to `524,288` bytes). With `--out`, applies to the written artifact. |
-| `--out` / `--output` | `<path>` | `(stdout)` | Safely write index to a workspace-relative `.md`, `.json`, or `.txt` path (for example `./transcript-index.md`, up to `524,288` bytes), rejecting `..`, symlinks, and protected state/config paths. Add `scratch/` to `.gitignore` or `.git/info/exclude` if you store exports there. |
-| `--file` / `--json` | `<path>` / `(none)` | `(none)` | Explicit single-session `.jsonl` path or bounded JSON output (`jsonSessionsIncluded`/`Total`, `jsonRowsIncluded`/`Total`, `jsonTruncated`, `nextCursor`). |
+| `--limit` | `<N>` | `150` (max `500`) / unlimited | Maximum steps retained per exported session (`150` default / `500` max with `--sanitized`; unlimited with `--user-export`). |
+| `--full` | `(none)` | `false` | Opt into the deep `524,288`-byte (`512 KB`) stdout rendering tier (sanitized mode only). |
+| `--max-chars` | `<N>` | `(tier default)` | Override the serialized UTF-8 byte ceiling (up to `524,288` bytes) in sanitized mode only. With `--out`, applies to the written artifact. |
+| `--out` / `--output` | `<path>` | `(stdout)` | Safely write a sanitized index to a literal `.md`, `.json`, or `.txt` path (no `~/` expansion; for example `./transcript-index.md`, up to `524,288` bytes), rejecting `..`, symlinks, UNC paths, and protected state/config paths. Add `scratch/` to `.gitignore` or `.git/info/exclude` if you store exports there. |
+| `--file` / `--json` | `<path>` / `(none)` | `(none)` | Explicit single-session `.jsonl` path, or structured JSON output (bounded index payload for `--sanitized`; compact write receipt with `outputDir` and `files[]` for `--user-export`). |
 
 ```bash
+# Agent-safe sanitized summary index
 agy-context transcript export --parent 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --sanitized --out ./transcript-index.md
+
+# User-only full human-readable Markdown export (supports exact leading ~/ or local/WSL paths)
+agy-context transcript export 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --user-export ~/.gemini/transcripts
 ```
 
 ---

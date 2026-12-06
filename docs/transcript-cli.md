@@ -115,7 +115,8 @@ On disk, native transcript logs are plain files readable by any subagent or `/sw
 `Agy-Context-Saver` pairs `PreToolUse` with two CLI subcommands to close that gap at the application layer:
 
 - **`access` (alias `policy`) and launch directives:** Parent sessions set cohort defaults (`open`, `allowlist`, `self-only`, `deny`), apply `--allow` / `--deny` rules with conversation UUIDs or `@roster*` prefix globs (such as `@reviewer-*`), or pin individual workers with a first-line `[agy-transcript-access: deny|self-only|allow]` directive in their launch brief. Rules resolve through a strict 5-tier precedence order (`1. Policy Owner`, `2. Explicit CLI --deny`, `3. Explicit CLI --allow`, `4. First-Line Launch Directive`, `5. Cohort Default Mode`). Parent policies expire automatically after a 1-hour default TTL, top-level `USER_INPUT` sessions bypass foreign child locks, and authorized restricted reads are verified via 10-second single-use capability grant files under `<stateDir>/grants/`.
-- **`export --sanitized` (alias `dump`):** Produces a Markdown or bounded JSON summary index for one session, a list of IDs, or a `--parent` cohort. The `--sanitized` flag is mandatory: exports omit raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded base64 media and token strings.
+- **`export --sanitized` (alias `dump`):** Produces a Markdown or bounded JSON summary index for one session, a list of IDs, or a `--parent` cohort. `--sanitized` omits raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded base64 media and token strings.
+- **`export --user-export <dir>` (user-only full readable export):** Streams unclamped, human-readable Markdown (`<convId>.md` per session, mode `0600` on POSIX, with optional `--include-thinking`) into a directory you choose (supporting exact leading `~/`, local paths, and WSL UNC), printing only a compact receipt to stdout so full logs never enter model context. Inside Antigravity chat, `PreToolUse` requires `force_ask` user approval for verified top-level sessions and hard-denies child, subagent, swarm, and unverified sessions; standalone terminal runs write directly when no restrictive parent transcript policy is active. `--out` continues to require literal paths without `~/` expansion.
 
 ```bash
 # Restrict workers to their own logs while allowing reviewer roles across the cohort
@@ -126,6 +127,9 @@ agy-context transcript access --status
 
 # Export a redacted summary index for an entire swarm cohort
 agy-context transcript export --parent <parent-uuid> --sanitized --out ./scratch/cohort-index.md
+
+# Export a full human-readable Markdown copy for personal review
+agy-context transcript export <conv-id> --user-export ~/.gemini/transcripts
 ```
 
 See [Lifecycle governance](governance.md#parent-transcript-access-control) for the 5-tier precedence diagram and full access control rules.

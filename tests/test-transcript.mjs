@@ -24,6 +24,7 @@ import {
   extractRemoteCiBackoffKey,
   listTranscriptConversations,
   exportSanitizedTranscript,
+  exportReadableTranscriptToDir,
   stripSummaryStepBoilerplate,
   inspectTranscriptLineageFromFile,
   formatTranscriptItem,
@@ -36,7 +37,7 @@ import {
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
 import { findGoverningPolicyForCaller, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
-import { isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, realOrNull } from "../lib/path-guards.mjs";
+import { expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, realOrNull, validateSafeExportOutDir } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
 import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
@@ -5064,6 +5065,303 @@ try {
       for (const c of [aTop, aChildOpen, aChildDeny, aChildSelf, aTarget, aCompact, aTail]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
     }
     console.log("✓ Section 19 (Batch 2 bounded internal analyze A01-A06) verified");
+  }
+
+  console.log("\n--- 20. User-Only Full Human-Readable Transcript Export (--user-export) ---");
+  {
+    const uTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-user-export-"));
+    const uOutDir = path.join(uTmp, "exports");
+    const uConvFull = "conv-uexp-full";
+    const uConvChild1 = "conv-uexp-child-1";
+    const uConvChild2 = "conv-uexp-child-2";
+    const writeU = (cid, fileName, recs) => {
+      const ld = path.join(brainDir, cid, ".system_generated", "logs");
+      fs.mkdirSync(ld, { recursive: true });
+      fs.writeFileSync(path.join(ld, fileName), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    };
+    const bigBody = "LONG_UNCLAMPED_LINE_".repeat(30000); // ~600 KB (> 512 KB deep cap)
+    const pngBase64 = "data:image/png;base64," + "A".repeat(400);
+    const clearUGrants = () => {
+      const gd = path.join(getStateDir(), "grants");
+      if (fs.existsSync(gd)) fs.rmSync(gd, { recursive: true, force: true });
+    };
+
+    try {
+      // 20.1 Path-guard & WSL-UNC unit checks
+      const parsedLocalhost = parseWslUncPath("\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\transcripts");
+      assert.ok(parsedLocalhost);
+      assert.equal(parsedLocalhost.distro, "Ubuntu");
+      assert.equal(parsedLocalhost.posixPath, "/home/paragon-ux/.gemini/transcripts");
+      const parsedDollar = parseWslUncPath("\\\\wsl$\\Ubuntu\\home\\paragon-ux\\.gemini\\transcripts");
+      assert.ok(parsedDollar);
+      assert.equal(parsedDollar.posixPath, "/home/paragon-ux/.gemini/transcripts");
+      assert.equal(parseWslUncPath("\\\\evil-server\\share\\transcripts"), null);
+      assert.equal(parseWslUncPath("//evil-server/share/transcripts"), null);
+
+      // Simulated Windows allows local WSL UNC outside protected roots, blocks remote UNC, device prefixes, distro root, and . / // protected subdirs
+      assert.equal(
+        validateSafeExportOutDir("\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\transcripts", { platform: "win32" }),
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\transcripts"
+      );
+      assert.equal(
+        validateSafeExportOutDir("\\\\wsl$\\Ubuntu\\home\\paragon-ux\\.gemini\\transcripts", { platform: "win32" }),
+        "\\\\wsl$\\Ubuntu\\home\\paragon-ux\\.gemini\\transcripts"
+      );
+      assert.equal(
+        validateSafeExportOutDir("C:\\Users\\Ada Lovelace\\transcripts", { platform: "win32" }),
+        "C:\\Users\\Ada Lovelace\\transcripts"
+      );
+      for (const badWin of [
+        "\\\\evil-server\\share\\out",
+        "//evil-server/share/out",
+        "\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\transcripts",
+        "\\\\wsl.localhost\\Ubuntu",
+        "\\\\wsl.localhost\\Ubuntu\\",
+        "\\\\wsl.localhost\\%VAR%\\home\\u\\out",
+        "\\\\wsl.localhost\\Ubuntu$X\\home\\u\\out",
+        "\\evil-server\\share\\out",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\config",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\.\\config\\sub",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\\\config\\sub",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\antigravity\\brain",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\antigravity\\.\\brain\\newconv",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.local\\.\\state\\agy-context-saver\\sub",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.system_generated\\logs",
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\..\\etc"
+      ]) {
+        assert.throws(() => validateSafeExportOutDir(badWin, { platform: "win32" }), `win32 must reject ${badWin}`);
+      }
+
+      // Exact leading ~/ expansion contract across Linux, Windows, WSL, spaces, and Unicode
+      assert.equal(
+        validateSafeExportOutDir("~/.gemini/transcripts", { platform: "linux", profileHome: tempHome }),
+        path.join(tempHome, ".gemini", "transcripts")
+      );
+      assert.equal(
+        validateSafeExportOutDir("~/My Transcripts/日本語_café", { platform: "linux", profileHome: tempHome }),
+        path.join(tempHome, "My Transcripts", "日本語_café")
+      );
+      assert.equal(
+        validateSafeExportOutDir("~/.gemini/transcripts", { platform: "win32", profileHome: "C:\\Users\\Ada Lovelace" }),
+        "C:\\Users\\Ada Lovelace\\.gemini\\transcripts"
+      );
+      assert.equal(
+        validateSafeExportOutDir("~/.gemini/transcripts", {
+          platform: "win32",
+          profileHome: "\\\\wsl.localhost\\Ubuntu\\home\\ada"
+        }),
+        "\\\\wsl.localhost\\Ubuntu\\home\\ada\\.gemini\\transcripts"
+      );
+      for (const badTilde of ["~", "~/", "~otheruser/transcripts", "~\\transcripts", "~/../transcripts", "~/.gemini/config", "~/.gemini/antigravity/brain"]) {
+        assert.throws(() => validateSafeExportOutDir(badTilde, { platform: "linux", profileHome: tempHome }), `must reject tilde input ${badTilde}`);
+      }
+      for (const badHome of ["", "relative/home", "\\relative"]) {
+        assert.throws(() => expandUserExportTilde("~/.gemini/transcripts", { platform: "linux", profileHome: badHome }), `must reject unreliable home '${badHome}'`);
+      }
+      // $HOME and %USERPROFILE% are NOT expanded internally
+      assert.equal(expandUserExportTilde("$HOME/transcripts", { platform: "linux", profileHome: tempHome }), "$HOME/transcripts");
+      assert.equal(expandUserExportTilde("%USERPROFILE%\\transcripts", { platform: "win32", profileHome: "C:\\Users\\ada" }), "%USERPROFILE%\\transcripts");
+
+      // Simulated Linux/WSL translates matching distro WSL UNC, rejects mismatched distro, Windows drive paths, leading '\', and protected/symlink/file targets
+      const wslTranslated = validateSafeExportOutDir(`\\\\wsl.localhost\\Ubuntu${uOutDir.replace(/\//g, "\\")}`, {
+        platform: "linux",
+        wslDistro: "Ubuntu"
+      });
+      assert.equal(wslTranslated, uOutDir);
+      assert.throws(
+        () => validateSafeExportOutDir("\\\\wsl.localhost\\Debian\\tmp\\out", { platform: "linux", wslDistro: "Ubuntu" }),
+        /not reachable/i
+      );
+      assert.throws(
+        () => validateSafeExportOutDir("C:\\Users\\u\\transcripts", { platform: "linux" }),
+        /\/mnt\/c\/Users\/u\/transcripts/
+      );
+      assert.throws(
+        () => validateSafeExportOutDir("\\evil\\share", { platform: "linux" }),
+        /leading-backslash/i
+      );
+      const regularFileTarget = path.join(uTmp, "existing-file.md");
+      fs.writeFileSync(regularFileTarget, "not a dir");
+      assert.throws(() => validateSafeExportOutDir(regularFileTarget), /non-directory/i);
+      const symTarget = path.join(uTmp, "sym-dir");
+      fs.symlinkSync(uTmp, symTarget);
+      assert.throws(() => validateSafeExportOutDir(symTarget), /symlink/i);
+      for (const badLocal of [
+        path.join(tempHome, ".gemini", "config"),
+        brainDir,
+        getStateDir(),
+        path.join(uTmp, ".git"),
+        `${uTmp}/../escape`
+      ]) {
+        assert.throws(() => validateSafeExportOutDir(badLocal), `must reject protected local dir ${badLocal}`);
+      }
+
+      // 20.2 Streaming readable Markdown export from transcript_full.jsonl (>512 KB unclamped, base64 stripped everywhere, malformed JSONL resilient, 0600 mode, thinking opt-in)
+      const upperPdfB64 = "data:application/pdf;BASE64," + "B".repeat(320);
+      const wrappedMimeB64 = Array.from({ length: 5 }, (_, idx) => `${String.fromCharCode(65 + idx)}bCdEfGhIjKlMnOpQrStUvWxYz0123456789+/aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789`).join("\n");
+      writeU(uConvFull, "transcript.jsonl", [
+        { step_index: 0, type: "USER_INPUT", content: "Compact only placeholder", created_at: "2026-12-06T10:00:00Z" }
+      ]);
+      const fullLogDir = path.join(brainDir, uConvFull, ".system_generated", "logs");
+      fs.writeFileSync(path.join(fullLogDir, "transcript_full.jsonl"), [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: `Inspect ${pngBase64} and ${upperPdfB64}\n${wrappedMimeB64}`, created_at: "2026-12-06T10:00:00Z" }),
+        "null",
+        "42",
+        JSON.stringify({
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          thinking: "SECRET_INTERNAL_THINKING_MARKER",
+          content: "Running verification now.",
+          tool_calls: [
+            null,
+            { name: "run_command", args: { CommandLine: "echo FULL_TOOL_ARG_MARKER", nested: { blob: pngBase64, arr: [upperPdfB64] } } },
+            { name: "str_tool", args: "{\"k\":\"STRING_JSON_ARG\"}" },
+            { name: "raw_str_tool", args: "PLAIN_RAW_STRING_ARG" }
+          ],
+          created_at: "2026-12-06T10:00:05Z"
+        }),
+        JSON.stringify({ step_index: 2, type: "GENERIC", content: `Created At: 2026-12-06T10:00:06Z\n\n${bigBody}\nEND_UNCLAMPED_SENTINEL`, created_at: "2026-12-06T10:00:06Z" }),
+        JSON.stringify({ step_index: null, type: "GENERIC", content: "", error: "ERR_ONLY_STEP_MARKER", created_at: "2026-12-06T10:00:07Z" })
+      ].join("\n") + "\n");
+
+      const uRes1 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir]);
+      assert.equal(uRes1.status, 0, uRes1.stderr);
+      assert.match(uRes1.stdout, /^\[OK\] Exported readable transcript/);
+      assert.ok(uRes1.stdout.length < 500, "stdout receipt must stay compact");
+      const exportedFile = path.join(uOutDir, `${uConvFull}.md`);
+      assert.ok(fs.existsSync(exportedFile), "must write <convId>.md");
+      if (process.platform !== "win32") {
+        assert.equal(fs.statSync(exportedFile).mode & 0o777, 0o600, "exported transcript must be owner-only 0600");
+      }
+      const exportedMd = fs.readFileSync(exportedFile, "utf8");
+      assert.ok(Buffer.byteLength(exportedMd, "utf8") > 540 * 1024, "must export >512 KB without clamping");
+      assert.ok(exportedMd.includes("---\n\n### [Step 0"), "header divider must have trailing blank line before Step 0");
+      assert.ok(exportedMd.includes("transcript_full.jsonl"), "must prefer transcript_full.jsonl");
+      assert.ok(exportedMd.includes("FULL_TOOL_ARG_MARKER"), "must include full tool args");
+      assert.ok(exportedMd.includes("STRING_JSON_ARG") && exportedMd.includes("PLAIN_RAW_STRING_ARG"), "string tool args must render cleanly");
+      assert.ok(!exportedMd.includes('0="{"'), "string tool args must not iterate character-by-character");
+      assert.ok(exportedMd.includes("ERR_ONLY_STEP_MARKER"), "error-only steps must surface error text");
+      assert.ok(!exportedMd.includes("[Step null"), "step_index: null must fall back to ordinal");
+      assert.ok(exportedMd.includes("END_UNCLAMPED_SENTINEL"), "must include tail of large output");
+      assert.ok(exportedMd.includes("[Embedded Media/Binary Omitted]"), "must strip data URI base64 blobs");
+      assert.ok(!exportedMd.includes("A".repeat(200)) && !exportedMd.includes("B".repeat(200)), "must scrub base64 in both content and nested tool_calls");
+      assert.ok(!exportedMd.includes("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"), "must strip 76-char line-wrapped MIME base64 blocks");
+      assert.ok(!exportedMd.includes("SECRET_INTERNAL_THINKING_MARKER"), "thinking must be omitted by default");
+
+      // Re-export via exact leading ~/ with spaces/Unicode and compact --json receipt
+      const tildeRes = runCli(["transcript", "export", uConvFull, "--user-export", "~/My Transcripts/日本語 café", "--include-thinking", "--json"]);
+      assert.equal(tildeRes.status, 0, tildeRes.stderr);
+      assert.ok(!tildeRes.stdout.includes("\n  "), "--user-export --json receipt must be compact");
+      const tildeJson = JSON.parse(tildeRes.stdout);
+      assert.equal(tildeJson.outputDir, path.join(tempHome, "My Transcripts", "日本語 café"));
+      assert.ok(fs.existsSync(tildeJson.files[0].outputPath));
+
+      // Re-export with --include-thinking and --json receipt atomically overwrites <convId>.md
+      const uRes2 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--include-thinking", "--json"]);
+      assert.equal(uRes2.status, 0, uRes2.stderr);
+      const uJson = JSON.parse(uRes2.stdout);
+      assert.equal(uJson.userExport, true);
+      assert.equal(uJson.includeThinking, true);
+      assert.equal(uJson.exportedCount, 1);
+      assert.equal(uJson.files[0].outputPath, exportedFile);
+      assert.equal(uJson.files[0].exportedSteps, 4);
+      assert.equal(uJson.files[0].corruptLines, 2);
+      const exportedWithThinking = fs.readFileSync(exportedFile, "utf8");
+      assert.ok(exportedWithThinking.includes("SECRET_INTERNAL_THINKING_MARKER"), "--include-thinking must include thinking blocks");
+
+      // --start / --end / --limit filtering
+      const uResSlice = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--start", "0", "--end", "1", "--limit", "1", "--json"]);
+      assert.equal(uResSlice.status, 0, uResSlice.stderr);
+      const sliceJson = JSON.parse(uResSlice.stdout);
+      assert.equal(sliceJson.files[0].matchingSteps, 2);
+      assert.equal(sliceJson.files[0].exportedSteps, 1);
+      assert.equal(sliceJson.files[0].truncatedSteps, true);
+
+      // 20.3 Multi-session --parent cohort export writes one <convId>.md per child session
+      writeU(uConvChild1, "transcript.jsonl", [
+        { step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${uConvFull} priority=MESSAGE_PRIORITY_HIGH content=@worker-a do task A`, created_at: "2026-12-06T10:01:00Z" },
+        { step_index: 1, type: "PLANNER_RESPONSE", content: "Worker A completed", created_at: "2026-12-06T10:01:05Z" }
+      ]);
+      writeU(uConvChild2, "transcript.jsonl", [
+        { step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${uConvFull} priority=MESSAGE_PRIORITY_HIGH content=@worker-b do task B`, created_at: "2026-12-06T10:01:10Z" },
+        { step_index: 1, type: "PLANNER_RESPONSE", content: "Worker B completed", created_at: "2026-12-06T10:01:15Z" }
+      ]);
+      const cohortDir = path.join(uTmp, "cohort");
+      const cohortRes = runCli(["transcript", "export", "--parent", uConvFull, "--user-export", cohortDir]);
+      assert.equal(cohortRes.status, 0, cohortRes.stderr);
+      assert.match(cohortRes.stdout, /Exported 2 readable transcript\(s\)/);
+      assert.ok(fs.readFileSync(path.join(cohortDir, `${uConvChild1}.md`), "utf8").includes("Worker A completed"));
+      assert.ok(fs.readFileSync(path.join(cohortDir, `${uConvChild2}.md`), "utf8").includes("Worker B completed"));
+
+      // 20.4 Conflicting flag combinations & error wording
+      for (const badArgs of [
+        ["transcript", "export", uConvFull, "--user-export", uOutDir, "--sanitized"],
+        ["transcript", "export", uConvFull, "--user-export", uOutDir, "--out", path.join(uTmp, "x.md")],
+        ["transcript", "export", uConvFull, "--user-export", uOutDir, "--full"],
+        ["transcript", "export", uConvFull, "--user-export", uOutDir, "--max-chars", "9000"],
+        ["transcript", "export", uConvFull, "--user-export", uOutDir, "--user-export", cohortDir],
+        ["transcript", "export", uConvFull, "--user-export", "--json"],
+        ["transcript", "export", uConvFull, "--sanitized", "--include-thinking"]
+      ]) {
+        const bad = runCli(badArgs);
+        assert.notEqual(bad.status, 0, `conflicting flags must fail: ${badArgs.join(" ")}`);
+      }
+      const multiCurErr = runCli(["transcript", "export", "--id", `current,${uConvFull}`, "--user-export", uOutDir]);
+      assert.notEqual(multiCurErr.status, 0);
+      assert.match(multiCurErr.stderr, /transcript export/);
+      assert.doesNotMatch(multiCurErr.stderr, /transcript user-export/);
+
+      // 20.5 Child-session, global, missing-lineage defense-in-depth & grant lifecycle cleanup
+      for (const badCaller of [uConvChild1, "global", "conv-uexp-missing-lineage"]) {
+        const blocked = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir], {
+          ...testEnv,
+          ANTIGRAVITY_CONVERSATION_ID: badCaller
+        });
+        assert.notEqual(blocked.status, 0, `caller '${badCaller}' must be blocked from --user-export`);
+        assert.match(blocked.stderr, /verified top-level user sessions/i);
+      }
+
+      // Open-mode success & pre-parse CLI errors both consume matching user-export grants (0 leftover grants)
+      const countUGrants = () => {
+        const gd = path.join(getStateDir(), "grants");
+        return fs.existsSync(gd) ? fs.readdirSync(gd).filter((f) => f.startsWith("grant-") && f.endsWith(".json")).length : 0;
+      };
+      clearUGrants();
+      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+      assert.equal(runCli(["transcript", "export", uConvFull, "--user-export", uOutDir], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
+      assert.equal(countUGrants(), 0, "open-mode user-export must consume its minted grant");
+
+      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+      assert.notEqual(runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--bogus"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
+      assert.equal(countUGrants(), 0, "parse error with positional ID must clean up user-export grant");
+
+      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: `parent:${uConvFull}`, mode: "open" });
+      assert.notEqual(runCli(["transcript", "export", "--parent", "current", "--user-export", uOutDir, "--bogus"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
+      assert.equal(countUGrants(), 0, "parse error with --parent current must clean up user-export grant");
+
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: uConvFull, selfOnly: true });
+      try {
+        clearUGrants();
+        // Wrong grant subcommand ("export" instead of "user-export") must fail
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "export", targetConvId: uConvFull, mode: "open" });
+        const wrongGrantRes = await exportReadableTranscriptToDir({ conversationIds: [uConvFull], outDir: uOutDir });
+        assert.equal(wrongGrantRes.isError, true, "sanitized 'export' grant must not authorize 'user-export'");
+        clearUGrants();
+        // Proper "user-export" grant succeeds under active parent policy
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+        const okGrantRes = await exportReadableTranscriptToDir({ conversationIds: [uConvFull], outDir: uOutDir });
+        assert.equal(okGrantRes.isError, undefined, okGrantRes.error);
+        assert.equal(okGrantRes.exportedCount, 1);
+      } finally {
+        clearUGrants();
+        manageTranscriptAccessPolicy({ _testAuthorizedOwner: uConvFull, reset: true });
+      }
+    } finally {
+      clearUGrants();
+      fs.rmSync(uTmp, { recursive: true, force: true });
+      for (const c of [uConvFull, uConvChild1, uConvChild2]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+    }
+    console.log("✓ Section 20 (User-only full human-readable --user-export) verified");
   }
 } finally {
   fs.rmSync(tempHome, { recursive: true, force: true });

@@ -52,9 +52,10 @@ agy-context transcript list [--limit N] [--parent <uuid>] [--lineage] [--json]
 Large `list` or `health` cohorts can still exceed the inline limit. Project the fields you need, filter sessions, or slice the array with `jq`. For example, pipe `list --parent <uuid> --json` to `jq -c '{total, items: [.conversations[:20][] | {id: .conversationId, steps: .stepCount}]}'`. For `health`, project from `.sessions` and retain `.totals` if needed. Printing every full object on its own line keeps the same data and can still spill.
 
 ## 6. `agy-context transcript export` (alias: `dump`)
-Exports a sanitized conversation transcript summary (`--sanitized` is required to redact tool payload bodies and secrets for safe sharing or restricted child review), keeping stdout within ~`9.2 KB` inline unless `--full` or `--out`/`--output <path>` unlocks the `512 KB` deep tier (`--max-chars` overrides up to `524,288` bytes).
+Exports either a sanitized summary index (`--sanitized`, keeping stdout within ~`9.2 KB` inline unless `--full` or literal `--out`/`--output <path>` unlocks `512 KB`) or a user-only full human-readable Markdown archive (`--user-export <dir>`, writing `0600` `<convId>.md` per session with optional `--include-thinking`; supports exact leading `~/`, local paths, and WSL UNC; mutually exclusive with `--sanitized`, `--out`, `--full`, `--max-chars`). `PreToolUse` requires explicit `force_ask` user approval on `--user-export` for verified top-level sessions and hard-denies all child, subagent, swarm, and unverified sessions; only invoke `--user-export` when the user explicitly requests it.
 ```bash
 agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] --sanitized [--start N] [--end N] [--limit N] [--full] [--max-chars N] [--out|--output <path>] [--file <path>] [--json]
+agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] --user-export <dir> [--include-thinking] [--start N] [--end N] [--limit N] [--file <path>] [--json]
 ```
 
 ## 7. `agy-context transcript access` (alias: `policy`)

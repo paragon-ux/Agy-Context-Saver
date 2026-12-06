@@ -26,6 +26,7 @@ import {
   checkContextHealth,
   listTranscriptConversations,
   exportSanitizedTranscript,
+  exportReadableTranscriptToDir,
   INLINE_SAFE_CHARS,
   MAX_BOUNDED_READ_STEPS,
   MAX_DEEP_OUTPUT_CHARS,
@@ -73,7 +74,7 @@ Transcript Commands:
   transcript analyze <id>      Run a bounded jq query over one authorized transcript
   transcript health [id]       Audit turns, transcript size, RTK, and polling (stats, info)
   transcript list              List recent sessions with optional lineage (alias: ls)
-  transcript export [id]       Export sanitized transcript index (--sanitized, dump)
+  transcript export [id]       Export sanitized index (--sanitized) or readable .md (--user-export)
   transcript access            Manage child transcript access policy (alias: policy)
 
 Lifecycle Commands:
@@ -125,7 +126,7 @@ const SUBCOMMAND_HELP = {
       "  analyze <id>         Run a bounded jq query over one authorized transcript",
       "  health [id]          Check turn counts, byte size, RTK, and polling (stats, info)",
       "  list                 List recent conversations with optional lineage (alias: ls)",
-      "  export [id]          Export sanitized transcript index (--sanitized, alias: dump)",
+      "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
     ],
     examples: ["agy-context transcript health", "agy-context transcript read --last-turns 3"],
@@ -234,18 +235,22 @@ const SUBCOMMAND_HELP = {
   },
   export: {
     title: "transcript export (alias: dump)",
-    usage: "agy-context transcript export [<id>] --sanitized [options]",
+    usage: "agy-context transcript export [<id>] (--sanitized | --user-export <dir>) [options]",
     body: [
-      "  --sanitized            Required: redact tool payload bodies and secrets",
+      "  --sanitized            Required for index export: redact tool payload bodies and secrets",
+      "  --user-export <dir>    User-only full readable Markdown export (<convId>.md into <dir>;",
+      "                         accepts '~/', local paths, or WSL UNC; no --full/--max-chars/--out)",
+      "  --include-thinking     Include model thinking blocks (only with --user-export)",
       "  --id <uuid[,uuid...]>  One or more conversation UUIDs (repeatable or comma-separated)",
       "  --parent <uuid>        Export all child sessions belonging to a parent UUID",
       "  --start <N> / --end <N> Inclusive step_index bounds",
-      "  --limit <N>            Maximum steps retained per session (default: 150, max: 500)",
+      "  --limit <N>            Max steps/session (sanitized: 150 default, 500 max; user-export: unlimited)",
       ...COMMON_DEEP_OPTS
     ],
     examples: [
       "agy-context transcript export --sanitized --out ./transcript-export.md",
-      "agy-context transcript dump --parent current --sanitized --json"
+      "agy-context transcript dump --parent current --sanitized --json",
+      "agy-context transcript export <id> --user-export ~/.gemini/transcripts"
     ]
   },
   access: {
@@ -628,19 +633,30 @@ function emitTranscriptResult(res, asJson, rawOut, safeOutPath, options) {
   else process.stdout.write(serializeTranscriptResult(res, asJson, options.maxBytes, options).content);
 }
 
+const PRE_PARSE_EXPORT_SKIP_VALS = new Set(["start", "end", "limit", "max-chars", "out", "output", "user-export"]);
+
 function inferPreParseTarget(sub, rest) {
+  const isExport = sub === "export" || sub === "dump";
   const isMulti = ["health", "stats", "info", "export", "dump"].includes(sub);
   const ids = [];
+  const positionals = [];
   let parent = null, hasFile = false, bad = false;
   for (let i = 0; i < rest.length && rest[i] !== "--"; i++) {
     const tok = rest[i];
+    if (!tok.startsWith("-") || tok === "-") { positionals.push(tok); continue; }
     if (tok === "--file" || tok.startsWith("--file=")) { hasFile = true; if (tok === "--file") i++; continue; }
     const key = tok === "--id" || tok.startsWith("--id=") ? "id" : (tok === "--parent" || tok.startsWith("--parent=") ? "parent" : "");
-    if (!key) continue;
+    if (!key) {
+      if (isExport && tok.startsWith("--") && !tok.includes("=") && PRE_PARSE_EXPORT_SKIP_VALS.has(tok.slice(2))) i++;
+      continue;
+    }
     const trimmed = String((tok.includes("=") ? tok.slice(key.length + 3) : rest[++i]) ?? "").trim();
     if (!trimmed) { bad = true; break; }
     if (key === "parent") { if (parent !== null) bad = true; parent = trimmed; }
     else trimmed.split(",").map((s) => s.trim()).filter(Boolean).forEach((v) => ids.push(v));
+  }
+  if (isExport && !hasFile && parent === null && ids.length === 0 && positionals.length === 1) {
+    positionals[0].split(",").map((s) => s.trim()).filter(Boolean).forEach((v) => ids.push(v));
   }
   if (bad || (hasFile && (parent || ids.length)) || (parent && ids.length)) return "";
   const cur = (v) => { if (v.toLowerCase() !== "current") return v; try { return resolveCallerEnvId() || "current"; } catch { return ""; } };
@@ -653,7 +669,9 @@ function inferPreParseTarget(sub, rest) {
 
 function parseTranscriptSubcommand(sub, rest, spec) {
   const isList = sub === "list" || sub === "ls";
-  pendingErrorGrantContext = { subcommand: sub, targetConvId: inferPreParseTarget(sub, rest) };
+  const hasUserExport = (sub === "export" || sub === "dump") && rest.some((t) => t === "--user-export" || t.startsWith("--user-export="));
+  const grantSub = hasUserExport ? "user-export" : sub;
+  pendingErrorGrantContext = { subcommand: grantSub, targetConvId: inferPreParseTarget(sub, rest) };
   const { opts, positional } = parseFlags(rest, spec);
   if (isList) {
     const parent = String(opts.parent ?? "").trim();
@@ -666,7 +684,7 @@ function parseTranscriptSubcommand(sub, rest, spec) {
   if (opts.help) {
     assertCleanHelp(opts, positional);
     pendingErrorGrantContext = null;
-    consumeTranscriptAccessGrant({ subcommand: sub, allowHelpCleanup: true });
+    consumeTranscriptAccessGrant({ subcommand: grantSub, allowHelpCleanup: true });
     printSubcommandHelp(sub);
     process.exit(0);
   }
@@ -934,14 +952,16 @@ const TRANSCRIPT_HANDLERS = {
 
   async export(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
-      booleans: ["sanitized", "full", "json"],
+      booleans: ["sanitized", "full", "json", "include-thinking"],
       values: ["parent", "start", "end", "limit", "max-chars", "out", "output", "file"],
-      multiValues: ["id"]
+      multiValues: ["id", "user-export"]
     });
     if ((!opts.id || opts.id.length === 0) && !opts.parent && !opts.file && positional.length >= 1) opts.id = [positional.shift()];
     const exportIds = (opts.id || []).flatMap((id) => String(id || "").split(",")).map((id) => id.trim()).filter(Boolean);
+    const userExportVals = opts["user-export"] || [];
+    const isUserExport = userExportVals.length > 0;
     pendingErrorGrantContext = {
-      subcommand: sub,
+      subcommand: isUserExport ? "user-export" : sub,
       targetConvId: opts.parent
         ? `parent:${String(opts.parent).trim()}`
         : exportIds.length === 1 ? exportIds[0] : exportIds.length > 1 ? `multi:${[...new Set(exportIds)].sort().join(",")}` : null
@@ -950,13 +970,49 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
-    const { explicitFile, rawOut, safeOutPath, effectiveMaxChars } = parseOutputOptions(opts);
-    const { startStep, endStep } = parseStepRange(opts);
+
     const asJson = Boolean(opts.json);
+    const { startStep, endStep } = parseStepRange(opts);
+    const parsedLimit = parsePositiveInt(opts.limit, "limit");
+
+    if (isUserExport) {
+      if (userExportVals.length > 1) throw new Error("Flag '--user-export' may only be provided once.");
+      const rawUserExportDir = String(userExportVals[0] ?? "");
+      if (rawUserExportDir.trim().startsWith("-")) {
+        throw new Error(`Invalid '--user-export' directory '${rawUserExportDir}': missing destination path before flag.`);
+      }
+      if (opts.sanitized !== undefined || opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
+        throw new Error("Conflicting flags: '--user-export' writes unclamped <convId>.md files into a directory and cannot be combined with '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
+      }
+      const explicitFile = validateExplicitFileFlag(opts.file);
+      pendingErrorGrantContext = null;
+      const res = await exportReadableTranscriptToDir({
+        conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, outDir: rawUserExportDir,
+        startStep, endStep, limit: parsedLimit, includeThinking: Boolean(opts["include-thinking"]), allowExternalPaths: false
+      });
+      if (res.isError) emitError(res.text, asJson, res.candidates ? { candidates: res.candidates } : {});
+      if (asJson) {
+        console.log(JSON.stringify(res));
+      } else if (res.files.length === 1) {
+        const f = res.files[0];
+        console.log(`[OK] Exported readable transcript (${f.exportedSteps} step(s), ${f.lineCount} lines, ${f.bytesWritten} bytes) to: ${f.outputPath}`);
+      } else {
+        console.log([
+          `[OK] Exported ${res.exportedCount} readable transcript(s) to: ${res.outputDir}`,
+          ...res.files.map((f) => `- ${f.conversationId}: ${f.outputPath} (${f.exportedSteps} step(s), ${f.lineCount} lines, ${f.bytesWritten} bytes)`)
+        ].join("\n"));
+      }
+      return;
+    }
+
+    if (opts["include-thinking"] !== undefined) {
+      throw new Error("Flag '--include-thinking' on 'transcript export' is only supported with '--user-export <dir>' (sanitized exports omit thinking blocks).");
+    }
+    const { explicitFile, rawOut, safeOutPath, effectiveMaxChars } = parseOutputOptions(opts);
     pendingErrorGrantContext = null;
     const res = await exportSanitizedTranscript({
       conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, sanitized: Boolean(opts.sanitized),
-      startStep, endStep, limit: parsePositiveInt(opts.limit, "limit"),
+      startStep, endStep, limit: parsedLimit,
       maxOutputChars: effectiveMaxChars, outputFormat: asJson ? "json" : "markdown", allowExternalPaths: false
     });
     emitTranscriptResult(res, asJson, rawOut, safeOutPath, {
