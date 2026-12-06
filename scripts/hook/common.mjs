@@ -371,23 +371,62 @@ export function isBenchmarkGuardDisabled(convId = "global", ctx = {}) {
   return (raw === "1" || raw === "true") && !evaluateCallerTranscriptAccess(convId, ctx).isRestrictedChild;
 }
 
-export function extractBrainOwnerConvId(rawPath, ctx = {}) {
-  if (!rawPath || typeof rawPath !== "string") return null;
+export function collectBrainOwnerConvIds(rawPath, ctx = {}) {
+  const owners = new Set();
+  if (!rawPath || typeof rawPath !== "string") return owners;
   const cwd = ctx?.cwd || "";
-  for (const v of expandAndResolvePathVariants(rawPath, cwd)) {
-    const m = v.replace(/\\/g, "/").match(/(?:^|\/)\.gemini\/antigravity(?:-cli|-ide)?\/brain\/([^/]+)(?:\/|$)/i);
-    if (m?.[1]) return m[1];
-  }
   const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
-  return resolved ? extractConvId(resolved, { strictBrainContainment: true }) : null;
+  for (const v of [...expandAndResolvePathVariants(rawPath, cwd), ...(resolved ? [resolved] : [])]) {
+    for (const p of [v, resolveRealOrAncestorPath(v, { cwd })]) {
+      const m = p && p.replace(/\\/g, "/").match(/(?:^|\/)\.gemini\/antigravity(?:-cli|-ide)?\/brain\/([^/]+)(?:\/|$)/i);
+      if (m?.[1]) owners.add(m[1]);
+      const cid = p && extractConvId(p, { strictBrainContainment: true });
+      if (cid) owners.add(cid);
+    }
+  }
+  return owners;
 }
+
+export const extractBrainOwnerConvId = (rawPath, ctx = {}) =>
+  collectBrainOwnerConvIds(rawPath, ctx).values().next().value || null;
 
 export function isCrossConversationTargetDenied(rawPath, convId = "global", ctx = {}, callerAccess = null) {
   if (!rawPath || typeof rawPath !== "string") return false;
   const access = callerAccess || evaluateCallerTranscriptAccess(convId, ctx);
   if (!access.isRestrictedChild && access.allowed && access.mode !== "self-only") return false;
-  const ownerConvId = extractBrainOwnerConvId(rawPath, ctx);
-  return Boolean(ownerConvId && (!convId || convId === "global" || ownerConvId !== convId));
+  return [...collectBrainOwnerConvIds(rawPath, ctx)].some((o) => !convId || convId === "global" || o !== convId);
+}
+
+export function isSymlinkMaskedInternalPath(rawPath, cwd = "") {
+  const abs = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
+  const absNorm = abs ? abs.replace(/\\/g, "/") : "";
+  if (!absNorm || /(?:^|\/)\.system_generated\//i.test(absNorm)) return false;
+  try { if (fs.lstatSync(abs).isSymbolicLink()) return true; } catch {}
+  const canon = resolveRealOrAncestorPath(abs, { cwd }).replace(/\\/g, "/");
+  return canon !== absNorm && /(?:^|\/)\.system_generated\//i.test(canon);
+}
+
+export function hasInternalSymlinkSegment(statPath, ctx = {}) {
+  if (!statPath || typeof statPath !== "string") return false;
+  const norm = path.normalize(statPath);
+  const roots = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
+  const hasSym = (base, parts, checkBase = false) => {
+    let cur = base;
+    if (checkBase) { try { if (fs.lstatSync(cur).isSymbolicLink()) return true; } catch {} }
+    for (const part of parts) {
+      cur = path.join(cur, part);
+      try { if (fs.lstatSync(cur).isSymbolicLink()) return true; } catch {}
+    }
+    return false;
+  };
+  for (const root of [...roots, ...roots.map(realOrNull).filter(Boolean)]) {
+    const rNorm = path.normalize(root);
+    const rel = path.relative(rNorm, norm);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return hasSym(rNorm, rel.split(path.sep).filter(Boolean), true);
+  }
+  const slash = statPath.replace(/\\/g, "/");
+  const idx = slash.toLowerCase().lastIndexOf("/.system_generated/");
+  return idx !== -1 && hasSym(statPath.slice(0, idx), slash.slice(idx + 1).split("/"));
 }
 
 // --- Spillover & Task Log Resolution / State Inspection ---
@@ -412,15 +451,26 @@ function resolveInternalOperand(rawPath, ctx) {
 function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
   if (!effective || !isSafeSessionId(convId) || convId === "global") return {};
   try {
-    const st = fs.lstatSync(effective);
-    if (!st.isFile()) return {};
-    for (let dir = path.dirname(effective); dir !== path.dirname(dir); dir = path.dirname(dir)) {
-      if (fs.lstatSync(dir).isSymbolicLink()) return {};
-    }
-    const canonical = realOrNull(effective);
-    const roots = new Set(getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }).map(realOrNull).filter(Boolean));
+    const validRawRoots = getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }).filter((r) => {
+      try { return fs.lstatSync(r).isDirectory(); } catch { return false; }
+    });
     const expected = path.join(convId, ownRelativePath);
-    const matches = canonical ? [...roots].filter((root) => path.relative(root, canonical) === expected) : [];
+    const normEff = path.normalize(effective);
+    const opRoot = [...validRawRoots, ...validRawRoots.map(realOrNull).filter(Boolean)]
+      .map((r) => path.normalize(r))
+      .find((r) => path.relative(r, normEff) === expected);
+    if (!opRoot || fs.lstatSync(opRoot).isSymbolicLink()) return {};
+    const parts = expected.split(path.sep).filter(Boolean);
+    let cur = opRoot;
+    let st = null;
+    for (let i = 0; i < parts.length; i++) {
+      cur = path.join(cur, parts[i]);
+      st = fs.lstatSync(cur);
+      if (st.isSymbolicLink() || (i === parts.length - 1 ? !st.isFile() : !st.isDirectory())) return {};
+    }
+    const canonical = realOrNull(normEff);
+    const canonRoots = new Set(validRawRoots.map(realOrNull).filter(Boolean));
+    const matches = canonical ? [...canonRoots].filter((root) => path.relative(root, canonical) === expected) : [];
     if (matches.length !== 1) return {};
     return st.nlink === 1 ? { validatedPath: canonical } : { multiplyLinked: true };
   } catch { return {}; }
@@ -447,8 +497,9 @@ export async function verifyCompletedTaskLog(rawPath, match, convId, ctx) {
   const { validatedPath } = verifyOwnInternalFile(effective, convId, ctx, path.join(".system_generated", "tasks", name));
   if (!validatedPath) return null;
   const transcriptRel = path.join(".system_generated", "logs", "transcript.jsonl");
-  const transcript = path.join(path.dirname(path.dirname(validatedPath)), "logs", "transcript.jsonl");
-  if (!verifyOwnInternalFile(transcript, convId, ctx, transcriptRel).validatedPath) return null;
+  const effectiveTranscript = path.join(path.dirname(path.dirname(effective)), "logs", "transcript.jsonl");
+  const transcript = verifyOwnInternalFile(effectiveTranscript, convId, ctx, transcriptRel).validatedPath;
+  if (!transcript) return null;
 
   try {
     const opened = openRegularFile(transcript, { expectedPath: transcript });

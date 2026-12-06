@@ -33,6 +33,8 @@ import {
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
+  isSymlinkMaskedInternalPath,
+  hasInternalSymlinkSegment,
   isStepSpilloverPath,
   validateSpilloverTarget,
   matchTaskLogToken,
@@ -103,17 +105,6 @@ function isAntigravitySpecialFile(targetPath, cwd = "") {
     } catch {}
   }
   return true;
-}
-
-function isSymlinkMaskedInternalPath(rawPath, cwd = "") {
-  const abs = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
-  if (!abs) return false;
-  const absNorm = abs.replace(/\\/g, "/");
-  if (/(?:^|\/)\.system_generated\//i.test(absNorm)) return false;
-  let isLink = false;
-  try { isLink = fs.lstatSync(abs).isSymbolicLink(); } catch {}
-  const canonical = resolveRealOrAncestorPath(abs, { cwd }).replace(/\\/g, "/");
-  return isLink || (canonical !== absNorm && /(?:^|\/)\.system_generated\//i.test(canonical));
 }
 
 function isOwnSwarmPlanPath(rawPath, convId, ctx = {}) {
@@ -198,20 +189,6 @@ function isProtectedDiscoveryAncestorPath(candidateTarget, isDiscoveryTool, isRe
   return false;
 }
 
-function hasInternalSymlinkSegment(statPath) {
-  const norm = String(statPath || "").replace(/\\/g, "/");
-  const idx = norm.toLowerCase().lastIndexOf("/.system_generated/");
-  if (idx === -1) return false;
-  let cur = statPath.slice(0, idx);
-  for (const part of norm.slice(idx + 1).split("/")) {
-    cur = path.join(cur, part);
-    try {
-      if (fs.lstatSync(cur).isSymbolicLink()) return true;
-    } catch {}
-  }
-  return false;
-}
-
 function getFileMetrics(filePath, cwd = "", { followSymlinks = true, verified = false } = {}) {
   if (!filePath || typeof filePath !== "string") return null;
   try {
@@ -253,7 +230,9 @@ function internalSizeTag(validatedPath) {
     bytes > MAX_SMALL_AUTO_ALLOW_BYTES ? "45 KiB" : ""
   ].filter(Boolean);
   if (!limits.length) return "";
-  const kib = `${bytes / 1024} KiB`;
+  const kib = bytes % 512 === 0
+    ? `${bytes / 1024} KiB`
+    : `${(Math.ceil((bytes * 10) / 1024) / 10).toFixed(1)} KiB (${bytes.toLocaleString("en-US")} bytes)`;
   const actual = lineCount === null ? `${kib}, lines unknown` : `${lineCount} lines, ${kib}`;
   return ` (actual file: ${actual}). Exceeds ${limits.join(" and ")}`;
 }
@@ -344,7 +323,7 @@ export async function handleInspectionTool(ctx) {
   const canReadInternalFile = (cand, taskMatch, isSpillover, validatedPath) => {
     if (toolName !== "read_file" || isSymlinkMaskedInternalPath(cand, cwd)) return false;
     const statPaths = validatedPath ? [validatedPath] : resolveInternalReadStatPaths(cand, convId, ctx, taskMatch, isSpillover);
-    if (statPaths.some(hasInternalSymlinkSegment)) return false;
+    if (statPaths.some((p) => hasInternalSymlinkSegment(p, ctx))) return false;
     if (isBoundedInternalSlice) return true;
     if (!omittedBounds) return false;
     for (const statPath of statPaths) {
@@ -366,20 +345,22 @@ export async function handleInspectionTool(ctx) {
     respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of ${kind} via '${toolName}' is denied${tag}. Pass a bounded slice ('StartLine' and 'EndLine', max ${bound} lines) to 'read_file' or run ${cmd} via run_command.` });
   };
 
-  // Checks 2a (step spillovers) & 2b (task logs) across EVERY candidate path
+  // Pass 1: Isolation, internal-state, and RUNNING checks across EVERY candidate before any size-metric denial
+  const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
+  const isRestricted = Boolean(callerAccess.isRestrictedChild || !callerAccess.allowed || callerAccess.mode === "self-only");
+  const pendingInternalReads = [];
+  const handledInternal = new Set();
   for (const cand of allCandidates) {
     if (isStepSpilloverPath(cand) || expandAndResolvePathVariants(cand, cwd).some(isStepSpilloverPath)) {
-      const access = evaluateCallerTranscriptAccess(convId, ctx);
-      const target = validateSpilloverTarget(cand, convId, ctx, access);
+      const target = validateSpilloverTarget(cand, convId, ctx, callerAccess);
       if (!target.allowed) respond({ decision: "deny", reason: target.reason });
-      const restrictedPath = access.isRestrictedChild || !access.allowed || access.mode === "self-only" ? target.validatedPath : undefined;
-      if (canReadInternalFile(cand, null, true, restrictedPath)) { safeHarborCandidates.add(cand); continue; }
-      await denyInternalRead("step spillover", omittedBounds ? target.validatedPath : null);
+      pendingInternalReads.push({ kind: "spillover", cand, target });
+      handledInternal.add(cand);
+      continue;
     }
-
     const taskMatch = matchTaskLogToken(cand, convId, ctx);
     if (taskMatch) {
-      if (isCrossConversationTargetDenied(taskMatch.realPath || cand, convId, ctx)) {
+      if (isCrossConversationTargetDenied(taskMatch.realPath || cand, convId, ctx, callerAccess)) {
         respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
       }
       const state = getTaskState(taskMatch, convId, ctx);
@@ -387,19 +368,18 @@ export async function handleInspectionTool(ctx) {
         const { denyRunningTask } = await import("./task-guard.mjs");
         denyRunningTask(taskMatch.id, convId, taskMatch.token, ctx);
       }
-      if (state === "COMPLETED") {
-        if (canReadInternalFile(cand, taskMatch, false)) { safeHarborCandidates.add(cand); continue; }
-        const pathForMetrics = omittedBounds ? await verifyCompletedTaskLog(cand, taskMatch, convId, ctx) : null;
-        await denyInternalRead("completed task logs", pathForMetrics);
+      if (state !== "COMPLETED") {
+        respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct access to internal Antigravity execution state (.system_generated/tasks) is strictly prohibited to prevent polling loops. Rely on native Reactive Wakeup (<SYSTEM_MESSAGE>) upon completion." });
       }
-      respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct access to internal Antigravity execution state (.system_generated/tasks) is strictly prohibited to prevent polling loops. Rely on native Reactive Wakeup (<SYSTEM_MESSAGE>) upon completion." });
+      pendingInternalReads.push({ kind: "task", cand, taskMatch });
+      handledInternal.add(cand);
     }
   }
 
   // Check 2c: Internal state & discovery ancestor roots (never scanning Query/Pattern/Includes/Excludes/Extensions)
   const isSingleFileReadTool = toolName === "read_file" || toolName === "view_file";
   for (const cand of allCandidates) {
-    if (safeHarborCandidates.has(cand)) continue;
+    if (handledInternal.has(cand)) continue;
     if (isSingleFileReadTool && !hasByteOffset && isOwnSwarmPlanPath(cand, convId, ctx)) {
       safeHarborCandidates.add(cand);
       continue;
@@ -409,10 +389,29 @@ export async function handleInspectionTool(ctx) {
     }
   }
 
-  // Check 2d: Cross-conversation brain artifact isolation
+  // Check 2d: Cross-conversation brain artifact isolation (runs BEFORE Pass 2 metrics!)
   for (const cand of allCandidates) {
-    if (isCrossConversationTargetDenied(cand, convId, ctx)) {
+    if (handledInternal.has(cand)) continue;
+    if (isCrossConversationTargetDenied(cand, convId, ctx, callerAccess)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's brain artifacts is prohibited under Parent Transcript Isolation." });
+    }
+  }
+
+  // Pass 2: Safe-harbor & bounded-read metrics after every candidate cleared isolation
+  for (const item of pendingInternalReads) {
+    if (item.kind === "spillover") {
+      if (canReadInternalFile(item.cand, null, true, isRestricted ? item.target.validatedPath : undefined)) {
+        safeHarborCandidates.add(item.cand);
+        continue;
+      }
+      await denyInternalRead("step spillover", omittedBounds ? item.target.validatedPath : null);
+    } else {
+      if (canReadInternalFile(item.cand, item.taskMatch, false)) {
+        safeHarborCandidates.add(item.cand);
+        continue;
+      }
+      const pathForMetrics = omittedBounds ? await verifyCompletedTaskLog(item.cand, item.taskMatch, convId, ctx) : null;
+      await denyInternalRead("completed task logs", pathForMetrics);
     }
   }
 

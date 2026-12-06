@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Note recorded Antigravity spillover previews in `agy-context transcript step` Markdown footers and `upstreamTruncated` JSON metadata so callers do not re-fetch historical truncations that cannot be reconstructed from the stored log.
+- Add `detectedError: true` to non-summary `agy-context transcript query --json` items and `step --json` wrappers when a tool result records a non-zero exit header while raw status remains `DONE`, and update CLI guidance to start with summary queries before projecting specific step fields or line slices.
+- Round non-exact KiB figures upward alongside exact byte counts in verified spillover and completed task-log size denials, and allow symlinked parent directories strictly above a configured Antigravity brain directory while preserving internal symlink, hardlink, and cross-session isolation checks across file and shell readers.
+- Enforce cross-session brain-directory isolation across restricted shell commands (including lexical and symlinked scratch aliases) and check isolation before reader-syntax or multi-operand hints, while blocking existing internal symlinks on open-mode shell reads.
+- Fix concurrent transcript access grant consumption so mismatched subcommand or error-cleanup paths do not delete unrelated pending sibling grants.
 - Verify that restricted spillover reads target a regular file owned by the current session and block symlink and hardlink aliases.
 - Show the size and exceeded limits for verified spillovers and logs from finished or canceled tasks. Suggest bounded reads when a file is too large.
 - Explain unsupported transcript flags and ambiguous positional UUIDs. Add examples for slicing fields and verifying that a filtered transcript covers the expected steps.

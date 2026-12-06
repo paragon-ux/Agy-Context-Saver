@@ -6503,6 +6503,173 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
   console.log("✓ Group X: v2.2.3 plugin disable fast-allow and fail-closed config.json guards verified");
 }
 
+// --- Group Y: Batch 1 Hardening Oracles (O-B1c E1-E3, O-B1e GAP-01 + A2) ---
+{
+  const yTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b1-y-"));
+  const yRealProfile = path.join(yTmp, "real-prof");
+  const yAliasProfile = path.join(yTmp, "alias-prof");
+  const yBrain = path.join(yRealProfile, ".gemini", "antigravity", "brain");
+  const yCliBrain = path.join(yRealProfile, ".gemini", "antigravity-cli", "brain");
+  const yWs = path.join(yTmp, "ws");
+  const yEmptyPath = path.join(yTmp, "empty-path");
+  fs.mkdirSync(yBrain, { recursive: true });
+  fs.mkdirSync(yCliBrain, { recursive: true });
+  fs.mkdirSync(yWs, { recursive: true });
+  fs.mkdirSync(yEmptyPath, { recursive: true });
+  fs.writeFileSync(path.join(yWs, "ok.txt"), "workspace ok\n");
+  fs.writeFileSync(path.join(yWs, "tool.mjs"), "console.log('ok');\n");
+  const yParent = "y-parent-001";
+  const yChildDeny = "y-child-deny-001";
+  const yChildSelf = "y-child-self-001";
+  const yChildOpen = "y-child-open-001";
+  const yOpen = "y-open-001";
+  const mkLinesB = (lines, bytes) => ("x\n").repeat(lines - 1) + "x".repeat(bytes - 2 * lines + 1) + "\n";
+  for (const [cid, step0] of [
+    [yParent, [{ step_index: 0, type: "USER_INPUT", content: "parent" }]],
+    [yChildDeny, [
+      { step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${yParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\nAudit` },
+      { step_index: 1, type: "SYSTEM_MESSAGE", content: `Task id "${yChildDeny}/task-7" finished with result:\nOK` }
+    ]],
+    [yChildSelf, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${yParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nSelf` }]],
+    [yChildOpen, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${yParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nOpen` }]],
+    [yOpen, [{ step_index: 0, type: "USER_INPUT", content: "open" }]]
+  ]) {
+    const base = path.join(yBrain, cid);
+    fs.mkdirSync(path.join(base, ".system_generated", "logs"), { recursive: true });
+    fs.mkdirSync(path.join(base, ".system_generated", "steps", "1"), { recursive: true });
+    fs.mkdirSync(path.join(base, ".system_generated", "steps", "2"), { recursive: true });
+    fs.mkdirSync(path.join(base, ".system_generated", "tasks"), { recursive: true });
+    fs.mkdirSync(path.join(base, "scratch"), { recursive: true });
+    fs.writeFileSync(path.join(base, ".system_generated", "logs", "transcript.jsonl"), step0.map((s) => JSON.stringify(s)).join("\n") + "\n");
+    fs.writeFileSync(path.join(base, ".system_generated", "steps", "1", "output.txt"), mkLinesB(10, 512));
+    fs.writeFileSync(path.join(base, ".system_generated", "steps", "2", "output.txt"), mkLinesB(100, 46081));
+    fs.writeFileSync(path.join(base, ".system_generated", "tasks", "task-7.log"), mkLinesB(100, 46081));
+    fs.writeFileSync(path.join(base, "scratch", "note.txt"), `note-${cid}\n`);
+  }
+  const yAltForeign = path.join(yCliBrain, yParent, "scratch", "alt.txt");
+  fs.mkdirSync(path.dirname(yAltForeign), { recursive: true });
+  fs.writeFileSync(yAltForeign, "alt-secret\n");
+  const yStateDir = path.join(yTmp, "state");
+  fs.mkdirSync(yStateDir, { recursive: true });
+  const yEnv = { ...process.env, AGY_TEST_PROFILE_DIR: yAliasProfile, XDG_STATE_HOME: yStateDir };
+  const yNoRtkEnv = { ...withEnvPath(yEmptyPath, yEnv) };
+  const runY = (payload, env = yEnv) => runHook(payload, env);
+
+  try {
+    if (process.platform !== "win32") {
+      // E2: symlink strictly ABOVE <brainDir> (alias-prof -> real-prof)
+      fs.symlinkSync(yRealProfile, yAliasProfile, "dir");
+      const aliasOwnSmall = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "steps", "1", "output.txt");
+      const aliasOwn46081 = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "steps", "2", "output.txt");
+      const realOwn46081 = path.join(yBrain, yChildDeny, ".system_generated", "steps", "2", "output.txt");
+      const aliasOwnTask7 = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "tasks", "task-7.log");
+      const parentSpill = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yParent, ".system_generated", "steps", "2", "output.txt");
+      const parentScratch = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yParent, "scratch", "note.txt");
+      const ownScratch = path.join(yAliasProfile, ".gemini", "antigravity", "brain", yChildDeny, "scratch", "note.txt");
+
+      assert.equal(runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: aliasOwnSmall } } }).decision, "allow", "E2: symlink strictly above brainDir must allow own small spillover");
+      for (const p of [aliasOwn46081, realOwn46081, aliasOwnTask7]) {
+        const res = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: p } } });
+        assert.equal(res.decision, "deny", `E1/E2: 46081B file must deny unbounded read: ${p}`);
+        assert.ok(res.reason.includes("(actual file: 100 lines, 45.1 KiB (46,081 bytes)). Exceeds 45 KiB"), `E1/E2 exact formatting expected, got: ${res.reason}`);
+      }
+
+      // E2: symlink AT <brainDir> & symlink-to-hardlink must emit generic isolation (no nlink/metrics)
+      const symBrainProf = path.join(yTmp, "symbrain-prof");
+      fs.mkdirSync(path.join(symBrainProf, ".gemini", "antigravity"), { recursive: true });
+      fs.symlinkSync(yBrain, path.join(symBrainProf, ".gemini", "antigravity", "brain"), "dir");
+      const symBrainFile = path.join(symBrainProf, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "steps", "1", "output.txt");
+      const symBrainRes = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: symBrainFile } } }, { ...yEnv, AGY_TEST_PROFILE_DIR: symBrainProf });
+      assert.equal(symBrainRes.decision, "deny", "E2: symlink AT brainDir must deny");
+      assert.doesNotMatch(symBrainRes.reason, /multiply linked|actual file:/i);
+
+      const hardTarget = path.join(yBrain, yChildDeny, ".system_generated", "steps", "3", "output.txt");
+      const symHard = path.join(yBrain, yChildDeny, ".system_generated", "steps", "4", "output.txt");
+      fs.mkdirSync(path.dirname(hardTarget), { recursive: true });
+      fs.mkdirSync(path.dirname(symHard), { recursive: true });
+      fs.linkSync(path.join(yBrain, yParent, ".system_generated", "steps", "1", "output.txt"), hardTarget);
+      fs.symlinkSync(hardTarget, symHard);
+      const symHardRes = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: symHard } } });
+      assert.equal(symHardRes.decision, "deny");
+      assert.doesNotMatch(symHardRes.reason, /multiply linked|actual file:/i, "E2: symlink-to-hardlink must deny BEFORE nlink disclosure");
+      assert.match(runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: hardTarget } } }).reason, /multiply linked/i);
+
+      // E3: two-pass native isolation before size metrics, pre-syntax shell isolation, open-mode shell symlink parity
+      for (const foreignAlias of [parentSpill, parentScratch]) {
+        const multiAlias = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: aliasOwn46081, AbsolutePath: foreignAlias } } });
+        assert.equal(multiAlias.decision, "deny");
+        assert.match(multiAlias.reason, /Parent Transcript Isolation/);
+        assert.doesNotMatch(multiAlias.reason, /actual file:/);
+      }
+      for (const cmd of [
+        `rtk read "${aliasOwn46081}" "${parentSpill}"`,
+        `head -n 9999 "${parentSpill}"`,
+        `head -n 9999 "file://${aliasOwn46081}"`
+      ]) {
+        const res = runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, cmd.startsWith("head") ? yNoRtkEnv : yEnv);
+        assert.equal(res.decision, "deny", `E3 shell precedence: ${cmd}`);
+        assert.match(res.reason, /Parent Transcript Isolation/, `E3 isolation must precede syntax hint for: ${cmd} (got: ${res.reason})`);
+      }
+      const openSymSpill = path.join(yBrain, yOpen, ".system_generated", "steps", "5", "output.txt");
+      fs.mkdirSync(path.dirname(openSymSpill), { recursive: true });
+      fs.symlinkSync(path.join(yBrain, yParent, ".system_generated", "steps", "1", "output.txt"), openSymSpill);
+      for (const [cmd, env] of [[`rtk read "${openSymSpill}"`, yEnv], [`head -n 800 "${openSymSpill}"`, yNoRtkEnv]]) {
+        assert.equal(runY({ conversationId: yOpen, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, env).decision, "deny", `E3 open-mode existing symlink must deny: ${cmd}`);
+      }
+      assert.equal(runY({ conversationId: yOpen, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: "head -n 800 .system_generated/steps/999/output.txt", WaitMsBeforeAsync: 5000 } } }, yNoRtkEnv).decision, "allow", "E3 open-mode non-existent synthetic spillover must still allow");
+
+      // O-B1e (GAP-01 + A2): lexical + canonical cross-conversation brain isolation across native + shell
+      const wsSymForeign = path.join(yWs, "sym-foreign.txt");
+      const ownToForeignSym = path.join(yBrain, yChildDeny, "scratch", "own-to-foreign.txt");
+      const foreignToOwnSym = path.join(yBrain, yParent, "scratch", "foreign-to-own.txt");
+      fs.symlinkSync(path.join(yBrain, yParent, "scratch", "note.txt"), wsSymForeign);
+      fs.symlinkSync(path.join(yBrain, yParent, "scratch", "note.txt"), ownToForeignSym);
+      fs.symlinkSync(path.join(yBrain, yChildDeny, "scratch", "note.txt"), foreignToOwnSym);
+      for (const aliasPath of [ownToForeignSym, foreignToOwnSym]) {
+        const nat = runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "read_file", args: { Path: aliasPath } } });
+        assert.equal(nat.decision, "deny", `A2 native symlink direction must deny: ${aliasPath}`);
+        assert.match(nat.reason, /Parent Transcript Isolation/);
+      }
+      const shellNegatives = [
+        [`cat "${parentScratch}"`, yWs],
+        [`head -n 5 "${parentScratch}"`, yWs],
+        [`rg "note" "${path.dirname(parentScratch)}"`, yWs],
+        [`jq . "${parentScratch}"`, yWs],
+        [`ls "${path.dirname(parentScratch)}"`, yWs],
+        [`find "${path.join(yAliasProfile, ".gemini", "antigravity", "brain", yParent)}" -maxdepth 2`, yWs],
+        [`rm "${parentScratch}"`, yWs],
+        [`cp "${parentScratch}" ./out.txt`, yWs],
+        [`echo hi > "${parentScratch}"`, yWs],
+        [`sed -i 's/a/b/' "${parentScratch}"`, yWs],
+        [`python3 -c 'print(open("${parentScratch}").read())'`, yWs],
+        [`node -e 'console.log(require("fs").readFileSync("${parentScratch}","utf8"))'`, yWs],
+        [`cat ./ok.txt "${parentScratch}"`, yWs],
+        [`cat "${wsSymForeign}"`, yWs],
+        [`cat "${ownToForeignSym}"`, yWs],
+        [`cat "${foreignToOwnSym}"`, yWs],
+        [`cat "${yAltForeign}"`, yWs],
+        [`cat note.txt`, path.join(yBrain, yParent, "scratch")],
+        [`cat 'C:\\Users\\u\\.gemini\\antigravity\\brain\\${yParent}\\scratch\\a.md'`, yWs]
+      ];
+      for (const [cmd, dir] of shellNegatives) {
+        for (const cid of [yChildDeny, yChildSelf]) {
+          const res = runY({ conversationId: cid, cwd: dir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } });
+          assert.equal(res.decision, "deny", `GAP-01 (${cid}) must deny (never allow/force_ask): ${cmd} -> ${JSON.stringify(res)}`);
+          assert.match(res.reason, /Parent Transcript Isolation/, `GAP-01 isolation reason expected for: ${cmd} (got: ${res.reason})`);
+        }
+      }
+      // Positive matrix preserved
+      assert.equal(runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "read_file", args: { Path: ownScratch } } }).decision, "allow", "GAP-01 own scratch native allow");
+      assert.equal(runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: `cat "${ownScratch}"`, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "GAP-01 own scratch shell allow");
+      assert.equal(runY({ conversationId: yChildOpen, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: `cat "${parentScratch}"`, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "GAP-01 CHILD_OPEN allow");
+      assert.equal(runY({ conversationId: yChildDeny, cwd: yWs, toolCall: { name: "run_command", args: { CommandLine: "node ./tool.mjs", WaitMsBeforeAsync: 5000 } } }).decision, "allow", "GAP-01 ordinary workspace script allow");
+    }
+  } finally {
+    fs.rmSync(yTmp, { recursive: true, force: true });
+  }
+  console.log("✓ Group Y: Batch 1 hardening oracles (E1-E3, GAP-01 + A2 lexical/canonical parity) verified");
+}
+
 hermetic.cleanup();
 console.log("\n=================================================");
 console.log("ALL 2.0 PRETOOLUSE HOOK GOVERNANCE TESTS PASSED!");

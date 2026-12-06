@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 import { validateSafeExportOutPath } from "../lib/path-guards.mjs";
 import {
   consumeTranscriptAccessGrant,
-  manageTranscriptAccessPolicy
+  manageTranscriptAccessPolicy,
+  resolveCallerEnvId
 } from "../lib/access-policy.mjs";
 import {
   readTranscript,
@@ -94,11 +95,12 @@ const COMMON_DEEP_OPTS = [
   "  --max-chars <N>        Override UTF-8 output budget (up to 524288 bytes)",
   "  --out, --output <path> Write output to a safe .md/.json/.txt file",
   "  --file <path>          Explicit transcript .jsonl path inside Antigravity brain roots",
-  "  --json                 Emit structured JSON output",
+  "  --json                 Emit structured JSON output (omit for compact Markdown)",
   "",
-  "Antigravity can truncate run_command stdout around 10 KiB, including --full output.",
-  "Pipes see only emitted stdout. '| rg' can hide the clamp footer. For complete coverage,",
-  "use bounded ranges with --full and verify returned steps against expected counts."
+  "Start with --summary to select step IDs, then fetch needed fields or line slices with 'step'.",
+  "Antigravity can spill run_command stdout around 10 KiB, including --full output.",
+  "Pipes see only emitted stdout, and '| rg' can hide clamp footers; verify counts and nextCursor",
+  "bounds, and expand only missing ranges."
 ];
 
 const HELP_ALIASES = {
@@ -162,10 +164,10 @@ const SUBCOMMAND_HELP = {
       ...COMMON_DEEP_OPTS
     ],
     examples: [
-      'agy-context transcript query --roles error --start 0 --end 50 --full',
-      'agy-context transcript tools "run_command" --field tool_args:CommandLine'
+      "agy-context transcript query --id <uuid> --roles error --summary",
+      'agy-context transcript tools "run_command" --id <uuid> --field tool_args:CommandLine'
     ],
-    footer: "Avoid --include-thinking across a full session.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
+    footer: "Note: --roles error matches ERROR status and non-zero exit headers (sets detectedError: true in JSON;\ncommands masked by '2>&1 || true' exit 0). Avoid full-session --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
@@ -182,9 +184,10 @@ const SUBCOMMAND_HELP = {
       ...COMMON_DEEP_OPTS
     ],
     examples: [
-      "agy-context transcript step 42 --field tool_args:Content --full --line-start 174 --line-end 230",
-      "agy-context transcript step --step 42 --full --out ./step-42.md"
-    ]
+      "agy-context transcript step 42 --id <uuid> --field tool_args:Content --line-start 174 --line-end 230",
+      "agy-context transcript step 42 --id <uuid> --field content --full --out ./step-42.md"
+    ],
+    footer: "Recorded upstream Antigravity spillover previews add '[Upstream note: ...]' in Markdown and\nupstreamTruncated: true in JSON; re-fetching the same step cannot recover omitted source bytes."
   },
   health: {
     title: "transcript health (aliases: stats, info)",
@@ -407,7 +410,11 @@ function validateExplicitFileFlag(fileArg) {
 let pendingErrorGrantContext = null;
 
 function emitError(message, asJson = false, extra = {}) {
-  consumeTranscriptAccessGrant(pendingErrorGrantContext || undefined);
+  if (pendingErrorGrantContext) {
+    const ctx = pendingErrorGrantContext;
+    pendingErrorGrantContext = null;
+    consumeTranscriptAccessGrant(ctx);
+  }
   console.error(asJson ? JSON.stringify({ isError: true, error: message, ...extra }, null, 2) : `Error: ${message}`);
   process.exit(1);
 }
@@ -606,18 +613,45 @@ function emitTranscriptResult(res, asJson, rawOut, safeOutPath, options) {
   else process.stdout.write(serializeTranscriptResult(res, asJson, options.maxBytes, options).content);
 }
 
+function inferPreParseTarget(sub, rest) {
+  const isMulti = ["health", "stats", "info", "export", "dump"].includes(sub);
+  const ids = [];
+  let parent = null, hasFile = false, bad = false;
+  for (let i = 0; i < rest.length && rest[i] !== "--"; i++) {
+    const tok = rest[i];
+    if (tok === "--file" || tok.startsWith("--file=")) { hasFile = true; if (tok === "--file") i++; continue; }
+    const key = tok === "--id" || tok.startsWith("--id=") ? "id" : (tok === "--parent" || tok.startsWith("--parent=") ? "parent" : "");
+    if (!key) continue;
+    const trimmed = String((tok.includes("=") ? tok.slice(key.length + 3) : rest[++i]) ?? "").trim();
+    if (!trimmed) { bad = true; break; }
+    if (key === "parent") { if (parent !== null) bad = true; parent = trimmed; }
+    else trimmed.split(",").map((s) => s.trim()).filter(Boolean).forEach((v) => ids.push(v));
+  }
+  if (bad || (hasFile && (parent || ids.length)) || (parent && ids.length)) return "";
+  const cur = (v) => { if (v.toLowerCase() !== "current") return v; try { return resolveCallerEnvId() || "current"; } catch { return ""; } };
+  if (parent !== null) { const p = cur(parent); return p ? `parent:${p}` : ""; }
+  if (sub === "list" || sub === "ls") return "";
+  const uniq = [...new Set(ids)];
+  if (uniq.length === 1) return cur(uniq[0]);
+  return uniq.length > 1 && isMulti && !uniq.some((v) => v.toLowerCase() === "current") ? `multi:${uniq.sort().join(",")}` : "";
+}
+
 function parseTranscriptSubcommand(sub, rest, spec) {
   const isList = sub === "list" || sub === "ls";
-  pendingErrorGrantContext = { subcommand: sub, targetConvId: isList ? "" : null };
+  pendingErrorGrantContext = { subcommand: sub, targetConvId: inferPreParseTarget(sub, rest) };
   const { opts, positional } = parseFlags(rest, spec);
   if (isList) {
     const parent = String(opts.parent ?? "").trim();
-    const resolved = parent.toLowerCase() === "current" ? process.env.GEMINI_CONVERSATION_ID?.trim() : parent;
+    let resolved = parent;
+    if (parent.toLowerCase() === "current") {
+      try { resolved = resolveCallerEnvId() || ""; } catch { resolved = ""; }
+    }
     pendingErrorGrantContext.targetConvId = resolved ? `parent:${resolved}` : opts.parent === undefined ? null : "";
   }
   if (opts.help) {
     assertCleanHelp(opts, positional);
-    consumeTranscriptAccessGrant({ subcommand: sub });
+    pendingErrorGrantContext = null;
+    consumeTranscriptAccessGrant({ subcommand: sub, allowHelpCleanup: true });
     printSubcommandHelp(sub);
     process.exit(0);
   }
@@ -675,6 +709,7 @@ const TRANSCRIPT_HANDLERS = {
       const useFullRange = startStep === undefined && endStep === undefined && lastTurns === undefined;
       const effectiveStart = useFullRange ? 0 : startStep;
       const effectiveEnd = useFullRange ? 999999 : endStep;
+      pendingErrorGrantContext = null;
       const res = await queryTranscript({
         conversationId: opts.id, filePath: explicitFile, startStep: effectiveStart, endStep: effectiveEnd, lastTurns,
         maxResults: limit ?? ((isFull || safeOutPath) ? 2000 : 500), summaryOnly: true, includeToolCalls: true,
@@ -692,6 +727,7 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error(`Invalid --mode '${mode}' for 'transcript read' (expected 'compact' or 'full').`);
     }
     const offset = parseNonNegInt(opts.offset, "offset");
+    pendingErrorGrantContext = null;
     const res = await readTranscript({
       conversationId: opts.id, filePath: explicitFile, mode, lastTurns: lastTurns ?? 3, offset, limit,
       includeThinking: Boolean(opts["include-thinking"]), full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
@@ -740,6 +776,7 @@ const TRANSCRIPT_HANDLERS = {
     }
     const { startStep, endStep } = parseStepRange(opts);
     const roles = opts.roles ? opts.roles.split(",").map((r) => r.trim()).filter(Boolean) : ["all"];
+    pendingErrorGrantContext = null;
     const res = await queryTranscript({
       conversationId: opts.id, filePath: validateExplicitFileFlag(opts.file), query: opts.query, roles, mode,
       startStep, endStep, lastTurns: parseLastTurns(opts), maxResults: parsePositiveInt(opts.limit, "limit"),
@@ -785,6 +822,7 @@ const TRANSCRIPT_HANDLERS = {
         true
       );
     }
+    pendingErrorGrantContext = null;
     const res = await getStepDetail({
       conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
       field: effectiveField, headLines, tailLines, lineStart, lineEnd, slicedJson: Boolean(opts.json && hasLineSlice),
@@ -821,10 +859,12 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
+    const healthFile = validateExplicitFileFlag(opts.file);
+    pendingErrorGrantContext = null;
     const res = await checkContextHealth({
       conversationIds: opts.id || [],
       parentId: opts.parent,
-      filePath: validateExplicitFileFlag(opts.file),
+      filePath: healthFile,
       allowExternalPaths: false
     });
     if (res.isError) emitError(res.text, Boolean(opts.json), res.candidates ? { candidates: res.candidates } : {});
@@ -843,6 +883,7 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
     const limit = parsePositiveInt(opts.limit, "limit") ?? (opts.parent !== undefined ? 50 : 10);
+    pendingErrorGrantContext = null;
     const listed = listTranscriptConversations({ limit, parentId: opts.parent, includeLineage: Boolean(opts.lineage) });
     if (listed.isError) emitError(listed.text || listed.error, Boolean(opts.json));
     if (opts.json) {
@@ -886,6 +927,7 @@ const TRANSCRIPT_HANDLERS = {
     const { explicitFile, rawOut, safeOutPath, effectiveMaxChars } = parseOutputOptions(opts);
     const { startStep, endStep } = parseStepRange(opts);
     const asJson = Boolean(opts.json);
+    pendingErrorGrantContext = null;
     const res = await exportSanitizedTranscript({
       conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, sanitized: Boolean(opts.sanitized),
       startStep, endStep, limit: parsePositiveInt(opts.limit, "limit"),
@@ -918,6 +960,7 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.status && hasMutationFlag) {
       throw new Error("Conflicting flags: '--status' cannot be combined with policy mutation flags.");
     }
+    pendingErrorGrantContext = null;
     const res = manageTranscriptAccessPolicy({
       status: Boolean(opts.status) || !hasMutationFlag,
       off: Boolean(opts.off), denyChildren: Boolean(opts["deny-children"]), on: Boolean(opts.on),

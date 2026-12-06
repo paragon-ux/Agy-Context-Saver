@@ -57,6 +57,8 @@ import {
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
+  isSymlinkMaskedInternalPath,
+  hasInternalSymlinkSegment,
   isStepSpilloverPath,
   validateSpilloverTarget,
   isExecutableScriptPath,
@@ -2260,6 +2262,48 @@ function expandStaticAgyAliases(text) {
   return expanded;
 }
 
+function checkShellCrossConversationBrainAccess(segments, inspectableCombined, convId, ctx, callerAccess) {
+  const access = callerAccess || evaluateCallerTranscriptAccess(convId, ctx);
+  if (!access.isRestrictedChild && access.allowed && access.mode !== "self-only") return null;
+  const checkVal = (raw) => {
+    if (!raw || typeof raw !== "string") return false;
+    if (isCrossConversationTargetDenied(raw, convId, ctx, access)) return true;
+    const eq = raw.indexOf("=");
+    return eq > 0 && eq < raw.length - 1 && isCrossConversationTargetDenied(raw.slice(eq + 1), convId, ctx, access);
+  };
+  const brainDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" }).map((d) => d.replace(/\\/g, "/").replace(/\/+$/, "")).filter(Boolean);
+  const scanLiteral = (text) => {
+    if (!text || typeof text !== "string") return false;
+    for (const m of text.matchAll(/(?:[A-Za-z]:)?[^\s"'`<>|;()\[\]{}]*\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+[^\s"'`<>|;()\[\]{}]+/gi)) {
+      if (checkVal(m[0])) return true;
+    }
+    const norm = text.replace(/\\/g, "/");
+    for (const bDir of brainDirs) {
+      for (let pos = norm.indexOf(bDir + "/"); pos !== -1; pos = norm.indexOf(bDir + "/", pos + bDir.length + 1)) {
+        const owner = norm.slice(pos + bDir.length + 1).split(/[/\s"'`<>|;()\[\]{}]/)[0];
+        if (owner && (!convId || convId === "global" || owner !== convId)) return true;
+      }
+    }
+    return false;
+  };
+  const scanSegs = (segs, depth = 0) => {
+    if (depth > 4) return false;
+    for (const seg of segs) {
+      const toks = getSegTokens(seg);
+      if (toks.some((t) => checkVal(t.value) || (t.raw !== t.value && checkVal(t.raw))) || extractRedirectTargets(toks).some(checkVal)) return true;
+      const wrap = extractSimpleWrappedScript(seg.text);
+      if (wrap?.innerScript && scanSegs(splitShellSegments(wrap.innerScript), depth + 1)) return true;
+      if ((seg.subshells || []).some((sub) => scanSegs(splitShellSegments(sub), depth + 1))) return true;
+      if ((seg.heredocBodies || []).some((hd) => hd && (scanLiteral(hd) || scanSegs(splitShellSegments(hd), depth + 1)))) return true;
+    }
+    return false;
+  };
+  if ((ctx?.cwd && checkVal(ctx.cwd)) || scanSegs(segments) || scanLiteral(inspectableCombined)) {
+    return { decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation shell access to another session's brain artifacts is prohibited under Parent Transcript Isolation." };
+  }
+  return null;
+}
+
 export async function handleRunCommand(ctx) {
   const { args, convId, cwd } = ctx;
   const rawCmd = args.CommandLine !== undefined ? args.CommandLine : args.command;
@@ -2273,7 +2317,11 @@ export async function handleRunCommand(ctx) {
   const segments = splitShellSegments(rawCmd);
 
   const mutVerdict = checkShellMutations(segments, convId, ctx);
-  if (mutVerdict) respond(mutVerdict);
+  if (mutVerdict?.decision === "deny") respond(mutVerdict);
+  if (mutVerdict) {
+    const crossBeforePrompt = checkShellCrossConversationBrainAccess(segments, collectInspectableTexts(segments).join("\n"), convId, ctx);
+    respond(crossBeforePrompt || mutVerdict);
+  }
 
   const blockingWatch = findBlockingWatchLoop(segments);
   if (blockingWatch) {
@@ -2330,6 +2378,9 @@ export async function handleRunCommand(ctx) {
     if (callerAccess.isRestrictedChild && isRestrictedLifecycleInvocation(segments, cwd)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Restricted child sessions cannot execute plugin lifecycle setup or uninstall commands." });
     }
+
+    const crossBrain = checkShellCrossConversationBrainAccess(segments, inspectableCombined, convId, ctx, callerAccess);
+    if (crossBrain) respond(crossBrain);
 
     if ((isSpillover || taskMatch) && !isSingleUnchainedShellCmd(segments)) {
       const hasRtk = Boolean(resolveCachedHostEnv().rtk);
@@ -2454,13 +2505,30 @@ export async function handleRunCommand(ctx) {
     };
     const isDegradedBoundedRead = Boolean(parsedDegraded?.hasSafeLineBound && isSingleMatchingTarget(parsedDegraded));
 
-    if (parsedEff && !isSingleMatchingTarget(parsedEff)) {
-      respond({ decision: "deny", reason: "Antigravity Execution Governance: Internal step spillovers and task logs must be inspected strictly one file at a time using 'rtk read <path>' with valid read flags (multi-file operands and mixed targets are prohibited)." });
-    }
-
     const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
     const isRestricted = Boolean(callerAccess.isRestrictedChild || !callerAccess.allowed || callerAccess.mode === "self-only");
     let validatedSpillover;
+
+    // E3: Validate all restricted spillover/task targets BEFORE multi-operand or reader-syntax hints
+    if (isRestricted) {
+      if (isSpillover) {
+        const seg0Words = getSegTokens(segments[0] || { text: "" });
+        const spillWords = [...(parsedEff?.operandWord ? [parsedEff.operandWord] : []), ...(parsedDegraded?.operandWord ? [parsedDegraded.operandWord] : []), ...seg0Words]
+          .filter((w) => w && isStepSpilloverPath(cleanFileToken(w.value)));
+        for (const w of spillWords) {
+          const t = validateSpilloverTarget(effectiveShellReadPath(w), convId, ctx, callerAccess);
+          if (!t.allowed) respond({ decision: "deny", reason: t.reason });
+          validatedSpillover = validatedSpillover || t.validatedPath;
+        }
+      }
+      if (taskMatch && isCrossConversationTargetDenied(taskMatch.realPath || taskMatch.token || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
+        respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
+      }
+    }
+
+    if (parsedEff && !isSingleMatchingTarget(parsedEff)) {
+      respond({ decision: "deny", reason: "Antigravity Execution Governance: Internal step spillovers and task logs must be inspected strictly one file at a time using 'rtk read <path>' with valid read flags (multi-file operands and mixed targets are prohibited)." });
+    }
 
     if (isSpillover) {
       const supportedRead = rtk ? parsedEff : (isDegradedBoundedRead ? parsedDegraded : null);
@@ -2468,6 +2536,13 @@ export async function handleRunCommand(ctx) {
         const target = validateSpilloverTarget(effectiveShellReadPath(supportedRead.operandWord), convId, ctx, callerAccess);
         if (!target.allowed) respond({ decision: "deny", reason: target.reason });
         if (isRestricted) validatedSpillover = target.validatedPath;
+        else {
+          const op = cleanFileToken(supportedRead.operands[0]);
+          const sp = resolveInternalReadStatPaths(op, convId, ctx, null, true);
+          if (isSymlinkMaskedInternalPath(op, cwd) || sp.some((p) => hasInternalSymlinkSegment(p, ctx))) {
+            respond({ decision: "deny", reason: "Antigravity Execution Governance: Symlinked internal Antigravity step spillover or task-log paths are prohibited." });
+          }
+        }
       }
       if (!supportedRead) {
         respond({
@@ -2482,6 +2557,13 @@ export async function handleRunCommand(ctx) {
     if (taskMatch) {
       if (isCrossConversationTargetDenied(taskMatch.realPath || taskMatch.token || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
         respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
+      }
+      if (!isRestricted) {
+        const op = cleanFileToken(taskMatch.token || parsedEff?.operands?.[0] || "");
+        const sp = resolveInternalReadStatPaths(op, convId, ctx, taskMatch, false);
+        if (isSymlinkMaskedInternalPath(op, cwd) || sp.some((p) => hasInternalSymlinkSegment(p, ctx))) {
+          respond({ decision: "deny", reason: "Antigravity Execution Governance: Symlinked internal Antigravity step spillover or task-log paths are prohibited." });
+        }
       }
       const allowedTaskRead = rtk
         ? (taskState === "COMPLETED" ? Boolean(parsedEff) : (!isRestricted && Boolean(parsedRaw && parsedEff)))
