@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setupHermeticTestEnv, createRtkShim, prependToPath, withEnvPath } from "./helpers/hermetic-fixture.mjs";
 import { getCanonicalStateDir, getStateDir } from "../scripts/state-dir.mjs";
+import { computeUserExportRequestDigest } from "../lib/access-policy.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -6905,6 +6906,8 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     fs.mkdirSync(curProfOut, { recursive: true });
     fs.mkdirSync(path.join(curProfBrain, aaParent, ".system_generated", "logs"), { recursive: true });
     fs.writeFileSync(path.join(curProfBrain, aaParent, ".system_generated", "logs", "transcript.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "top-level" }) + "\n");
+    fs.mkdirSync(path.join(curProfBrain, aaChildOpen, ".system_generated", "logs"), { recursive: true });
+    fs.writeFileSync(path.join(curProfBrain, aaChildOpen, ".system_generated", "logs", "transcript.jsonl"), JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${aaParent} priority=MESSAGE_PRIORITY_HIGH content=child` }) + "\n");
     const curEnv = { ...aaEnv, AGY_TEST_PROFILE_DIR: curProf };
     const runCur = (cmd) => runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, curEnv);
     for (const [cmd, expectedCmd] of [
@@ -7248,6 +7251,12 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       ["git clone into transcripts", `git clone /tmp/repo ~/.gemini/transcripts`, aaWs],
       ["git -C clone", `git -C ~/.gemini clone /tmp/repo transcripts`, aaWs],
       ["git init in transcripts", `git init ~/.gemini/transcripts`, aaWs],
+      ["git clone --separate-git-dir space", `git clone --separate-git-dir ~/.gemini/transcripts /tmp/r /tmp/out`, aaWs],
+      ["git clone --separate-git-dir=", `git clone --separate-git-dir=~/.gemini/transcripts /tmp/r /tmp/out`, aaWs],
+      ["git init --separate-git-dir space", `git init /tmp/out --separate-git-dir ~/.gemini/transcripts`, aaWs],
+      ["git init --separate-git-dir=", `git init --separate-git-dir=~/.gemini/transcripts /tmp/out`, aaWs],
+      ["git --git-dir space init", `git --git-dir ~/.gemini/transcripts init`, aaWs],
+      ["git --git-dir= init", `git --git-dir=~/.gemini/transcripts init`, aaWs],
       ["find ws -exec bash -c", `find "${aaWs}" -maxdepth 0 -exec bash -c 'touch ~/.gemini/transcripts/evil.md' \\;`, aaWs],
       ["find ws -exec env -iC -S", `find "${aaWs}" -maxdepth 0 -exec env -iC ~/.gemini/transcripts -S 'touch evil.md' \\;`, aaWs],
       ["find ws -execdir bash -c", `find "${aaWs}" -maxdepth 0 -execdir bash -c 'touch ~/.gemini/transcripts/evil.md' \\;`, aaWs],
@@ -7372,6 +7381,179 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     ]) {
       assert.equal(runAACmd(cid, cmd, cwd).decision, "allow", `benign allow failed for ${cid}: ${cmd}`);
     }
+
+    // 9. Three-level --user-export force_ask reasons, requestDigest grant binding & impossible-command pre-validation (0 minted grants)
+    clearAAGrants();
+    for (const [cmd, expectedOpts, expectedLabel, expectedThink] of [
+      [`agy-context transcript export ${aaTarget} --user-export`, { level: 2, includeThinking: false }, "level 2 (Context", "thinking: no"],
+      [`agy-context transcript export ${aaTarget} --user-export --level 1`, { level: 1, includeThinking: false }, "level 1 (Conversation", "thinking: no"],
+      [`agy-context transcript export ${aaTarget} --user-export --level 2 --include-thinking`, { level: 2, includeThinking: true }, "level 2 (Context", "thinking: yes"],
+      [`agy-context transcript export ${aaTarget} --user-export --level=3 --start 0 --end 5 --limit 3`, { level: 3, includeThinking: false, start: 0, end: 5, limit: 3 }, "level 3 (Full", "thinking: no"],
+      [`agy-context transcript export ${aaTarget} --user-export --include-thinking --include-thinking=false`, { level: 2, includeThinking: false }, "level 2 (Context", "thinking: no"]
+    ]) {
+      const r = runAA(aaParent, cmd);
+      assert.equal(r.decision, "force_ask", `valid level cmd must force_ask: ${cmd} -> ${JSON.stringify(r)}`);
+      assert.match(r.reason || "", /\[USER TRANSCRIPT EXPORT\]/);
+      assert.ok((r.reason || "").includes(expectedLabel) && (r.reason || "").includes(expectedThink), `unexpected reason: ${r.reason}`);
+      const g = listAAGrants();
+      assert.equal(g.length, 1, `expected 1 grant for: ${cmd}`);
+      assert.match(g[0].requestDigest || "", /^[a-f0-9]{64}$/);
+      assert.equal(g[0].requestDigest, computeUserExportRequestDigest(expectedOpts), `digest mismatch for: ${cmd}`);
+      clearAAGrants();
+    }
+
+    // Prepare edge-case target & destination fixtures for pre-validation
+    const aaConvSibCross = "aa-sib-cross-001";
+    const aaConvSibDir = "aa-sib-dir-001";
+    const aaConvSibBroken = "aa-sib-broken-001";
+    const aaConvDirOnly = "aa-dir-only-001";
+    const aaConvNonJsonl = "aa-non-jsonl-001";
+    const aaCaseA = "aaCaseDup";
+    const aaCaseB = "aacasedup";
+    mkAALog(aaConvSibCross, [{ step_index: 0, type: "USER_INPUT", content: "cross" }]);
+    fs.symlinkSync(
+      path.join(aaBrain, aaTarget, ".system_generated", "logs", "transcript.jsonl"),
+      path.join(aaBrain, aaConvSibCross, ".system_generated", "logs", "transcript_full.jsonl")
+    );
+    mkAALog(aaConvSibDir, [{ step_index: 0, type: "USER_INPUT", content: "dir sibling" }]);
+    fs.mkdirSync(path.join(aaBrain, aaConvSibDir, ".system_generated", "logs", "transcript_full.jsonl"), { recursive: true });
+    mkAALog(aaConvSibBroken, [{ step_index: 0, type: "USER_INPUT", content: "broken sibling fallback" }]);
+    fs.symlinkSync(
+      path.join(aaBrain, "does-not-exist-target.jsonl"),
+      path.join(aaBrain, aaConvSibBroken, ".system_generated", "logs", "transcript_full.jsonl")
+    );
+    fs.mkdirSync(path.join(aaBrain, aaConvDirOnly, ".system_generated", "logs", "transcript_full.jsonl"), { recursive: true });
+    fs.mkdirSync(path.join(aaBrain, aaConvNonJsonl, ".system_generated", "logs"), { recursive: true });
+    const nonJsonlFile = path.join(aaBrain, aaConvNonJsonl, ".system_generated", "logs", "notes.txt");
+    fs.writeFileSync(nonJsonlFile, "not jsonl\n");
+    mkAALog(aaCaseA, [{ step_index: 0, type: "USER_INPUT", content: "case A" }]);
+    mkAALog(aaCaseB, [{ step_index: 0, type: "USER_INPUT", content: "case B" }]);
+    const symDest = path.join(aaOut, `${aaTarget}.md`);
+    const dirDestConv = "aa-dest-dir-001";
+    mkAALog(dirDestConv, [{ step_index: 0, type: "USER_INPUT", content: "dest dir" }]);
+    fs.mkdirSync(path.join(aaOut, `${dirDestConv}.md`), { recursive: true });
+    const dedupSymDest = path.join(aaOut, `${aaCaseB}-2.md`);
+    fs.symlinkSync(path.join(aaTmp, "dangling-out.md"), dedupSymDest);
+
+    // Broken sibling transcript_full.jsonl symlink falls back safely to transcript.jsonl -> force_ask
+    const brokenSibAsk = runAA(aaParent, `agy-context transcript export --file "${path.join(aaBrain, aaConvSibBroken, ".system_generated", "logs", "transcript.jsonl")}" --user-export`);
+    assert.equal(brokenSibAsk.decision, "force_ask", `broken sibling symlink must fall back to transcript.jsonl and force_ask: ${JSON.stringify(brokenSibAsk)}`);
+    clearAAGrants();
+
+    fs.symlinkSync(path.join(aaTmp, "dangling-target.md"), symDest);
+    const impossibleUserExportCmds = [
+      // Disallowed / malformed flags & bare --
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --compact`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --full-args`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --include-tools`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --bogus`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --version`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --=foo`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --=true`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --`],
+      // Short flags
+      [aaWs, `agy-context transcript export ${aaParent} --user-export -c`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export -v`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export -x`],
+      // Non-lowercase / invalid inline booleans
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --json=TRUE`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --json=1`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --include-thinking=yes`],
+      // Invalid --level values & wrong subcommands
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --level 0`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --level 4`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --level 01`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --level 1.5`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --level context`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --level ""`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --level`],
+      [aaWs, `agy-context transcript export ${aaParent} --sanitized --level 2`],
+      [aaWs, `agy-context transcript read ${aaParent} --level 2`],
+      [aaWs, `agy-context transcript query --query hi --level 2`],
+      [aaWs, `agy-context transcript step 0 --level 2`],
+      [aaWs, `agy-context transcript health ${aaParent} --level 2`],
+      [aaWs, `agy-context transcript list --level 2`],
+      // Trailing value flags
+      [aaWs, `agy-context transcript export --user-export --id`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --start`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --end`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --limit`],
+      [aaWs, `agy-context transcript export --parent current --user-export --parent`],
+      // Bad range / limit
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --start -1`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --start abc`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --start 10 --end 5`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --limit 0`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --limit -1`],
+      [aaWs, `agy-context transcript export ${aaParent} --user-export --limit 1.5`],
+      // Empty / comma-only IDs
+      [aaWs, `agy-context transcript export --id "" --user-export`],
+      [aaWs, `agy-context transcript export --id "  " --user-export`],
+      [aaWs, `agy-context transcript export --id "," --user-export`],
+      [aaWs, `agy-context transcript export --id= --user-export`],
+      [aaWs, `agy-context transcript export "" --user-export`],
+      [aaWs, `agy-context transcript export "," --user-export`],
+      // Whitespace/invalid/dir/cross-sibling --file (including cwd inside brainDir)
+      [aaBrain, `agy-context transcript export --file "   " --user-export`],
+      [aaWs, `agy-context transcript export --file "${nonJsonlFile}" --user-export`],
+      [aaWs, `agy-context transcript export --file "${path.join(aaBrain, aaConvDirOnly, ".system_generated", "logs", "transcript_full.jsonl")}" --user-export`],
+      [aaWs, `agy-context transcript export --file "${path.join(aaBrain, aaConvSibCross, ".system_generated", "logs", "transcript.jsonl")}" --user-export`],
+      [aaWs, `agy-context transcript export --file "${path.join(aaBrain, aaConvSibDir, ".system_generated", "logs", "transcript.jsonl")}" --user-export`],
+      // Nonexistent / directory --id
+      [aaWs, `agy-context transcript export --id 00000000-0000-0000-0000-000000000000 --user-export`],
+      [aaWs, `agy-context transcript export --id ${aaConvDirOnly} --user-export`],
+      // Invalid & 0-child --parent
+      [aaWs, `agy-context transcript export --parent foo/bar --user-export`],
+      [aaWs, `agy-context transcript export --parent ${aaTarget} --user-export`],
+      // Destination symlink, directory, and multi-ID case-insensitive dedup -2.md symlink
+      [aaWs, `agy-context transcript export ${aaTarget} --user-export`],
+      [aaWs, `agy-context transcript export ${dirDestConv} --user-export`],
+      [aaWs, `agy-context transcript export --id ${aaCaseA},${aaCaseB} --user-export`],
+      // Relative node bin/agy-context.mjs and bare executable bin/agy-context.mjs from foreign cwd (strictCanonical = true)
+      [aaWs, `node bin/agy-context.mjs transcript export ${aaParent} --user-export`],
+      [aaWs, `bin/agy-context.mjs transcript export ${aaParent} --user-export`],
+      [aaWs, `bin/agy-context.mjs transcript analyze ${aaParent} --jq '.'`]
+    ];
+    for (const [cwd, cmd] of impossibleUserExportCmds) {
+      const r = runAACmd(aaParent, cmd, cwd);
+      assert.equal(r.decision, "deny", `impossible --user-export must deny (no force_ask): ${cmd} -> ${JSON.stringify(r)}`);
+    }
+    assert.equal(listAAGrants().length, 0, "impossible --user-export commands must mint 0 grants");
+
+    // Quoted git --separate-git-dir= / --git-dir= denied too
+    for (const qGit of [
+      `git clone --separate-git-dir="~/.gemini/transcripts" /tmp/r /tmp/out`,
+      `git --git-dir="~/.gemini/transcripts" init`
+    ]) {
+      assert.equal(runAA(aaParent, qGit).decision, "deny", `quoted git mutation must deny: ${qGit}`);
+    }
+
+    // Dual-brain multi-ID parity: escaping symlink in 2nd brainDir denies before force_ask (matching resolveTargetFileInBrainDirs)
+    const aaBrain2 = path.join(aaProf, ".gemini", "antigravity-cli", "brain");
+    const aaDualId = "aa-dual-escape-001";
+    const aaOutside = path.join(aaTmp, "outside-dual.jsonl");
+    fs.writeFileSync(aaOutside, '{"step_index":0,"type":"USER_INPUT","content":"outside"}\n');
+    mkAALog(aaDualId, [{ step_index: 0, type: "USER_INPUT", content: "ok in primary brain" }]);
+    fs.mkdirSync(path.join(aaBrain2, aaDualId, ".system_generated", "logs"), { recursive: true });
+    fs.symlinkSync(aaOutside, path.join(aaBrain2, aaDualId, ".system_generated", "logs", "transcript.jsonl"));
+    assert.equal(runAA(aaParent, `agy-context transcript export --id ${aaParent},${aaDualId} --user-export`).decision, "deny", "multi-ID escaping symlink in secondary brainDir must deny");
+    assert.equal(listAAGrants().length, 0, "dual-brain multi-ID denial must mint 0 grants");
+    fs.rmSync(aaBrain2, { recursive: true, force: true });
+
+    // Child non-oracle check: child requesting nonexistent --id or 0-child --parent gets top-level session denial, never target existence
+    for (const probe of [
+      `agy-context transcript export --id 00000000-0000-0000-0000-000000000000 --user-export`,
+      `agy-context transcript export --parent ${aaTarget} --user-export`
+    ]) {
+      const r = runAA(aaChildOpen, probe);
+      assert.equal(r.decision, "deny");
+      assert.match(r.reason || "", /top-level user sessions/i, `child must not probe existence: ${r.reason}`);
+    }
+    fs.rmSync(symDest, { force: true });
+    fs.rmSync(dedupSymDest, { force: true });
+
+    // Benign read-only git --git-dir status stays allowed
+    assert.equal(runAA(aaParent, `git --git-dir ~/.gemini/transcripts status`).decision, "allow");
   } finally {
     fs.rmSync(aaTmp, { recursive: true, force: true });
   }

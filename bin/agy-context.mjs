@@ -238,8 +238,9 @@ const SUBCOMMAND_HELP = {
     usage: "agy-context transcript export [<id>] (--sanitized | --user-export [dir]) [options]",
     body: [
       "  --sanitized            Required for index export: redact tool payload bodies and secrets",
-      "  --user-export [dir]    User-only full Markdown export (<convId>.md into an existing dir;",
+      "  --user-export [dir]    User-only readable Markdown export (<convId>.md, default --level 2;",
       "                         in chat, locked to existing ~/.gemini/transcripts; no --out/--full)",
+      "  --level <1|2|3>        Detail level for --user-export: 1=Conversation, 2=Context (default), 3=Full",
       "  --include-thinking     Include model thinking blocks (only with --user-export)",
       "  --id <uuid[,uuid...]>  One or more conversation UUIDs (repeatable or comma-separated)",
       "  --parent <uuid>        Export all child sessions belonging to a parent UUID",
@@ -250,7 +251,7 @@ const SUBCOMMAND_HELP = {
     examples: [
       "agy-context transcript export --sanitized --out ./transcript-export.md",
       "agy-context transcript dump --parent current --sanitized --json",
-      "agy-context transcript export <id> --user-export ~/.gemini/transcripts"
+      "agy-context transcript export <id> --user-export ~/.gemini/transcripts --level 2"
     ]
   },
   access: {
@@ -619,7 +620,7 @@ function emitTranscriptResult(res, asJson, rawOut, safeOutPath, options) {
   else process.stdout.write(serializeTranscriptResult(res, asJson, options.maxBytes, options).content);
 }
 
-const PRE_PARSE_EXPORT_SKIP_VALS = new Set(["start", "end", "limit", "max-chars", "out", "output"]);
+const PRE_PARSE_EXPORT_SKIP_VALS = new Set(["start", "end", "limit", "level", "max-chars", "out", "output"]);
 
 function inferPreParseTarget(sub, rest, hasUserExport = false) {
   const isExport = sub === "export" || sub === "dump";
@@ -946,7 +947,7 @@ const TRANSCRIPT_HANDLERS = {
   async export(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
       booleans: ["sanitized", "full", "json", "include-thinking"],
-      values: ["parent", "start", "end", "limit", "max-chars", "out", "output", "file"],
+      values: ["parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file"],
       multiValues: ["id"],
       optionalMultiValues: ["user-export"]
     });
@@ -973,19 +974,21 @@ const TRANSCRIPT_HANDLERS = {
       if (opts.sanitized !== undefined || opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
         throw new Error("Conflicting flags: '--user-export' writes unclamped <convId>.md files into a directory and cannot be combined with '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
       }
+      const rawLevel = opts.level === undefined ? "2" : String(opts.level);
+      if (rawLevel !== "1" && rawLevel !== "2" && rawLevel !== "3") throw new Error(`Invalid '--level' value '${opts.level}': expected 1 (Conversation), 2 (Context), or 3 (Full).`);
       pendingErrorGrantContext = null;
       const res = await exportReadableTranscriptToDir({
         conversationIds: opts.id || [], parentId: opts.parent, filePath: opts.file, outDir: rawUserExportDir,
-        startStep, endStep, limit: parsedLimit, includeThinking: Boolean(opts["include-thinking"]), allowExternalPaths: false
+        startStep, endStep, limit: parsedLimit, level: Number(rawLevel), includeThinking: Boolean(opts["include-thinking"]), allowExternalPaths: false
       });
       if (res.isError) emitError(res.text, asJson, res.candidates ? { candidates: res.candidates } : {});
       if (asJson) console.log(JSON.stringify(res));
       else if (res.files.length === 1) {
         const f = res.files[0];
-        console.log(`[OK] Exported readable transcript (${f.exportedSteps} step(s), ${f.lineCount} lines, ${f.bytesWritten} bytes) to: ${f.outputPath}`);
+        console.log(`[OK] Exported readable transcript (level ${f.level}: ${f.levelName}, ${f.exportedSteps} step(s), ${f.omittedSteps} omitted, ${f.lineCount} lines, ${f.bytesWritten} bytes) to: ${f.outputPath}`);
       } else {
-        console.log([`[OK] Exported ${res.exportedCount} readable transcript(s) to: ${res.outputDir}`,
-          ...res.files.map((f) => `- ${f.conversationId}: ${f.outputPath} (${f.exportedSteps} step(s), ${f.lineCount} lines, ${f.bytesWritten} bytes)`)].join("\n"));
+        console.log([`[OK] Exported ${res.exportedCount} readable transcript(s) (level ${res.level}: ${res.levelName}) to: ${res.outputDir}`,
+          ...res.files.map((f) => `- ${f.conversationId}: ${f.outputPath} (${f.exportedSteps} step(s), ${f.omittedSteps} omitted, ${f.lineCount} lines, ${f.bytesWritten} bytes)`)].join("\n"));
       }
       return;
     }
@@ -993,6 +996,7 @@ const TRANSCRIPT_HANDLERS = {
     if (opts["include-thinking"] !== undefined) {
       throw new Error("Flag '--include-thinking' on 'transcript export' is only supported with '--user-export [dir]' (sanitized exports omit thinking blocks).");
     }
+    if (opts.level !== undefined) throw new Error("Flag '--level' on 'transcript export' is only supported with '--user-export [dir]'.");
     const { explicitFile, rawOut, safeOutPath, effectiveMaxChars } = parseOutputOptions(opts);
     pendingErrorGrantContext = null;
     const res = await exportSanitizedTranscript({

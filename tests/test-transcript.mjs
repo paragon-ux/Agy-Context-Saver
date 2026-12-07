@@ -36,7 +36,7 @@ import {
   consumeTranscriptAccessGrant,
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
-import { findGoverningPolicyForCaller, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
+import { computeUserExportRequestDigest, findGoverningPolicyForCaller, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
 import { expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, realOrNull, resolveUserExportOutDir, validateSafeExportOutDir, validateSafeExportOutPath } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
@@ -5245,7 +5245,7 @@ try {
         JSON.stringify({ step_index: null, type: "GENERIC", content: "   ", error: "ERR_ONLY_STEP_MARKER", created_at: "2026-12-06T10:00:07Z" })
       ].join("\n") + "\n");
 
-      const uRes1 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir]);
+      const uRes1 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--level", "3"]);
       assert.equal(uRes1.status, 0, uRes1.stderr);
       assert.match(uRes1.stdout, /^\[OK\] Exported readable transcript/);
       assert.ok(uRes1.stdout.length < 500, "stdout receipt must stay compact");
@@ -5281,7 +5281,7 @@ try {
       writeU(uConvCompact, "transcript.jsonl", [
         { step_index: 0, type: "PLANNER_RESPONSE", content: "Compact fallback check", tool_calls: [{ name: "write_file", args: { Content: JSON.stringify(`${paramTextB64}\n${wrappedMimeB64}`).replace(/\//g, "\\/") } }] }
       ]);
-      const compactExp = runCli(["transcript", "export", uConvCompact, "--user-export", uOutDir]);
+      const compactExp = runCli(["transcript", "export", uConvCompact, "--user-export", uOutDir, "--level", "3"]);
       assert.equal(compactExp.status, 0, compactExp.stderr);
       const compactMd = fs.readFileSync(path.join(uOutDir, `${uConvCompact}.md`), "utf8");
       assert.ok(!compactMd.includes("C".repeat(150)) && !compactMd.includes("x9QIDAQAB=="), "compact fallback must normalize before scrubbing base64");
@@ -5322,7 +5322,7 @@ try {
       assert.ok(fs.existsSync(path.join(uFixedDir, `${uConvFull}.md`)));
 
       // Re-export with --include-thinking and --json receipt atomically overwrites <convId>.md
-      const uRes2 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--include-thinking", "--json"]);
+      const uRes2 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--level", "3", "--include-thinking", "--json"]);
       assert.equal(uRes2.status, 0, uRes2.stderr);
       const uJson = JSON.parse(uRes2.stdout);
       assert.equal(uJson.userExport, true);
@@ -5475,13 +5475,14 @@ try {
       assert.throws(() => validateSafeExportOutDir("$HOME/.gemini/transcripts", { profileHome: dollarHome }), /environment variables/i);
 
       // 20.4e Duplicate --id current,current / current,CURRENT and empty --file "" guards
+      const defUserExportDigest = computeUserExportRequestDigest();
       for (const curPair of ["current,current", "current,CURRENT"]) {
         const hRes = runCli(["transcript", "health", "--id", curPair, "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
         assert.equal(hRes.status, 0, `health --id ${curPair} must succeed: ${hRes.stderr}`);
         const eRes = runCli(["transcript", "export", "--id", curPair, "--sanitized"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
         assert.equal(eRes.status, 0, `export --sanitized --id ${curPair} must succeed: ${eRes.stderr}`);
         clearUGrants();
-        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: defUserExportDigest });
         const uPairRes = runCli(["transcript", "export", "--id", curPair, "--user-export", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
         assert.equal(uPairRes.status, 0, `in-session export --user-export --id ${curPair} must succeed: ${uPairRes.stderr}`);
         const standalonePair = runCli(["transcript", "export", "--id", curPair, "--user-export", uOutDir]);
@@ -5574,7 +5575,7 @@ try {
         ["symlinked transcript_full.jsonl escape", path.join(symEscLogs, "transcript_full.jsonl"), uConvSymEsc]
       ]) {
         clearUGrants();
-        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: grantTarget, mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: grantTarget, mode: "open", requestDigest: defUserExportDigest });
         const r = runCli(["transcript", "export", "--file", badFile, "--user-export"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
         assert.notEqual(r.status, 0, `in-session --user-export --file (${label}) must fail`);
         assert.match(r.stderr, /containment|derive a valid conversation/i, `${label} stderr: ${r.stderr}`);
@@ -5602,18 +5603,18 @@ try {
       }
 
       // In-session success (bare and explicit ~/.gemini/transcripts) + locked-dir refusal for any other existing dir
-      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: defUserExportDigest });
       assert.equal(runCli(["transcript", "export", uConvFull, "--user-export"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
       assert.equal(countUGrants(), 0, "bare in-session user-export must consume its minted grant");
 
-      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: defUserExportDigest });
       assert.equal(runCli(["transcript", "export", uConvFull, "--user-export", "~/.gemini/transcripts"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
       assert.equal(countUGrants(), 0, "explicit ~/.gemini/transcripts in-session user-export must consume its minted grant");
 
       const uFixedSub = path.join(uFixedDir, "sub");
       fs.mkdirSync(uFixedSub, { recursive: true });
       for (const wrongInSessionDir of [uOutDir, uFixedSub]) {
-        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: defUserExportDigest });
         const lockedErr = runCli(["transcript", "export", uConvFull, "--user-export", wrongInSessionDir], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
         assert.notEqual(lockedErr.status, 0, `in-session --user-export must refuse non-fixed dir ${wrongInSessionDir}`);
         assert.match(lockedErr.stderr, /locked to/i);
@@ -5633,7 +5634,7 @@ try {
         ["omitted ID --start -1", uConvFull, ["transcript", "export", "--user-export", uFixedDir, "--start", "-1"]],
         ["omitted ID protected outDir", uConvFull, ["transcript", "export", "--user-export", path.join(tempHome, ".gemini", "config")]]
       ]) {
-        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: grantTarget, mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: grantTarget, mode: "open", requestDigest: defUserExportDigest });
         assert.notEqual(runCli(args, { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0, `${label} must fail`);
         assert.equal(countUGrants(), 0, `${label} must clean up its user-export grant`);
       }
@@ -5647,13 +5648,306 @@ try {
         assert.equal(wrongGrantRes.isError, true, "sanitized 'export' grant must not authorize 'user-export'");
         clearUGrants();
         // Proper "user-export" grant succeeds under active parent policy
-        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: defUserExportDigest });
         const okGrantRes = await exportReadableTranscriptToDir({ conversationIds: [uConvFull], outDir: uOutDir });
         assert.equal(okGrantRes.isError, undefined, okGrantRes.error);
         assert.equal(okGrantRes.exportedCount, 1);
       } finally {
         clearUGrants();
         manageTranscriptAccessPolicy({ _testAuthorizedOwner: uConvFull, reset: true });
+      }
+
+      // 20.6 Three-level --user-export detail system (--level 1|2|3), Markdown balancing, XML stripping, requestDigest binding & single-ID isFile()
+      const uConvLvl = "conv-uexp-levels-20";
+      const longUnclampedLine = "LONG_PROSE " + "word ".repeat(280) + "TAIL";
+      const longToolSum = `Check\n### FakeHeading \`tick\` ${pngBase64} ` + "z".repeat(220);
+      writeU(uConvLvl, "transcript_full.jsonl", [
+        {
+          step_index: 0,
+          type: "USER_INPUT",
+          content: "<ADDITIONAL_METADATA>\ntz: UTC\n</ADDITIONAL_METADATA>\n<USER_REQUEST>\nHello world\n```xml\n<USER_REQUEST>KEEP_FENCED_TAG</USER_REQUEST>\n<ADDITIONAL_METADATA>KEEP_FENCED_META</ADDITIONAL_METADATA>\n```\nAfter fence\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>mode=fast</USER_SETTINGS_CHANGE>"
+        },
+        { step_index: 1, type: "USER_INPUT", content: "<USER_SETTINGS_CHANGE>standalone setting</USER_SETTINGS_CHANGE>" },
+        { step_index: 2, type: "SYSTEM_MESSAGE", content: "SYS_MSG_MARKER" },
+        { step_index: 3, type: "CHECKPOINT", content: "CHECKPOINT_MARKER" },
+        {
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          content: "",
+          tool_calls: [
+            { name: "run_command", args: { CommandLine: "rmSync(`.`)", toolSummary: longToolSum, SecretArg: "SECRET_FULL_ARG" } },
+            { name: "read_file", args: "{\"Path\":\"/tmp/a\",\"toolSummary\":\"Read string arg\"}" }
+          ]
+        },
+        { step_index: 5, type: "PLANNER_RESPONSE", content: "", thinking: "THINKING_ONLY_STEP\n```python\nunclosed_in_thinking()" },
+        { step_index: 6, type: "PLANNER_RESPONSE", content: `Prose reply ${longUnclampedLine}\n \`\`\`bash\nunclosed one-space diff` },
+        { step_index: 7, type: "SUBAGENT_RESPONSE", content: "SUBAGENT_REPLY_MARKER" },
+        { step_index: 8, type: "GENERIC", content: "ORDINARY_GENERIC_BODY\n```js\nconst a = 1;\n```" },
+        { step_index: 9, type: "TOOL_RESULT", content: "ORDINARY_TOOL_RESULT_BODY" },
+        { step_index: 10, type: "VIEW_FILE", content: "ORDINARY_VIEW_FILE_BODY" },
+        { step_index: 11, type: "GENERIC", content: "ERR_GENERIC_BODY\n```sh\necho fail\n```", error: "BOOM_GENERIC" },
+        { step_index: 12, type: "TOOL_RESULT", content: "ERR_TOOL_RESULT_BODY", status: "ERROR" },
+        { step_index: 13, type: "VIEW_FILE", content: "ERR_VIEW_FILE_BODY", isError: true },
+        { step_index: 14, type: "CUSTOM_FUTURE_EVENT", content: "FUTURE_EVENT_MARKER" },
+        {
+          step_index: 15,
+          type: "PLANNER_RESPONSE",
+          content: [
+            "Tab code:\n\t```not_a_fence",
+            "Inline spans: `` `<!--` `` and `\\` and `a` end.",
+            "Abrupt: <!--> and <!---> done.",
+            "Comment wrapping fence:\n<!--\n```bash\nnot opened\n-->",
+            "> ```bash\n> quoted unclosed fence",
+            "Stray tick ` before <!-- UNCLOSED_COMMENT_MARKER"
+          ].join("\n\n")
+        },
+        { step_index: 16, type: "PLANNER_RESPONSE", content: "Tilde fence:\n~~~ruby\nputs 1" },
+        { step_index: 17, type: "PLANNER_RESPONSE", content: "Four-tick fence:\n````md\n```\nnot closed" },
+        { step_index: 18, type: "PLANNER_RESPONSE", content: "See `code\n```bash\nstill in fence`" }
+      ]);
+      const lvlFile = path.join(uOutDir, `${uConvLvl}.md`);
+      try {
+        // Level 1 without thinking
+        const l1Res = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--level", "1", "--json"]);
+        assert.equal(l1Res.status, 0, l1Res.stderr);
+        const l1Json = JSON.parse(l1Res.stdout);
+        assert.equal(l1Json.level, 1);
+        assert.equal(l1Json.levelName, "Conversation");
+        assert.equal(l1Json.files[0].level, 1);
+        assert.equal(l1Json.files[0].levelName, "Conversation");
+        assert.equal(l1Json.files[0].exportedSteps, 7, "L1 must retain steps 0,6,7,15,16,17,18");
+        assert.equal(l1Json.files[0].omittedSteps, 12, "L1 must omit 12 steps (including empty stripped USER_INPUT, tool-only & thinking-only PLANNER_RESPONSE)");
+        const l1Md = fs.readFileSync(lvlFile, "utf8");
+        assert.ok(l1Md.includes("- Detail Level: 1 (Conversation)"));
+        assert.ok(l1Md.includes("- Include Thinking: no"));
+        assert.ok(l1Md.includes("Hello world") && l1Md.includes("After fence"));
+        assert.ok(l1Md.includes("<USER_REQUEST>KEEP_FENCED_TAG</USER_REQUEST>") && l1Md.includes("<ADDITIONAL_METADATA>KEEP_FENCED_META</ADDITIONAL_METADATA>"), "must preserve literal XML tags inside fenced code blocks");
+        assert.ok(!l1Md.includes("tz: UTC") && !l1Md.includes("mode=fast") && !l1Md.includes("standalone setting"), "must strip outer XML metadata/settings wrappers");
+        assert.ok(!l1Md.includes("### [Step 1 |"), "standalone stripped USER_SETTINGS_CHANGE must be omitted");
+        assert.ok(!l1Md.includes("### [Step 4 |") && !l1Md.includes("### [Step 5 |"), "tool-only and thinking-only planner steps must be omitted at L1 without thinking");
+        assert.ok(l1Md.includes(longUnclampedLine) && !l1Md.includes("[line clamped]"), "L1 must NOT clamp lines at 1000 chars");
+        assert.ok(l1Md.includes("SUBAGENT_REPLY_MARKER"));
+        for (const absent of ["SYS_MSG_MARKER", "CHECKPOINT_MARKER", "ORDINARY_GENERIC_BODY", "ORDINARY_TOOL_RESULT_BODY", "ORDINARY_VIEW_FILE_BODY", "ERR_GENERIC_BODY", "ERR_TOOL_RESULT_BODY", "ERR_VIEW_FILE_BODY", "FUTURE_EVENT_MARKER", "SECRET_FULL_ARG", "Tool Calls", "Tool Activity"]) {
+          assert.ok(!l1Md.includes(absent), `L1 must omit '${absent}'`);
+        }
+        // Markdown balancing assertions on L1 output
+        assert.ok(l1Md.includes("unclosed one-space diff\n```\n\n---\n\n### [Step 7 |"), "1-space-indented unclosed ```bash must close before next step heading");
+        assert.ok(!l1Md.includes("\t```not_a_fence\n```"), "leading tab fence must NOT open a fenced code block");
+        assert.ok(l1Md.includes("UNCLOSED_COMMENT_MARKER\n-->\n\n---\n\n### [Step 16 |"), "unclosed HTML comment after stray backtick must auto-close with --> before next heading");
+        assert.ok(!l1Md.includes("> quoted unclosed fence\n```"), "blockquote fence must NOT emit col-0 closing fence");
+        assert.ok(l1Md.includes("puts 1\n~~~\n\n---\n\n### [Step 17 |"), "unclosed ~~~ tilde fence must close with ~~~");
+        assert.ok(l1Md.includes("not closed\n````\n\n---\n\n### [Step 18 |"), "unclosed 4-backtick fence must close with 4 backticks");
+        assert.ok(l1Md.includes("still in fence`\n```\n\n---"), "CommonMark §4.5 fence interrupting an open inline backtick span must still close");
+
+        // Verify balanced comment/inline/abrupt block alone adds NO trailing fence or -->
+        const uConvBal = "conv-uexp-bal-20";
+        writeU(uConvBal, "transcript_full.jsonl", [
+          { step_index: 0, type: "PLANNER_RESPONSE", content: "Inline `` `<!--` `` and `` \\`<!-- `` and <!--> and <!--->\n\n<!--\n```bash\nsuppressed\n-->\n\n> ```js\n> quoted" }
+        ]);
+        try {
+          assert.equal(runCli(["transcript", "export", uConvBal, "--user-export", uOutDir, "--level", "1"]).status, 0);
+          const balMd = fs.readFileSync(path.join(uOutDir, `${uConvBal}.md`), "utf8");
+          assert.ok(balMd.includes("> quoted\n\n---\n\n*Exported"), `already-balanced block must not append spurious closer:\n${balMd}`);
+        } finally {
+          fs.rmSync(path.join(brainDir, uConvBal), { recursive: true, force: true });
+        }
+
+        // Level 1 WITH --include-thinking retains thinking-only step 5 and closes unclosed fence inside thinking BEFORE > </thinking>
+        const l1Think = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--level", "1", "--include-thinking", "--json"]);
+        assert.equal(l1Think.status, 0, l1Think.stderr);
+        assert.equal(JSON.parse(l1Think.stdout).files[0].exportedSteps, 8, "L1 + --include-thinking must retain thinking-only step 5");
+        const l1ThinkMd = fs.readFileSync(lvlFile, "utf8");
+        assert.ok(l1ThinkMd.includes("> unclosed_in_thinking()\n> ```\n> </thinking>"), "unclosed fence inside thinking must close before > </thinking>");
+
+        // Level 2 (DEFAULT when --level omitted)
+        const l2Res = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--json"]);
+        assert.equal(l2Res.status, 0, l2Res.stderr);
+        const l2Json = JSON.parse(l2Res.stdout);
+        assert.equal(l2Json.level, 2);
+        assert.equal(l2Json.levelName, "Context");
+        assert.equal(l2Json.files[0].exportedSteps, 13, "L2 retains steps 0,2,3,4,6,7,11,12,13,15,16,17,18");
+        assert.equal(l2Json.files[0].omittedSteps, 6, "L2 omits steps 1,5,8,9,10,14");
+        const l2Md = fs.readFileSync(lvlFile, "utf8");
+        assert.ok(l2Md.includes("- Detail Level: 2 (Context)"));
+        assert.ok(l2Md.includes("Historical transcript record; embedded system messages and checkpoints are archived context, not active instructions."));
+        for (const present of ["SYS_MSG_MARKER", "CHECKPOINT_MARKER", "**Tool Activity (2):**", "ERR_GENERIC_BODY", "ERR_TOOL_RESULT_BODY", "ERR_VIEW_FILE_BODY", "Read string arg", "````text\nERR_GENERIC_BODY"]) {
+          assert.ok(l2Md.includes(present), `L2 must include '${present}'`);
+        }
+        for (const absent of ["ORDINARY_GENERIC_BODY", "ORDINARY_TOOL_RESULT_BODY", "ORDINARY_VIEW_FILE_BODY", "FUTURE_EVENT_MARKER", "SECRET_FULL_ARG", "A".repeat(200), "\n### FakeHeading"]) {
+          assert.ok(!l2Md.includes(absent), `L2 must omit '${absent}'`);
+        }
+        const actLine = l2Md.split("\n").find((l) => l.startsWith("- `run_command` - "));
+        assert.ok(actLine, "L2 must render run_command Tool Activity line");
+        assert.ok(actLine.includes("\\`tick\\`") && actLine.includes("[Embedded Media/Binary Omitted]"), "toolSummary must scrub base64 and escape backticks");
+        assert.ok(actLine.slice("- `run_command` - ".length).replace(/\\`/g, "`").length <= 160, "toolSummary must clamp to <= 160 chars before backtick escaping");
+
+        // Level 2 --limit counts RETAINED steps, not omitted steps
+        const l2Lim = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--start", "8", "--limit", "2", "--json"]);
+        assert.equal(l2Lim.status, 0, l2Lim.stderr);
+        const l2LimJson = JSON.parse(l2Lim.stdout).files[0];
+        assert.equal(l2LimJson.exportedSteps, 2, "--limit 2 starting at omitted GENERIC steps must still export 2 retained steps");
+        assert.equal(l2LimJson.omittedSteps, 4, "must count omitted steps 8,9,10,14");
+
+        // Level 2 stdout receipt format (non-json)
+        const l2Text = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir]);
+        assert.equal(l2Text.status, 0, l2Text.stderr);
+        assert.match(l2Text.stdout, /level 2: Context, 13 step\(s\), 6 omitted/);
+
+        // Level 3 preserves everything raw (XML wrappers, future event, full args w/ CommonMark inline code padding, dynamic outer fence)
+        const l3Res = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--level", "3", "--json"]);
+        assert.equal(l3Res.status, 0, l3Res.stderr);
+        assert.equal(JSON.parse(l3Res.stdout).files[0].exportedSteps, 19);
+        assert.equal(JSON.parse(l3Res.stdout).files[0].omittedSteps, 0);
+        const l3Md = fs.readFileSync(lvlFile, "utf8");
+        assert.ok(l3Md.includes("<ADDITIONAL_METADATA>") && l3Md.includes("FUTURE_EVENT_MARKER") && l3Md.includes("SECRET_FULL_ARG"));
+        assert.ok(l3Md.includes("````text\nORDINARY_GENERIC_BODY"), "L3 raw GENERIC with triple backticks must wrap in 4-backtick dynamic fence");
+        assert.ok(l3Md.includes("``run_command("), "tool call args containing backtick (rmSync(`.`)) must use >=2-backtick inline code span");
+
+        // CommonMark §6.1 inline code padding check via formatTranscriptItem
+        const backtickFmt = formatTranscriptItem({ step_index: 0, type: "PLANNER_RESPONSE", tool_calls: [{ name: "fn", args: { a: "rmSync(`.`)" } }] });
+        assert.ok(backtickFmt.includes("``fn("), `expected doubled backticks in: ${backtickFmt}`);
+
+        // Invalid --level values, sanitized conflict, and empty/comma-only --id
+        for (const badLvl of ["0", "4", "01", "1.5", "context", ""]) {
+          const r = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--level", badLvl]);
+          assert.notEqual(r.status, 0, `invalid --level '${badLvl}' must fail`);
+          assert.match(r.stderr, /Invalid '--level'/);
+        }
+        assert.equal((await exportReadableTranscriptToDir({ conversationIds: [uConvLvl], outDir: uOutDir, level: "2" })).isError, true, "direct JS API must reject string level '2'");
+        const sanLvl = runCli(["transcript", "export", uConvLvl, "--sanitized", "--level", "2"]);
+        assert.notEqual(sanLvl.status, 0, "--level with --sanitized must fail");
+        assert.match(sanLvl.stderr, /only supported with '--user-export \[dir\]'/);
+        for (const badIdArgs of [
+          ["transcript", "export", "--id", ",", "--user-export", uOutDir],
+          ["transcript", "export", "--id", "", "--user-export", uOutDir],
+          ["transcript", "export", ",", "--user-export", uOutDir]
+        ]) {
+          const r = runCli(badIdArgs);
+          assert.notEqual(r.status, 0, `empty/comma --id must fail: ${badIdArgs.join(" ")}`);
+          assert.match(r.stderr, /non-empty conversation ID/i);
+        }
+
+        // Grant requestDigest binding: level 1 grant rejected for level 2, level 3, thinking, start/end/limit; accepted for exact match
+        const l1Digest = computeUserExportRequestDigest({ level: 1, includeThinking: false });
+        for (const [label, args] of [
+          ["level 3", ["transcript", "export", uConvFull, "--user-export", "--level", "3"]],
+          ["level 2 default", ["transcript", "export", uConvFull, "--user-export"]],
+          ["include-thinking", ["transcript", "export", uConvFull, "--user-export", "--level", "1", "--include-thinking"]],
+          ["different start", ["transcript", "export", uConvFull, "--user-export", "--level", "1", "--start", "1"]],
+          ["different end", ["transcript", "export", uConvFull, "--user-export", "--level", "1", "--end", "1"]],
+          ["different limit", ["transcript", "export", uConvFull, "--user-export", "--level", "1", "--limit", "1"]]
+        ]) {
+          clearUGrants();
+          recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: l1Digest });
+          const r = runCli(args, { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+          assert.notEqual(r.status, 0, `mismatched requestDigest (${label}) must fail`);
+          assert.match(r.stderr, /parameter mismatch/i, `${label} stderr: ${r.stderr}`);
+        }
+        // Legacy/forged grant without requestDigest must also fail closed
+        clearUGrants();
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+        assert.notEqual(runCli(["transcript", "export", uConvFull, "--user-export", "--level", "1"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
+        // Exact match succeeds and consumes grant
+        clearUGrants();
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: l1Digest });
+        const matchRes = runCli(["transcript", "export", uConvFull, "--user-export", "--level", "1"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+        assert.equal(matchRes.status, 0, matchRes.stderr);
+        assert.equal(countUGrants(), 0);
+
+        // PRE_PARSE_EXPORT_SKIP_VALS: --user-export --level 2 --bogus must NOT parse "2" as targetConvId during grant cleanup
+        clearUGrants();
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open", requestDigest: defUserExportDigest });
+        assert.notEqual(runCli(["transcript", "export", "--user-export", "--level", "2", "--bogus"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
+        assert.equal(countUGrants(), 0, "PRE_PARSE_EXPORT_SKIP_VALS must skip --level value '2' so grant cleans up cleanly");
+
+        // Single-ID and multi-ID directory logs fail cleanly instead of raw EISDIR
+        const uConvDirLog = "conv-uexp-dir-log-20";
+        fs.mkdirSync(path.join(brainDir, uConvDirLog, ".system_generated", "logs", "transcript_full.jsonl"), { recursive: true });
+        try {
+          const dirRes = runCli(["transcript", "export", uConvDirLog, "--user-export", uOutDir]);
+          assert.notEqual(dirRes.status, 0, "directory transcript_full.jsonl must fail");
+          assert.match(dirRes.stderr, /not a regular file/i);
+          assert.doesNotMatch(dirRes.stderr, /EISDIR/);
+          const multiDirRes = runCli(["transcript", "export", "--id", `${uConvFull},${uConvDirLog}`, "--user-export", uOutDir]);
+          assert.notEqual(multiDirRes.status, 0, "multi-ID directory log must fail");
+          assert.match(multiDirRes.stderr, /not a regular file/i);
+          assert.doesNotMatch(multiDirRes.stderr, /EISDIR/);
+        } finally {
+          fs.rmSync(path.join(brainDir, uConvDirLog), { recursive: true, force: true });
+        }
+
+        // queryTranscript regression: default query/grep still renders Tool Calls on ASSISTANT steps (incl. tool-only & prose+tool matches)
+        const qKeepTools = await queryTranscript({ conversationId: uConvLvl, query: "SECRET_FULL_ARG" });
+        assert.ok(qKeepTools.text.includes("**Tool Calls (2):**"), `queryTranscript must preserve ASSISTANT Tool Calls: ${qKeepTools.text}`);
+        const qProseFile = path.join(uTmp, "q-prose-tools.jsonl");
+        fs.writeFileSync(qProseFile, JSON.stringify({ step_index: 0, type: "PLANNER_RESPONSE", content: "Running verification now.", tool_calls: [{ name: "run_command", args: { CommandLine: "echo ok" } }] }) + "\n");
+        const qKeepProseTools = await queryTranscript({ filePath: qProseFile, query: "Running verification now.", allowExternalPaths: true });
+        assert.ok(qKeepProseTools.text.includes("**Tool Calls (1):**"), `queryTranscript --file must preserve ASSISTANT Tool Calls: ${qKeepProseTools.text}`);
+
+        // --parent and multi: requestDigest mismatch fails closed, burns tampered same-target grant, leaves unrelated grants intact, and succeeds on exact match
+        const multiKey = `multi:${[uConvFull, uConvChild1].sort().join(",")}`;
+        for (const [label, targetKey, badArgs, okArgs, otherTargetArgs] of [
+          ["parent", `parent:${uConvFull}`, ["transcript", "export", "--parent", uConvFull, "--user-export", "--level", "3"], ["transcript", "export", "--parent", uConvFull, "--user-export", "--level", "1"], ["transcript", "export", "--parent", uConvChild1, "--user-export", "--level", "1"]],
+          ["multi", multiKey, ["transcript", "export", "--id", `${uConvFull},${uConvChild1}`, "--user-export", "--level", "3"], ["transcript", "export", "--id", `${uConvFull},${uConvChild1}`, "--user-export", "--level", "1"], ["transcript", "export", "--id", `${uConvFull},${uConvChild2}`, "--user-export", "--level", "1"]]
+        ]) {
+          clearUGrants();
+          recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: targetKey, mode: "open", requestDigest: l1Digest });
+          const wrongTgt = runCli(otherTargetArgs, { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+          assert.notEqual(wrongTgt.status, 0, `${label} wrong target must fail`);
+          assert.equal(countUGrants(), 1, `${label} wrong target must NOT consume unrelated grant`);
+          const mis = runCli(badArgs, { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+          assert.notEqual(mis.status, 0, `${label} digest mismatch must fail`);
+          assert.match(mis.stderr, /parameter mismatch/i, `${label} stderr: ${mis.stderr}`);
+          assert.equal(countUGrants(), 0, `${label} digest mismatch must revoke tampered same-target grant`);
+          recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: targetKey, mode: "open", requestDigest: l1Digest });
+          const ok = runCli(okArgs, { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+          assert.equal(ok.status, 0, `${label} matching digest must succeed: ${ok.stderr}`);
+          assert.equal(countUGrants(), 0);
+        }
+
+        // CommonMark Type 2 <!-- / indented-code balancing, inline XML preservation, Tool Activity edge cases & linear-time ReDoS checks
+        const uConvEdge = "conv-uexp-edge-20";
+        writeU(uConvEdge, "transcript_full.jsonl", [
+          { step_index: 0, type: "PLANNER_RESPONSE", content: "`foo\n<!-- UNCLOSED_TYPE2\n```bash\necho `\n```" },
+          { step_index: 1, type: "PLANNER_RESPONSE", content: "`foo <!-- UNCLOSED_INLINE\n```bash\necho `" },
+          { step_index: 2, type: "PLANNER_RESPONSE", content: "Intro:\n\n    <!-- INDENTED_CODE\n\n```bash\nUNCLOSED_AFTER_4SP" },
+          { step_index: 3, type: "PLANNER_RESPONSE", content: "Intro:\n\n\t<!-- TAB_CODE\n\n```bash\nUNCLOSED_AFTER_TAB" },
+          { step_index: 4, type: "PLANNER_RESPONSE", content: "<!-- ok -->\n    <!-- INDENTED_AFTER_BLK\n\n```bash\nUNCLOSED_AFTER_BLK" },
+          { step_index: 5, type: "PLANNER_RESPONSE", content: "", tool_calls: [
+            { name: "run_command", args: { toolSummary: "Check \\`literal` and C:\\foo" } },
+            { name: "read_file", args: "{\"\\u0074oolSummary\":\"Unicode summary\"}" },
+            { name: "   ", args: { toolSummary: "Blank name" } }
+          ] },
+          { step_index: 6, type: "USER_INPUT", content: "<USER_REQUEST>\nKeep inline `<USER_REQUEST>INLINE_KEEP</USER_REQUEST>` and `<ADDITIONAL_METADATA>META_KEEP</ADDITIONAL_METADATA>`\n</USER_REQUEST>" },
+          { step_index: 7, type: "USER_INPUT", content: "Explain `<USER_REQUEST>STANDALONE</USER_REQUEST>` and <USER_REQUEST> prose </USER_REQUEST> tags" },
+          { step_index: 8, type: "USER_INPUT", content: "<USER_REQUEST>" + " ".repeat(12000) },
+          { step_index: 9, type: "USER_INPUT", content: "<USER_REQUEST>\n".repeat(4000) }
+        ]);
+        try {
+          const tEdge = Date.now();
+          const edgeRes = runCli(["transcript", "export", uConvEdge, "--user-export", uOutDir, "--level", "2"]);
+          assert.equal(edgeRes.status, 0, edgeRes.stderr);
+          assert.ok(Date.now() - tEdge < 5000, `XML wrapper stripping must stay linear-time (took ${Date.now() - tEdge}ms)`);
+          const edgeMd = fs.readFileSync(path.join(uOutDir, `${uConvEdge}.md`), "utf8");
+          const stepBlock = (n) => (edgeMd.match(new RegExp(`### \\[Step ${n} \\|[\\s\\S]*?(?=\\n\\n---\\n\\n)`)) || [""])[0];
+          assert.ok(stepBlock(0).endsWith("\n-->"), `Type 2 <!-- must interrupt paragraph: ${stepBlock(0)}`);
+          assert.ok(stepBlock(1).endsWith("\n```"), `fence must interrupt inline <!--: ${stepBlock(1)}`);
+          assert.ok(stepBlock(2).endsWith("\n```"), `4-space indented <!-- must not suppress real fence: ${stepBlock(2)}`);
+          assert.ok(stepBlock(3).endsWith("\n```"), `tab indented <!-- must not suppress real fence: ${stepBlock(3)}`);
+          assert.ok(stepBlock(4).endsWith("\n```"), `indented <!-- right after single-line Type 2 block must not suppress real fence: ${stepBlock(4)}`);
+          assert.ok(stepBlock(5).includes("Check \\\\\\`literal\\` and C:\\foo"), `backslash before backtick must stay escaped: ${stepBlock(5)}`);
+          assert.ok(stepBlock(5).includes("- `read_file` - Unicode summary"), `unicode-escaped toolSummary must parse: ${stepBlock(5)}`);
+          assert.ok(stepBlock(5).includes("- `unknown_tool` - Blank name"), `whitespace tool name must fall back: ${stepBlock(5)}`);
+          assert.ok(stepBlock(6).includes("Keep inline `<USER_REQUEST>INLINE_KEEP</USER_REQUEST>` and `<ADDITIONAL_METADATA>META_KEEP</ADDITIONAL_METADATA>`") && !stepBlock(6).endsWith("</USER_REQUEST>"), `inline XML inside outer wrapper must stay intact: ${stepBlock(6)}`);
+          assert.ok(stepBlock(7).includes("Explain `<USER_REQUEST>STANDALONE</USER_REQUEST>` and <USER_REQUEST> prose </USER_REQUEST> tags"), `prose/inline XML tags must stay intact: ${stepBlock(7)}`);
+          const tInline = Date.now();
+          const bigSpan = formatTranscriptItem({ step_index: 0, type: "PLANNER_RESPONSE", tool_calls: [{ name: " " + "a".repeat(20000), args: {} }] });
+          assert.ok(Date.now() - tInline < 500 && bigSpan.includes("a".repeat(100)), `formatInlineCode must stay linear-time (took ${Date.now() - tInline}ms)`);
+        } finally {
+          fs.rmSync(path.join(brainDir, uConvEdge), { recursive: true, force: true });
+        }
+      } finally {
+        fs.rmSync(path.join(brainDir, uConvLvl), { recursive: true, force: true });
       }
     } finally {
       clearUGrants();

@@ -17,11 +17,23 @@ Follow the always-loaded `rules/AGENTS.md` for routine read choices, batched edi
 
 | Workflow | Command / Rule |
 | --- | --- |
-| **Transcript `export`** | Sanitized index: `agy-context transcript export [--id <u1,u2> \| --parent <id>] --sanitized [--full \| --out <path>] [--json]`; user-only full Markdown (only when explicitly requested by the user; requires pre-created `~/.gemini/transcripts` in chat, prompts via `force_ask`, hard-denied for children and direct mutations): `agy-context transcript export [<id> \| --parent <id>] --user-export [dir] [--include-thinking]` |
+| **Transcript `export`** | Sanitized index: `agy-context transcript export [--id <u1,u2> \| --parent <id>] --sanitized [--full \| --out <path>] [--json]`; user-only readable Markdown (only when explicitly requested by the user; default `--level 2`, requires pre-created `~/.gemini/transcripts` in chat, prompts via `force_ask`, hard-denied for children and direct mutations): `agy-context transcript export [<id> \| --parent <id>] --user-export [dir] [--level 1\|2\|3] [--include-thinking]` |
 | **Transcript `access`** | `agy-context transcript access [status\|off\|on\|reset\|self-only] [--mode open\|allowlist\|self-only\|deny] [--allow <id,@roster*>] [--deny <...>] [--ttl <sec>]`; or first-line launch directive `[agy-transcript-access: deny\|self-only\|allow]` |
 | **Opt-in watchdogs & remote CI** | Default local tasks use Pure Yield (no `schedule`). For unattended `/goal` or hang-prone jobs, bind `TimerCondition="<convId>/task-X"` (`45-60s` quick/hang-risk, `120-180s` test suites/builds, `300-600s` E2E/Docker; hard floor `30s -> 75s -> 188s -> 469s -> 600s`). Direct subagents: `TimerCondition="<subagentConvId>"` (`180s -> 450s -> 600s`). Remote CI (`gh pr checks`/`gh run list`): `schedule >= 30s` (no `--watch`). |
 | **RTK & config flags** | `AGY_RTK_MODE=pregate\|off` (default `pregate`; explicit `rtk <cmd>` always works; precision tools & `--json`/`--porcelain` pass through). `AGY_DISABLE_BENCHMARK_GUARD=1` opts top-level sessions out of `benchmarks/`/`evaluation/` `force_ask`. |
 | **Setup / status / lifecycle** | `agy-context status [--json]`, `agy-context setup [--check] [--allow-degraded]`, `agy-context uninstall [--restore-backups]`, `agy-context restore-backups` (only run `uninstall`/`restore-backups` when explicitly asked) |
+
+## Choosing a `--user-export` Detail Level
+
+Pick `--level` from what the user asks for (combine `--include-thinking` independently when the user asks for reasoning):
+
+| User request | Flag | Contents |
+| --- | --- | --- |
+| "Export just our conversation" | `--level 1` | Dialogue only (`USER_INPUT` with XML boilerplate stripped, assistant prose, subagent responses); no tool calls or tool results |
+| "Export this session" / handoff | `--level 2` *(default)* | Dialogue plus system messages, checkpoints, error steps, and compact tool activity (`name` and `toolSummary` only) |
+| "Export everything, including tool results" | `--level 3` | Full raw transcript with complete tool arguments, tool outputs wrapped in dynamic code fences, and intact `USER_INPUT` XML wrappers |
+
+Note: Level 1 omits `SYSTEM_MESSAGE`, so subagent transcripts drop their initial task brief at Level 1. Use the default Level 2 to keep subagent task briefs.
 
 ## Detailed References (Read Only If Needed)
 

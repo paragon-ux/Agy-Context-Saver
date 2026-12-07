@@ -2,7 +2,7 @@
 
 ## Decision
 
-Lock in-chat `--user-export` to a single fixed, user-created directory (`<profileHome>/.gemini/transcripts`) with full agent mutation protection, restricted-child read blocking, `--out` refusal inside that directory, and a verified `+758` net production line diff (under a `<= +760` cap) against base commit `9f64e98`.
+Lock in-chat `--user-export` to a single fixed, user-created directory (`<profileHome>/.gemini/transcripts`) with full agent mutation protection, restricted-child read blocking, and `--out` refusal inside that directory. Commit `6a6eb73` landed the fixed-directory path lock at a verified `+758` net production line diff (under its `<= +760` cap) against base commit `9f64e98`. The follow-up detail-level and hardening change adds `--level 1|2|3` (default `2`: `Context`, with independent `--include-thinking`), SHA-256 `requestDigest` grant parameter binding, strict pre-prompt flag and target validation (including non-empty `--parent` child checks and canonical `node` path enforcement), `git` `--git-dir` / `--separate-git-dir` checks, CommonMark fence and HTML comment balancing, and Level 1/2 `USER_INPUT` XML wrapper stripping at `+154` incremental net production lines (`<= +155` cap vs `6a6eb73`), bringing the verified total to `+912` net production lines (`<= +913` cap vs `9f64e98`).
 
 ## Trade-Off Analysis
 
@@ -22,4 +22,5 @@ Lock in-chat `--user-export` to a single fixed, user-created directory (`<profil
 ## Rule of Thumb
 
 - Choose a protected config file (`<= +860` net production lines) only if users require custom, cross-drive, or cross-environment export folders directly from chat.
-- Choose the fixed `~/.gemini/transcripts` directory with full mutation and restricted-child read protection (`<= +760` net production lines, `+758` verified) when one predictable export folder in chat is sufficient and minimal code surface is the priority.
+- **Rule update for detail levels and grant binding:** The follow-up keeps the same single fixed directory and adds `<= +155` incremental net production lines (`+154` verified vs `6a6eb73`; `+912` verified total `<= +913` vs `9f64e98`) without creating a config file or widening the destination surface.
+- Choose the fixed `~/.gemini/transcripts` directory with full mutation and restricted-child read protection (`+758` verified at `6a6eb73` under `<= +760`; `+912` verified total with detail levels, `requestDigest` binding, pre-prompt validation, and Markdown balancing under `<= +913`) when one predictable export folder in chat is sufficient and minimal code surface is the priority.

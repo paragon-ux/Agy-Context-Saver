@@ -34,7 +34,7 @@ import {
   recordTranscriptHookGrant,
   isTopLevelUnrestrictedSession,
   isSafeSessionId,
-  parseAnalyzeArgs
+  parseAnalyzeArgs, computeUserExportRequestDigest, inspectTranscriptLineageFromFile, planUserExportFiles
 } from "../../lib/access-policy.mjs";
 import {
   HOOK_REPO_ROOT,
@@ -1172,20 +1172,27 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
       if (verb === "xargs") nestedScripts.push(...extractXargsScripts(tokens, cmdIdx, segments, segIdx, cmdCwds));
       if (verb === "git") {
         const gArgs = stripRedirTokens(tokens, cmdIdx + 1).map((t) => t.value);
-        let gi = 0, gCwd = cmdCwd;
+        let gi = 0, gCwd = cmdCwd; const extraGitTargets = [];
         while (gi < gArgs.length && gArgs[gi].startsWith("-")) {
           if (gArgs[gi] === "-C" && gi + 1 < gArgs.length) gCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(gArgs[++gi])), gCwd) || gCwd;
           else if (gArgs[gi].startsWith("-C") && gArgs[gi].length > 2) gCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(gArgs[gi].slice(2))), gCwd) || gCwd;
+          else if (gArgs[gi] === "--git-dir" && gi + 1 < gArgs.length) extraGitTargets.push(gArgs[++gi]);
+          else if (gArgs[gi].startsWith("--git-dir=")) extraGitTargets.push(gArgs[gi].slice(10));
           else if (GIT_GLOBAL_VALUE_FLAGS.has(gArgs[gi])) gi++;
           gi++;
         }
         const gSub = gArgs[gi]?.toLowerCase();
         if (gSub === "clone" || gSub === "init") {
-          const skip = wordSet("-b --branch -o --origin --depth -j --jobs -c --config --reference --template --separate-git-dir --filter --shallow-since --shallow-exclude");
-          const pos = [];
-          for (let k = gi + 1; k < gArgs.length; k++) { if (skip.has(gArgs[k])) { k++; continue; } if (!gArgs[k].startsWith("-")) pos.push(gArgs[k]); }
+          const skip = wordSet("-b --branch -o --origin --depth -j --jobs -c --config --reference --template --filter --shallow-since --shallow-exclude"), pos = [];
+          for (let k = gi + 1; k < gArgs.length; k++) {
+            if (gArgs[k] === "--separate-git-dir" && k + 1 < gArgs.length) extraGitTargets.push(gArgs[++k]);
+            else if (gArgs[k].startsWith("--separate-git-dir=")) extraGitTargets.push(gArgs[k].slice(19));
+            else if (skip.has(gArgs[k])) k++;
+            else if (gArgs[k] === "--") { pos.push(...gArgs.slice(k + 1)); break; }
+            else if (!gArgs[k].startsWith("-")) pos.push(gArgs[k]);
+          }
           const target = gSub === "clone" ? (pos.length >= 2 ? pos.at(-1) : (pos[0] ? path.basename(pos[0].replace(/\/+$/, ""), ".git") : ".")) : (pos[0] || ".");
-          ueChecks.push({ tok: target, includeAncestors: false, cwds: [...new Set([gCwd, ...cwdState.stickyCwds])] });
+          for (const tok of [target, ...extraGitTargets]) ueChecks.push({ tok, includeAncestors: false, cwds: [...new Set([gCwd, ...cwdState.stickyCwds])] });
         }
       }
       if (!OBVIOUS_MUTATION_VERBS.has(verb)) continue;
@@ -1302,8 +1309,9 @@ function parseAgyContextTranscriptTokens(tokens, cwd = "") {
   if (subOffset === -1) return null;
   const subcommand = tokens[subOffset] !== undefined ? String(tokens[subOffset]).trim() : "help";
   const isAnalyzeSub = subcommand === "analyze";
-  if (isAnalyzeSub && cmd0 === "node" && subOffset >= 2) {
-    invalidBinaryPath = !isAllowedAgyContextScriptPath(tokens[subOffset - 2], cwd, true);
+  const isUserExportSub = (subcommand === "export" || subcommand === "dump") && tokens.slice(subOffset + 1).some((t) => t === "--user-export" || t.startsWith("--user-export="));
+  if ((isAnalyzeSub || isUserExportSub) && (cmd0 === "node" ? subOffset >= 2 : tokens[0].replace(/\\/g, "/") === "bin/agy-context.mjs")) {
+    invalidBinaryPath = !isAllowedAgyContextScriptPath(tokens[cmd0 === "node" ? subOffset - 2 : 0], cwd, true);
   }
   const isReadSub = TRANSCRIPT_READ_SUBCOMMANDS.has(subcommand);
   const isHelpSub = TRANSCRIPT_HELP_SUBCOMMANDS.has(subcommand);
@@ -1356,8 +1364,9 @@ const TRANSCRIPT_VALUE_FLAGS = {
   step: new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]),
   health: new Set(["id", "parent", "file"]),
   list: new Set(["limit", "parent"]),
-  export: new Set(["id", "parent", "start", "end", "limit", "max-chars", "out", "output", "file", "user-export"])
+  export: new Set(["id", "parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file", "user-export"])
 };
+const USER_EXPORT_ALLOWED_FLAGS = wordSet("id parent start end limit file user-export level include-thinking json");
 const KNOWN_TRANSCRIPT_VALUE_FLAGS = new Set(Object.values(TRANSCRIPT_VALUE_FLAGS).flatMap((flags) => [...flags]));
 const TRANSCRIPT_VALUE_FAMILY = {
   grep: "query", search: "query", find: "query", tools: "query", outline: "query", summary: "query",
@@ -1394,20 +1403,24 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
   const opts = {}, idValues = [], outPaths = [], userExportEntries = [], currentSpans = [], positionals = [], seenFlags = new Set();
   const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
   const isCurrentTok = (v, multi = false) => { const p = (multi ? String(v).split(",") : [String(v)]).map((s) => s.trim()).filter(Boolean); return p.length > 0 && p.every((x) => x.toLowerCase() === "current"); };
-  let sanitized = false;
+  let sanitized = false, includeThinking = false, badFlag = "", hasEmptyIdTok = false;
   for (let i = 0; i < restTokens.length; i++) {
     const tok = restTokens[i];
+    if (tok === "--") { badFlag ||= tok; continue; }
     if (!tok.startsWith("-") || tok === "-") { positionals.push({ value: tok, detail: restDetailed?.[i] || null }); continue; }
     if (tok === "-h") { seenFlags.add("help"); continue; }
-    if (!tok.startsWith("--")) continue;
+    if (!tok.startsWith("--")) { badFlag ||= tok; continue; }
     const eq = tok.indexOf("=");
     const key = eq === -1 ? tok.slice(2) : tok.slice(2, eq);
     seenFlags.add(key);
-    if (key === "sanitized") {
-      sanitized = eq === -1 ? true : tok.slice(eq + 1) === "true";
+    if (key === "sanitized" || key === "include-thinking") {
+      const iv = eq === -1 ? null : tok.slice(eq + 1);
+      if (iv !== null && iv !== "true" && iv !== "false") badFlag ||= tok;
+      if (key === "sanitized") sanitized = iv === null ? true : iv === "true"; else includeThinking = iv === null ? true : iv === "true";
       continue;
     }
     if (!valueFlags.has(key)) {
+      if (eq !== -1 && (!key || (tok.slice(eq + 1) !== "true" && tok.slice(eq + 1) !== "false"))) badFlag ||= tok;
       if (!KNOWN_TRANSCRIPT_VALUE_FLAGS.has(key)) continue;
       const error = `Antigravity Execution Governance: Flag '--${key}' is not supported on 'agy-context transcript ${sub}'`;
       if ((family === "list" || family === "health") && (key === "out" || key === "output")) {
@@ -1431,11 +1444,11 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     }
     const valIdx = inline ? i : i + 1;
     const val = inline ? tok.slice(eq + 1) : (valIdx < restTokens.length ? restTokens[++i] : null);
-    if (val === null) continue;
+    if (val === null) { badFlag ||= `--${key}`; continue; }
     if (((key === "id" && isCurrentTok(val, isMultiCapable)) || (key === "parent" && isCurrentTok(val, false))) && restDetailed?.[flagIdx] && restDetailed?.[valIdx]) {
       currentSpans.push({ kind: key, start: restDetailed[flagIdx].start, end: restDetailed[valIdx].end });
     }
-    if (key === "id") String(val).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
+    if (key === "id") { const parts = String(val).split(",").map((s) => s.trim()).filter(Boolean); if (!parts.length) hasEmptyIdTok = true; else idValues.push(...parts); }
     if ((key === "out" || key === "output") && String(val).trim()) outPaths.push(String(val).trim());
     opts[key] = val;
   }
@@ -1462,7 +1475,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     const canTakeId = !isMultiCapable || (opts.parent === undefined && opts.file === undefined);
     if (opts.id === undefined && canTakeId && pos.length) {
       const idTok = takePosId();
-      if (isMultiCapable) String(idTok).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
+      if (isMultiCapable) { const parts = String(idTok).split(",").map((s) => s.trim()).filter(Boolean); if (!parts.length) hasEmptyIdTok = true; else idValues.push(...parts); }
       else idValues.push(idTok);
     }
   }
@@ -1473,7 +1486,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     targetId: isMultiCapable && uniqueIds.length === 1 ? uniqueIds[0] : (opts.id ? String(opts.id).trim() : null),
     targetIds: uniqueIds,
     targetParent: opts.parent !== undefined ? String(opts.parent).trim() : null,
-    outPaths, userExportEntries, seenFlags, currentSpans,
+    outPaths, userExportEntries, seenFlags, currentSpans, opts, badFlag, hasEmptyIdTok, includeThinking,
     explicitFile: opts.file ? String(opts.file).trim() : null,
     sanitized
   };
@@ -1579,7 +1592,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   for (let i = subOffset + 1; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok === "--file" || tok.startsWith("--file=")) {
-      const val = tok === "--file" ? tokens[++i] : tok.slice("--file=".length);
+      const val = String(tok === "--file" ? (tokens[++i] ?? "") : tok.slice("--file=".length)).trim();
       if (!val || hasDotDotTraversal(val) || !isContainedInAnyBrainDir(val, brainDirs, null, { cwd })) {
         return fail(`Antigravity Execution Governance: '--file' in 'agy-context transcript' must stay inside ${dirDesc} without '..' path traversal.`);
       }
@@ -1658,6 +1671,15 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       if (["help", "sanitized", "out", "output", "max-chars", "full"].some((f) => seenFlags.has(f))) {
         return fail("Antigravity Execution Governance: '--user-export' cannot be combined with '--help', '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
       }
+      const unknownFlag = [...seenFlags].find((f) => !USER_EXPORT_ALLOWED_FLAGS.has(f));
+      if (unknownFlag !== undefined || targetInfo.badFlag) return fail(`Antigravity Execution Governance: Unsupported or malformed flag '${targetInfo.badFlag || `--${unknownFlag}`}' on 'agy-context transcript export --user-export'.`);
+      if (targetInfo.hasEmptyIdTok) return fail("Antigravity Execution Governance: Flag '--id' must contain at least one non-empty conversation ID or 'current'.");
+      const rawLevel = targetInfo.opts.level === undefined ? "2" : String(targetInfo.opts.level);
+      if (rawLevel !== "1" && rawLevel !== "2" && rawLevel !== "3") return fail(`Antigravity Execution Governance: Invalid '--level' value '${targetInfo.opts.level}': expected 1 (Conversation), 2 (Context), or 3 (Full).`);
+      const level = Number(rawLevel);
+      const parseBound = (k, min) => { const r = targetInfo.opts[k]; if (r === undefined) return null; const n = String(r).trim() === "" ? NaN : Number(r); return Number.isFinite(n) && Number.isInteger(n) && n >= min ? n : NaN; };
+      const startVal = parseBound("start", 0), endVal = parseBound("end", 0), limitVal = parseBound("limit", 1);
+      if (Number.isNaN(startVal) || Number.isNaN(endVal) || Number.isNaN(limitVal) || (startVal !== null && endVal !== null && endVal < startVal)) return fail("Antigravity Execution Governance: Invalid '--start', '--end', or '--limit' value on 'agy-context transcript export --user-export'.");
       if (seenFlags.has("parent") && !targetInfo.targetParent) {
         return fail("Antigravity Execution Governance: Flag '--parent' must be a non-empty conversation ID or 'current'.");
       }
@@ -1691,15 +1713,61 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       }
       const tRes = resolveOpenTarget((msg) => fail(`Antigravity Execution Governance: ${msg}`, false));
       if (tRes.error) return tRes.error;
+      const isReg = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+      const checkLog = (p, dir, sDir) => { if (!fs.existsSync(p)) return null; const r = realOrNull(p); return r && isContainedInDir(r, dir) && isContainedInDir(r, sDir) && isReg(r) ? r : false; };
+      const plannedIds = [];
+      if (targetInfo.explicitFile) {
+        if (!/\.jsonl$/i.test(targetInfo.explicitFile)) return fail("Antigravity Execution Governance: Explicit '--file' transcript path must end with .jsonl.");
+        const cf = realOrNull(resolveHookPath(targetInfo.explicitFile, cwd));
+        if (!cf || !isReg(cf)) return fail("Antigravity Execution Governance: '--file' target is not an existing regular file.");
+        const sib = cf.endsWith("transcript.jsonl") ? cf.replace(/transcript\.jsonl$/, "transcript_full.jsonl") : "";
+        if (sib && fs.existsSync(sib)) {
+          const rs = realOrNull(sib), sd = rs && isContainedInAnyBrainDir(rs, brainDirs);
+          if (!sd || !isReg(rs) || extractConvId(rs, { strictBrainContainment: true, brainDir: sd }) !== tRes.resolvedTarget) return fail("Antigravity Execution Governance: Sibling 'transcript_full.jsonl' failed regular-file or conversation containment check.");
+        }
+        plannedIds.push(tRes.resolvedTarget);
+      } else if (targetInfo.targetParent) {
+        const parentId = tRes.injectParentId || targetInfo.targetParent;
+        if (!isSafeSessionId(parentId)) return fail(`Antigravity Execution Governance: Invalid '--parent' conversation ID '${parentId}'.`);
+        const byId = new Map();
+        for (const dir of brainDirs) {
+          let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+          for (const d of ents) {
+            if (!d.isDirectory() || d.isSymbolicLink()) continue;
+            const cDir = path.join(dir, d.name), lDir = path.join(cDir, ".system_generated", "logs"), cf = path.join(lDir, "transcript.jsonl");
+            const lp = checkLog(fs.existsSync(cf) ? cf : path.join(lDir, "transcript_full.jsonl"), dir, cDir);
+            if (lp) try { const m = fs.statSync(lp).mtimeMs; if (!byId.has(d.name) || m > byId.get(d.name).m) byId.set(d.name, { id: d.name, lp, m }); } catch {}
+          }
+        }
+        for (const it of [...byId.values()].sort((a, b) => b.m - a.m)) if (plannedIds.length < 500 && inspectTranscriptLineageFromFile(it.lp, { expectedPath: it.lp }).parentConvId === parentId) plannedIds.push(it.id);
+        if (!plannedIds.length) return fail(`Antigravity Execution Governance: No child conversations found for parent '${parentId}'.`);
+      } else {
+        const ids = targetInfo.targetIds.length > 1 ? targetInfo.targetIds : [tRes.resolvedTarget];
+        const names = ids.length > 1 ? ["transcript.jsonl", "transcript_full.jsonl"] : ["transcript_full.jsonl", "transcript.jsonl"];
+        for (const id of ids) {
+          if (!id || /[\0/\\]|\.\.|\.jsonl$/i.test(id)) return fail(`Antigravity Execution Governance: Invalid conversation ID '${id || ""}'.`);
+          let found = false;
+          for (const dir of brainDirs) {
+            const sDir = path.join(ids.length > 1 ? (realOrNull(dir) || path.resolve(dir)) : dir, id);
+            const [r1, r2] = names.map((fn) => checkLog(path.join(sDir, ".system_generated", "logs", fn), dir, sDir));
+            if (r1 === false || (!r1 && r2 === false)) return fail(`Antigravity Execution Governance: Invalid transcript path for '${id}': not a contained regular file.`);
+            if (r1 || r2) { found = true; if (ids.length === 1) break; }
+          }
+          if (!found) return fail(`Antigravity Execution Governance: Transcript not found for conversation '${id}'.`);
+          plannedIds.push(id);
+        }
+      }
+      try { planUserExportFiles(plannedIds, validatedOutDir); } catch (err) { return fail(`Antigravity Execution Governance: ${err.message}`); }
+      const requestDigest = computeUserExportRequestDigest({ level, includeThinking: Boolean(targetInfo.includeThinking), start: startVal, end: endVal, limit: limitVal });
       const targetDesc = tRes.resolvedTarget || convId || "current session";
       return allowResult({
-        subcommand: "user-export", forceAsk: true,
-        forceAskReason: `[USER TRANSCRIPT EXPORT] Export full human-readable Markdown transcript for '${targetDesc}' into '${validatedOutDir}'? Explicit user confirmation is required before writing unclamped conversation transcripts to disk.`,
+        subcommand: "user-export", forceAsk: true, requestDigest,
+        forceAskReason: `[USER TRANSCRIPT EXPORT] Export level ${level} (${["", "Conversation", "Context", "Full"][level]}, thinking: ${targetInfo.includeThinking ? "yes" : "no"}) readable Markdown transcript for '${targetDesc}' into '${validatedOutDir}'? Explicit user confirmation is required before writing conversation transcripts to disk.`,
         targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId, injectParentId: tRes.injectParentId
       });
     }
-    if (isExport && seenFlags.has("include-thinking")) {
-      return fail("Antigravity Execution Governance: '--include-thinking' on 'agy-context transcript export' is only supported with '--user-export [dir]'.");
+    if (isExport && (seenFlags.has("include-thinking") || seenFlags.has("level"))) {
+      return fail(`Antigravity Execution Governance: '${seenFlags.has("include-thinking") ? "--include-thinking" : "--level"}' on 'agy-context transcript export' is only supported with '--user-export [dir]'.`);
     }
     if (isExport && !targetInfo.sanitized) {
       return fail("Antigravity Execution Governance: Flag '--sanitized' is required for 'agy-context transcript export' to enforce transcript isolation (raw transcript export is prohibited).");
@@ -2689,14 +2757,6 @@ export async function handleRunCommand(ctx) {
     if (protectedReason) respond({ decision: "deny", reason: buildProtectedShellReasonMessage(protectedReason, convId, ctx) });
   }
 
-  const mintGrant = (extra, failLabel) => {
-    const ok = recordTranscriptHookGrant({ callerConvId: convId, mode: agyTranscriptCheck.mode || "open", ...extra });
-    if (!ok && failLabel) respond({ decision: "deny", reason: `Antigravity Execution Governance: Unable to record authorization grant for '${failLabel}'.` });
-  };
-  if (agyTranscriptCheck.allowed && !agyTranscriptCheck.isAnalyze && (agyTranscriptCheck.needsReadGrant || agyTranscriptCheck.isAccessMutation)) {
-    mintGrant({ subcommand: agyTranscriptCheck.subcommand, targetConvId: agyTranscriptCheck.targetConvId || null, isMutation: Boolean(agyTranscriptCheck.isAccessMutation) }, agyTranscriptCheck.subcommand === "user-export" ? "agy-context transcript export --user-export" : "");
-  }
-
   // Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`)
   const { rtk } = resolveCachedHostEnv();
   const rtkMode = getAgyRtkMode();
@@ -2853,8 +2913,14 @@ export async function handleRunCommand(ctx) {
   if (effectiveCmd !== rawCmd) overwrite.CommandLine = effectiveCmd;
   if (!isDaemon && waitMs === undefined) overwrite.WaitMsBeforeAsync = Number(process.env.AGY_MAX_WAIT_MS) || 10000;
 
+  const mintGrant = (extra, failLabel) => {
+    const ok = recordTranscriptHookGrant({ callerConvId: convId, mode: agyTranscriptCheck.mode || "open", ...extra });
+    if (!ok && failLabel) respond({ decision: "deny", reason: `Antigravity Execution Governance: Unable to record authorization grant for '${failLabel}'.` });
+  };
   if (agyTranscriptCheck.allowed && agyTranscriptCheck.isAnalyze && agyTranscriptCheck.needsReadGrant) {
     mintGrant({ subcommand: "analyze", targetConvId: agyTranscriptCheck.targetConvId, requestDigest: agyTranscriptCheck.requestDigest }, "agy-context transcript analyze");
+  } else if (agyTranscriptCheck.allowed && (agyTranscriptCheck.needsReadGrant || agyTranscriptCheck.isAccessMutation)) {
+    mintGrant({ subcommand: agyTranscriptCheck.subcommand, targetConvId: agyTranscriptCheck.targetConvId || null, isMutation: Boolean(agyTranscriptCheck.isAccessMutation), ...(agyTranscriptCheck.subcommand === "user-export" ? { requestDigest: agyTranscriptCheck.requestDigest } : {}) }, agyTranscriptCheck.subcommand === "user-export" ? "agy-context transcript export --user-export" : "");
   }
 
   const isAsk = Boolean(agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk);
