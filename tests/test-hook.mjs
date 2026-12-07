@@ -6575,6 +6575,14 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
         assert.ok(res.reason.includes("(actual file: 100 lines, 45.1 KiB (46,081 bytes)). Exceeds 45 KiB"), `E1/E2 exact formatting expected, got: ${res.reason}`);
       }
 
+      // E2 macOS-style double ancestor symlink (/var -> /private/var above both alias-prof and real-prof)
+      const yVarLink = path.join(yTmp, "var-link");
+      fs.symlinkSync(yRealProfile, yVarLink, "dir");
+      const yVarOwn46081 = path.join(yVarLink, ".gemini", "antigravity", "brain", yChildDeny, ".system_generated", "steps", "2", "output.txt");
+      const yVarRes = runY({ conversationId: yChildDeny, toolCall: { name: "read_file", args: { Path: yVarOwn46081 } } });
+      assert.equal(yVarRes.decision, "deny", "E2: sibling ancestor symlink above brainDir must deny oversized read");
+      assert.ok(yVarRes.reason.includes("(actual file: 100 lines, 45.1 KiB (46,081 bytes)). Exceeds 45 KiB"), `E2 macOS-style ancestor symlink expected size metrics, got: ${yVarRes.reason}`);
+
       // E2: symlink AT <brainDir> & symlink-to-hardlink must emit generic isolation (no nlink/metrics)
       const symBrainProf = path.join(yTmp, "symbrain-prof");
       fs.mkdirSync(path.join(symBrainProf, ".gemini", "antigravity"), { recursive: true });

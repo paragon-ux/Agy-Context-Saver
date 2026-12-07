@@ -540,12 +540,12 @@ function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
     const validRawRoots = getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }).filter((r) => {
       try { return fs.lstatSync(r).isDirectory(); } catch { return false; }
     });
+    const canonRoots = new Set(validRawRoots.map(realOrNull).filter(Boolean));
     const expected = path.join(convId, ownRelativePath);
     const normEff = path.normalize(effective);
-    const opRoot = [...validRawRoots, ...validRawRoots.map(realOrNull).filter(Boolean)]
-      .map((r) => path.normalize(r))
-      .find((r) => path.relative(r, normEff) === expected);
-    if (!opRoot || fs.lstatSync(opRoot).isSymbolicLink()) return {};
+    const suffix = path.sep + expected;
+    const opRoot = normEff.endsWith(suffix) ? normEff.slice(0, -suffix.length) : "";
+    if (!opRoot || !fs.lstatSync(opRoot).isDirectory() || !canonRoots.has(realOrNull(opRoot))) return {};
     const parts = expected.split(path.sep).filter(Boolean);
     let cur = opRoot;
     let st = null;
@@ -555,7 +555,6 @@ function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
       if (st.isSymbolicLink() || (i === parts.length - 1 ? !st.isFile() : !st.isDirectory())) return {};
     }
     const canonical = realOrNull(normEff);
-    const canonRoots = new Set(validRawRoots.map(realOrNull).filter(Boolean));
     const matches = canonical ? [...canonRoots].filter((root) => path.relative(root, canonical) === expected) : [];
     if (matches.length !== 1) return {};
     return st.nlink === 1 ? { validatedPath: canonical } : { multiplyLinked: true };

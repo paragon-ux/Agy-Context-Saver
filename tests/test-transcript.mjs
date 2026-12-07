@@ -5177,11 +5177,12 @@ try {
       assert.throws(() => validateSafeExportOutDir("%USERPROFILE%\\transcripts", { platform: "win32", profileHome: "C:\\Users\\ada" }), /environment variables/i);
 
       // Simulated Linux/WSL translates matching distro WSL UNC, rejects mismatched distro, Windows drive paths, leading '\', and protected/symlink/file targets
-      const wslTranslated = validateSafeExportOutDir(`\\\\wsl.localhost\\Ubuntu${uOutDir.replace(/\//g, "\\")}`, {
+      const posixOutDir = process.platform === "win32" ? "/home/paragon-ux/out" : uOutDir;
+      const wslTranslated = validateSafeExportOutDir(`\\\\wsl.localhost\\Ubuntu${posixOutDir.replace(/\//g, "\\")}`, {
         platform: "linux",
         wslDistro: "Ubuntu"
       });
-      assert.equal(wslTranslated, uOutDir);
+      assert.equal(wslTranslated, posixOutDir);
       assert.throws(
         () => validateSafeExportOutDir("\\\\wsl.localhost\\Debian\\tmp\\out", { platform: "linux", wslDistro: "Ubuntu" }),
         /not reachable/i
@@ -5198,7 +5199,7 @@ try {
       fs.writeFileSync(regularFileTarget, "not a dir");
       assert.throws(() => validateSafeExportOutDir(regularFileTarget), /non-directory/i);
       const symTarget = path.join(uTmp, "sym-dir");
-      fs.symlinkSync(uTmp, symTarget);
+      fs.symlinkSync(uTmp, symTarget, process.platform === "win32" ? "junction" : "dir");
       assert.throws(() => validateSafeExportOutDir(symTarget), /symlink/i);
       for (const badLocal of [
         path.join(tempHome, ".gemini", "config"),
@@ -5466,9 +5467,11 @@ try {
       assert.equal(resolveUserExportOutDir(null, { profileHome: dollarHome }), dollarFixed, "bare --user-export with $ in profileHome must work");
       assert.equal(validateSafeExportOutDir("~/.gemini/transcripts", { profileHome: dollarHome }), dollarFixed, "~/ with $ in profileHome must work");
       assert.equal(validateSafeExportOutDir(dollarFixed, { profileHome: dollarHome }), dollarFixed, "expanded literal path with $ in profileHome must work");
+      const posixDollarHome = process.platform === "win32" ? "/home/prof$1" : dollarHome;
+      const posixDollarFixed = `${posixDollarHome}/.gemini/transcripts`;
       assert.equal(
-        validateSafeExportOutDir(`\\\\wsl.localhost\\Ubuntu${dollarFixed.replace(/\//g, "\\")}`, { platform: "linux", wslDistro: "Ubuntu", profileHome: dollarHome }),
-        dollarFixed,
+        validateSafeExportOutDir(`\\\\wsl.localhost\\Ubuntu${posixDollarFixed.replace(/\//g, "\\")}`, { platform: "linux", wslDistro: "Ubuntu", profileHome: posixDollarHome }),
+        posixDollarFixed,
         "WSL UNC with $ in profileHome must work"
       );
       assert.throws(() => validateSafeExportOutDir(`${dollarHome}/.gemini/$EVIL`, { profileHome: dollarHome }), /environment variables/i);
