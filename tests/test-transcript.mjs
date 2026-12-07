@@ -4910,10 +4910,12 @@ try {
         mintAnalyze(aTop, aTarget, "length");
         const race = await Promise.all([0, 1].map(() => new Promise((resolve, reject) => {
           const c = spawn(process.execPath, [cliScript, "transcript", "analyze", aTarget, "--jq", "length"], { env: topEnv });
+          let err = "";
+          c.stderr?.on("data", (d) => { err += d; });
           c.on("error", reject);
-          c.on("close", (code) => resolve(code));
+          c.on("close", (code) => resolve({ code, err: err.trim() }));
         })));
-        assert.deepEqual(race.sort(), [0, 1], `A02 concurrent analyze race must have 1 winner (got ${race})`);
+        assert.deepEqual(race.map((r) => r.code).sort(), [0, 1], `A02 concurrent analyze race must have 1 winner (got ${race.map((r) => r.code)}; stderr=${race.map((r) => r.err).join(" | ")})`);
 
         // Self-only current + --jq64 Unicode round-trip + delegated open child
         mintAnalyze(aChildSelf, aChildSelf, "length", "self-only");
@@ -5141,13 +5143,14 @@ try {
       assert.throws(() => validateSafeExportOutDir("~/\\", { platform: "win32", profileHome: "C:\\Users\\ada" }), "win32 must reject ~/\\");
 
       // Exact leading ~/ expansion contract across Linux, Windows, WSL, spaces, and Unicode
+      const posixHome = process.platform === "win32" ? "/home/ada" : tempHome;
       assert.equal(
-        validateSafeExportOutDir("~/.gemini/transcripts", { platform: "linux", profileHome: tempHome }),
-        path.join(tempHome, ".gemini", "transcripts")
+        validateSafeExportOutDir("~/.gemini/transcripts", { platform: "linux", profileHome: posixHome }),
+        path.posix.join(posixHome, ".gemini", "transcripts")
       );
       assert.equal(
-        validateSafeExportOutDir("~/My Transcripts/日本語_café", { platform: "linux", profileHome: tempHome }),
-        path.join(tempHome, "My Transcripts", "日本語_café")
+        validateSafeExportOutDir("~/My Transcripts/日本語_café", { platform: "linux", profileHome: posixHome }),
+        path.posix.join(posixHome, "My Transcripts", "日本語_café")
       );
       assert.equal(
         validateSafeExportOutDir("~/.gemini/transcripts", { platform: "win32", profileHome: "C:\\Users\\Ada Lovelace" }),
@@ -5161,9 +5164,9 @@ try {
         "\\\\wsl.localhost\\Ubuntu\\home\\ada\\.gemini\\transcripts"
       );
       for (const badTilde of ["~", "~/", "~/.", "~/./", "~otheruser/transcripts", "~\\transcripts", "~/../transcripts", "~/.gemini/config", "~/.gemini/antigravity/brain", "~/.ssh", "~/.gnupg", "~/.aws", "~/.kube", "/", "/\\evil/share", "\\/evil/share"]) {
-        assert.throws(() => validateSafeExportOutDir(badTilde, { platform: "linux", profileHome: tempHome }), `must reject tilde/root/unc input ${badTilde}`);
+        assert.throws(() => validateSafeExportOutDir(badTilde, { platform: "linux", profileHome: posixHome }), `must reject tilde/root/unc input ${badTilde}`);
       }
-      assert.throws(() => expandUserExportTilde("~/../escape", { platform: "linux", profileHome: tempHome }), "direct expandUserExportTilde must reject '..'");
+      assert.throws(() => expandUserExportTilde("~/../escape", { platform: "linux", profileHome: posixHome }), "direct expandUserExportTilde must reject '..'");
       for (const badHome of ["", "relative/home", "\\relative", "/", "//evil/share", "/home/ada/../victim"]) {
         assert.throws(() => expandUserExportTilde("~/.gemini/transcripts", { platform: "linux", profileHome: badHome }), `must reject unreliable home '${badHome}'`);
       }
@@ -5171,9 +5174,9 @@ try {
         assert.throws(() => expandUserExportTilde("~/.gemini/transcripts", { platform: "win32", profileHome: badWinHome }), `must reject unreliable win32 home '${badWinHome}'`);
       }
       // $HOME and %USERPROFILE% are NOT expanded internally and are rejected by validateSafeExportOutDir
-      assert.equal(expandUserExportTilde("$HOME/transcripts", { platform: "linux", profileHome: tempHome }), "$HOME/transcripts");
+      assert.equal(expandUserExportTilde("$HOME/transcripts", { platform: "linux", profileHome: posixHome }), "$HOME/transcripts");
       assert.equal(expandUserExportTilde("%USERPROFILE%\\transcripts", { platform: "win32", profileHome: "C:\\Users\\ada" }), "%USERPROFILE%\\transcripts");
-      assert.throws(() => validateSafeExportOutDir("$HOME/transcripts", { platform: "linux", profileHome: tempHome }), /environment variables/i);
+      assert.throws(() => validateSafeExportOutDir("$HOME/transcripts", { platform: "linux", profileHome: posixHome }), /environment variables/i);
       assert.throws(() => validateSafeExportOutDir("%USERPROFILE%\\transcripts", { platform: "win32", profileHome: "C:\\Users\\ada" }), /environment variables/i);
 
       // Simulated Linux/WSL translates matching distro WSL UNC, rejects mismatched distro, Windows drive paths, leading '\', and protected/symlink/file targets
