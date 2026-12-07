@@ -30,6 +30,7 @@ import {
   isProtectedGovernanceFileMutationPath,
   featureEditPrompt,
   isUserEditableGeminiConfigPath,
+  isProtectedUserExportDirPath,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
@@ -480,6 +481,9 @@ export function handleMutationTool(ctx) {
       } else {
         respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct mutation of protected Antigravity hook, shim, or governance source files is strictly prohibited." });
       }
+    }
+    if (isProtectedUserExportDirPath(targetFile, cwd)) {
+      respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct mutation of the user transcript export directory ('~/.gemini/transcripts') is prohibited; only user-approved 'agy-context transcript export --user-export' may write there." });
     }
     if (isCrossConversationTargetDenied(targetFile, convId, ctx, callerAccess)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation mutation of another session's brain artifacts is prohibited under Parent Transcript Isolation." });

@@ -24,6 +24,7 @@ import {
   isProtectedBenchmarkPath,
   isProtectedBrainSubpath as isProtectedBrainSubpathShared,
   isProtectedGeminiConfigFile,
+  getUserExportFixedDir,
   releaseStateLocks,
   withStateLock,
   writeAtomicFile
@@ -360,6 +361,38 @@ export function isProtectedGovernanceDirPath(rawPath, cwd = "") {
   return Boolean(rawPath && typeof rawPath === "string" && expandAndResolvePathVariants(rawPath, cwd).some((v) =>
     /\/\.gemini\/(?:config(?:\/(?:scripts|plugins))?|antigravity(?:-cli|-ide)?\/bin)\/?$/i.test(v.replace(/\\/g, "/"))
   ));
+}
+
+export function expandLeadingHomePrefix(p) {
+  if (!p || typeof p !== "string") return "";
+  const t = expandLeadingTilde(p);
+  const m = t.match(/^(?:\$(?:HOME|\{HOME\})|\$env:(?:USERPROFILE|HOME)|%USERPROFILE%)(?:[/\\](.*))?$/i);
+  return m ? (m[1] ? path.join(getProfileHomeDir(), m[1]) : getProfileHomeDir()) : t;
+}
+
+export function isProtectedUserExportDirPath(rawPath, cwd = "", { includeAncestors = false } = {}) {
+  if (!rawPath || typeof rawPath !== "string") return false;
+  const fixed = getUserExportFixedDir();
+  const roots = [...new Set([fixed, resolveRealOrAncestorPath(fixed)].filter(Boolean))];
+  return expandAndResolvePathVariants(expandLeadingHomePrefix(cleanFileToken(rawPath)), cwd).some((v) =>
+    roots.some((r) => isContainedInDir(v, r) || (includeAncestors && isContainedInDir(r, v)))
+  );
+}
+
+export function hasCodeInterpreterUserExportMutation(text, cwd = "") {
+  if (!text || typeof text !== "string") return false;
+  const fixed = getUserExportFixedDir();
+  const isCI = os.platform() === "win32" || os.platform() === "darwin";
+  const norm = (p) => (isCI ? p.toLowerCase() : p).replace(/\\/g, "/").replace(/\/+$/, "");
+  const normHay = norm(text);
+  const needles = [fixed, resolveRealOrAncestorPath(fixed), "~/.gemini/transcripts", "/.gemini/transcripts"].filter(Boolean).map(norm);
+  const geminiDir = path.dirname(fixed);
+  const cwdReal = cwd ? norm(resolveRealOrAncestorPath(cwd)) : "";
+  const inGemini = Boolean(cwdReal && (cwdReal === norm(resolveRealOrAncestorPath(geminiDir)) || (isContainedInDir(cwd, geminiDir) && hasDotDotTraversal(text))));
+  const targetsExport = needles.some((n) => normHay.includes(n)) || (/\.gemini\b/i.test(text) && /\btranscripts\b/i.test(text)) ||
+    Boolean(cwd && isProtectedUserExportDirPath(cwd)) || (inGemini && /\btranscripts\b/i.test(text)) || /\bexportReadableTranscriptToDir\b/.test(text);
+  return targetsExport &&
+    (CODE_FILE_ACCESS_RE.test(text) || /\b(?:write|unlink|rm|rmdir|mkdir|rename|chmod|copy|append|truncate|shutil|pathlib|set-content|add-content|out-file|file_put_contents)\b/i.test(text));
 }
 
 export function isProtectedBenchmarkFilePath(rawPath, cwd = "") {

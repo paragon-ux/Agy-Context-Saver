@@ -37,7 +37,7 @@ import {
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
 import { findGoverningPolicyForCaller, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
-import { expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, realOrNull, validateSafeExportOutDir } from "../lib/path-guards.mjs";
+import { expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, realOrNull, resolveUserExportOutDir, validateSafeExportOutDir } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
 import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
@@ -5071,6 +5071,8 @@ try {
   {
     const uTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-user-export-"));
     const uOutDir = path.join(uTmp, "exports");
+    const uFixedDir = path.join(tempHome, ".gemini", "transcripts");
+    fs.mkdirSync(uOutDir, { recursive: true });
     const uConvFull = "conv-uexp-full";
     const uConvChild1 = "conv-uexp-child-1";
     const uConvChild2 = "conv-uexp-child-2";
@@ -5127,10 +5129,16 @@ try {
         "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.gemini\\antigravity\\.\\brain\\newconv",
         "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.local\\.\\state\\agy-context-saver\\sub",
         "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\.system_generated\\logs",
-        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\..\\etc"
+        "\\\\wsl.localhost\\Ubuntu\\home\\paragon-ux\\..\\etc",
+        "C:\\",
+        "C:\\Users\\ada\\.gemini\\config.",
+        "C:\\Users\\ada\\.gemini\\config ",
+        "/\\evil-server\\share\\out",
+        "\\/evil-server/share/out"
       ]) {
         assert.throws(() => validateSafeExportOutDir(badWin, { platform: "win32" }), `win32 must reject ${badWin}`);
       }
+      assert.throws(() => validateSafeExportOutDir("~/\\", { platform: "win32", profileHome: "C:\\Users\\ada" }), "win32 must reject ~/\\");
 
       // Exact leading ~/ expansion contract across Linux, Windows, WSL, spaces, and Unicode
       assert.equal(
@@ -5152,15 +5160,21 @@ try {
         }),
         "\\\\wsl.localhost\\Ubuntu\\home\\ada\\.gemini\\transcripts"
       );
-      for (const badTilde of ["~", "~/", "~otheruser/transcripts", "~\\transcripts", "~/../transcripts", "~/.gemini/config", "~/.gemini/antigravity/brain"]) {
-        assert.throws(() => validateSafeExportOutDir(badTilde, { platform: "linux", profileHome: tempHome }), `must reject tilde input ${badTilde}`);
+      for (const badTilde of ["~", "~/", "~/.", "~/./", "~otheruser/transcripts", "~\\transcripts", "~/../transcripts", "~/.gemini/config", "~/.gemini/antigravity/brain", "~/.ssh", "~/.gnupg", "~/.aws", "~/.kube", "/", "/\\evil/share", "\\/evil/share"]) {
+        assert.throws(() => validateSafeExportOutDir(badTilde, { platform: "linux", profileHome: tempHome }), `must reject tilde/root/unc input ${badTilde}`);
       }
-      for (const badHome of ["", "relative/home", "\\relative"]) {
+      assert.throws(() => expandUserExportTilde("~/../escape", { platform: "linux", profileHome: tempHome }), "direct expandUserExportTilde must reject '..'");
+      for (const badHome of ["", "relative/home", "\\relative", "/", "//evil/share", "/home/ada/../victim"]) {
         assert.throws(() => expandUserExportTilde("~/.gemini/transcripts", { platform: "linux", profileHome: badHome }), `must reject unreliable home '${badHome}'`);
       }
-      // $HOME and %USERPROFILE% are NOT expanded internally
+      for (const badWinHome of ["C:\\", "\\\\wsl.localhost\\Ubuntu", "C:\\Users\\ada\\..\\victim"]) {
+        assert.throws(() => expandUserExportTilde("~/.gemini/transcripts", { platform: "win32", profileHome: badWinHome }), `must reject unreliable win32 home '${badWinHome}'`);
+      }
+      // $HOME and %USERPROFILE% are NOT expanded internally and are rejected by validateSafeExportOutDir
       assert.equal(expandUserExportTilde("$HOME/transcripts", { platform: "linux", profileHome: tempHome }), "$HOME/transcripts");
       assert.equal(expandUserExportTilde("%USERPROFILE%\\transcripts", { platform: "win32", profileHome: "C:\\Users\\ada" }), "%USERPROFILE%\\transcripts");
+      assert.throws(() => validateSafeExportOutDir("$HOME/transcripts", { platform: "linux", profileHome: tempHome }), /environment variables/i);
+      assert.throws(() => validateSafeExportOutDir("%USERPROFILE%\\transcripts", { platform: "win32", profileHome: "C:\\Users\\ada" }), /environment variables/i);
 
       // Simulated Linux/WSL translates matching distro WSL UNC, rejects mismatched distro, Windows drive paths, leading '\', and protected/symlink/file targets
       const wslTranslated = validateSafeExportOutDir(`\\\\wsl.localhost\\Ubuntu${uOutDir.replace(/\//g, "\\")}`, {
@@ -5198,30 +5212,37 @@ try {
 
       // 20.2 Streaming readable Markdown export from transcript_full.jsonl (>512 KB unclamped, base64 stripped everywhere, malformed JSONL resilient, 0600 mode, thinking opt-in)
       const upperPdfB64 = "data:application/pdf;BASE64," + "B".repeat(320);
-      const wrappedMimeB64 = Array.from({ length: 5 }, (_, idx) => `${String.fromCharCode(65 + idx)}bCdEfGhIjKlMnOpQrStUvWxYz0123456789+/aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789`).join("\n");
+      const paramTextB64 = "data:text/plain;charset=utf-8;base64," + "C".repeat(260);
+      const defaultMimeB64 = "data:;base64," + "D".repeat(260);
+      const wrappedMimeB64 = Array.from({ length: 4 }, (_, idx) => `${String.fromCharCode(65 + idx)}bCdEfGhIjKlMnOpQrStUvWxYz0123456789+/aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789`).join("\n") + "\nx9QIDAQAB==";
+      const threePlusTailB64 = Array.from({ length: 3 }, (_, idx) => `${String.fromCharCode(70 + idx)}bCdEfGhIjKlMnOpQrStUvWxYz0123456789+/aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789AB`).join("\n") + "\nYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4";
+      const indentedHashes = Array.from({ length: 4 }, (_, i) => `  ${String(i).repeat(4)}${"abcdef0123456789".repeat(3)}deadbeefcafe`).join("\n");
+      const unixPathsBlock = Array.from({ length: 4 }, (_, i) => `/home/paragon-ux/Antigravity/workspace/packages/module-alpha/subpath/file_${i}.mjs`).join("\n");
+      const minifiedJsonArg = JSON.stringify({ key: "MINIFIED_ARG_KEEP", items: Array.from({ length: 80 }, (_, i) => `v${i}_abcdefghij`) });
       writeU(uConvFull, "transcript.jsonl", [
         { step_index: 0, type: "USER_INPUT", content: "Compact only placeholder", created_at: "2026-12-06T10:00:00Z" }
       ]);
       const fullLogDir = path.join(brainDir, uConvFull, ".system_generated", "logs");
       fs.writeFileSync(path.join(fullLogDir, "transcript_full.jsonl"), [
-        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: `Inspect ${pngBase64} and ${upperPdfB64}\n${wrappedMimeB64}`, created_at: "2026-12-06T10:00:00Z" }),
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: `Inspect ${pngBase64} ${upperPdfB64} ${paramTextB64} ${defaultMimeB64}\n${wrappedMimeB64}\n\n${threePlusTailB64}\n\nHashes:\n${indentedHashes}\n\nPaths:\n${unixPathsBlock}`, created_at: "2026-12-06T10:00:00Z" }),
         "null",
         "42",
         JSON.stringify({
           step_index: 1,
           type: "PLANNER_RESPONSE",
-          thinking: "SECRET_INTERNAL_THINKING_MARKER",
+          thinking: { secret: "SECRET_INTERNAL_THINKING_MARKER", blob: paramTextB64 },
           content: "Running verification now.",
           tool_calls: [
             null,
-            { name: "run_command", args: { CommandLine: "echo FULL_TOOL_ARG_MARKER", nested: { blob: pngBase64, arr: [upperPdfB64] } } },
+            { name: "run_command", args: { CommandLine: "echo FULL_TOOL_ARG_MARKER", payload: minifiedJsonArg, nested: { blob: pngBase64, arr: [upperPdfB64] } } },
             { name: "str_tool", args: "{\"k\":\"STRING_JSON_ARG\"}" },
-            { name: "raw_str_tool", args: "PLAIN_RAW_STRING_ARG" }
+            { name: "raw_str_tool", args: "PLAIN_RAW_STRING_ARG" },
+            { name: "null_args_tool", args: null, arguments: { FallbackKey: "FALLBACK_ARGUMENTS_OK" } }
           ],
-          created_at: "2026-12-06T10:00:05Z"
+          created_at: 1700000000
         }),
-        JSON.stringify({ step_index: 2, type: "GENERIC", content: `Created At: 2026-12-06T10:00:06Z\n\n${bigBody}\nEND_UNCLAMPED_SENTINEL`, created_at: "2026-12-06T10:00:06Z" }),
-        JSON.stringify({ step_index: null, type: "GENERIC", content: "", error: "ERR_ONLY_STEP_MARKER", created_at: "2026-12-06T10:00:07Z" })
+        JSON.stringify({ step_index: 2, type: "GENERIC", content: `Created At: 2026-12-06T10:00:06Z\n\n${bigBody}\nEND_UNCLAMPED_SENTINEL`, error: "PARTIAL_WITH_ERROR_MARKER", created_at: "2026-12-06T10:00:06Z" }),
+        JSON.stringify({ step_index: null, type: "GENERIC", content: "   ", error: "ERR_ONLY_STEP_MARKER", created_at: "2026-12-06T10:00:07Z" })
       ].join("\n") + "\n");
 
       const uRes1 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir]);
@@ -5239,22 +5260,66 @@ try {
       assert.ok(exportedMd.includes("transcript_full.jsonl"), "must prefer transcript_full.jsonl");
       assert.ok(exportedMd.includes("FULL_TOOL_ARG_MARKER"), "must include full tool args");
       assert.ok(exportedMd.includes("STRING_JSON_ARG") && exportedMd.includes("PLAIN_RAW_STRING_ARG"), "string tool args must render cleanly");
+      assert.ok(exportedMd.includes("FALLBACK_ARGUMENTS_OK"), "args: null must fall back to tc.arguments");
+      assert.ok(exportedMd.includes("(1700000000)"), "numeric created_at must coerce cleanly without crashing");
+      assert.ok(exportedMd.includes(JSON.stringify(minifiedJsonArg)), "minified JSON tool args must stay single-line without pretty-print mutation");
       assert.ok(!exportedMd.includes('0="{"'), "string tool args must not iterate character-by-character");
-      assert.ok(exportedMd.includes("ERR_ONLY_STEP_MARKER"), "error-only steps must surface error text");
+      assert.ok(exportedMd.includes("PARTIAL_WITH_ERROR_MARKER"), "non-empty content + error must preserve error text");
+      assert.ok(exportedMd.includes("ERR_ONLY_STEP_MARKER"), "whitespace-only content + error must surface error text");
       assert.ok(!exportedMd.includes("[Step null"), "step_index: null must fall back to ordinal");
       assert.ok(exportedMd.includes("END_UNCLAMPED_SENTINEL"), "must include tail of large output");
       assert.ok(exportedMd.includes("[Embedded Media/Binary Omitted]"), "must strip data URI base64 blobs");
-      assert.ok(!exportedMd.includes("A".repeat(200)) && !exportedMd.includes("B".repeat(200)), "must scrub base64 in both content and nested tool_calls");
-      assert.ok(!exportedMd.includes("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"), "must strip 76-char line-wrapped MIME base64 blocks");
+      assert.ok(!exportedMd.includes("A".repeat(200)) && !exportedMd.includes("B".repeat(200)) && !exportedMd.includes("C".repeat(200)) && !exportedMd.includes("D".repeat(200)), "must scrub parameterized/default-MIME base64 in content and tool_calls");
+      assert.ok(!exportedMd.includes("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789") && !exportedMd.includes("x9QIDAQAB=="), "must strip wrapped PEM base64 + short padded tail");
+      assert.ok(!exportedMd.includes("FbCdEfGhIjKlMnOpQrStUvWxYz0123456789") && !exportedMd.includes("YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4"), "must strip 3x76 + short 4th base64 line");
+      assert.ok(exportedMd.includes(indentedHashes), "indented SHA-256 lines must preserve leading indentation");
+      assert.ok(exportedMd.includes(unixPathsBlock), "4 consecutive long Unix paths must not be misclassified as base64");
       assert.ok(!exportedMd.includes("SECRET_INTERNAL_THINKING_MARKER"), "thinking must be omitted by default");
 
-      // Re-export via exact leading ~/ with spaces/Unicode and compact --json receipt
+      // Compact-only transcript.jsonl fallback normalizes escaped \n and \/ before base64 scrubbing
+      const uConvCompact = "conv-uexp-compact";
+      writeU(uConvCompact, "transcript.jsonl", [
+        { step_index: 0, type: "PLANNER_RESPONSE", content: "Compact fallback check", tool_calls: [{ name: "write_file", args: { Content: JSON.stringify(`${paramTextB64}\n${wrappedMimeB64}`).replace(/\//g, "\\/") } }] }
+      ]);
+      const compactExp = runCli(["transcript", "export", uConvCompact, "--user-export", uOutDir]);
+      assert.equal(compactExp.status, 0, compactExp.stderr);
+      const compactMd = fs.readFileSync(path.join(uOutDir, `${uConvCompact}.md`), "utf8");
+      assert.ok(!compactMd.includes("C".repeat(150)) && !compactMd.includes("x9QIDAQAB=="), "compact fallback must normalize before scrubbing base64");
+      fs.rmSync(path.join(brainDir, uConvCompact), { recursive: true, force: true });
+
+      // Non-creation enforcement: missing directory must fail without calling mkdirSync
+      const uMissingDir = path.join(uTmp, "never-created-dir");
+      const missingOutRes = runCli(["transcript", "export", uConvFull, "--user-export", uMissingDir]);
+      assert.notEqual(missingOutRes.status, 0, "missing --user-export dir must fail");
+      assert.match(missingOutRes.stderr, /does not exist/i);
+      assert.equal(fs.existsSync(uMissingDir), false, "CLI must never create missing --user-export directory");
+      assert.notEqual(runCli(["transcript", "export", uConvFull, "--user-export"]).status, 0, "bare --user-export must fail before ~/.gemini/transcripts exists");
+      assert.equal(fs.existsSync(uFixedDir), false, "bare --user-export must not create ~/.gemini/transcripts");
+
+      // Re-export via exact leading ~/ with spaces/Unicode (pre-created by user) and compact --json receipt
+      const tildeUnicodeDir = path.join(tempHome, "My Transcripts", "日本語 café");
+      fs.mkdirSync(tildeUnicodeDir, { recursive: true });
       const tildeRes = runCli(["transcript", "export", uConvFull, "--user-export", "~/My Transcripts/日本語 café", "--include-thinking", "--json"]);
       assert.equal(tildeRes.status, 0, tildeRes.stderr);
       assert.ok(!tildeRes.stdout.includes("\n  "), "--user-export --json receipt must be compact");
       const tildeJson = JSON.parse(tildeRes.stdout);
-      assert.equal(tildeJson.outputDir, path.join(tempHome, "My Transcripts", "日本語 café"));
+      assert.equal(tildeJson.outputDir, tildeUnicodeDir);
       assert.ok(fs.existsSync(tildeJson.files[0].outputPath));
+
+      // Bare --user-export in standalone terminal succeeds once user creates ~/.gemini/transcripts
+      fs.mkdirSync(uFixedDir, { recursive: true });
+      // Intermediate symlink resolving to ~/.gemini/transcripts must return canonical fixed dir under requireFixed:true
+      const symGemini = path.join(uTmp, "sym-gemini");
+      fs.symlinkSync(path.join(tempHome, ".gemini"), symGemini, process.platform === "win32" ? "junction" : "dir");
+      assert.equal(
+        resolveUserExportOutDir(path.join(symGemini, "transcripts"), { requireFixed: true, profileHome: tempHome }),
+        uFixedDir,
+        "resolveUserExportOutDir(requireFixed:true) must return canonical fixed dir instead of intermediate symlink"
+      );
+      const bareStandalone = runCli(["transcript", "export", uConvFull, "--user-export", "--json"]);
+      assert.equal(bareStandalone.status, 0, bareStandalone.stderr);
+      assert.equal(JSON.parse(bareStandalone.stdout).outputDir, uFixedDir);
+      assert.ok(fs.existsSync(path.join(uFixedDir, `${uConvFull}.md`)));
 
       // Re-export with --include-thinking and --json receipt atomically overwrites <convId>.md
       const uRes2 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--include-thinking", "--json"]);
@@ -5267,7 +5332,8 @@ try {
       assert.equal(uJson.files[0].exportedSteps, 4);
       assert.equal(uJson.files[0].corruptLines, 2);
       const exportedWithThinking = fs.readFileSync(exportedFile, "utf8");
-      assert.ok(exportedWithThinking.includes("SECRET_INTERNAL_THINKING_MARKER"), "--include-thinking must include thinking blocks");
+      assert.ok(exportedWithThinking.includes("SECRET_INTERNAL_THINKING_MARKER"), "--include-thinking must include non-string thinking blocks");
+      assert.ok(!exportedWithThinking.includes("C".repeat(150)), "non-string thinking blocks must have base64 scrubbed");
 
       // --start / --end / --limit filtering
       const uResSlice = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--start", "0", "--end", "1", "--limit", "1", "--json"]);
@@ -5287,6 +5353,7 @@ try {
         { step_index: 1, type: "PLANNER_RESPONSE", content: "Worker B completed", created_at: "2026-12-06T10:01:15Z" }
       ]);
       const cohortDir = path.join(uTmp, "cohort");
+      fs.mkdirSync(cohortDir, { recursive: true });
       const cohortRes = runCli(["transcript", "export", "--parent", uConvFull, "--user-export", cohortDir]);
       assert.equal(cohortRes.status, 0, cohortRes.stderr);
       assert.match(cohortRes.stdout, /Exported 2 readable transcript\(s\)/);
@@ -5300,7 +5367,9 @@ try {
         ["transcript", "export", uConvFull, "--user-export", uOutDir, "--full"],
         ["transcript", "export", uConvFull, "--user-export", uOutDir, "--max-chars", "9000"],
         ["transcript", "export", uConvFull, "--user-export", uOutDir, "--user-export", cohortDir],
-        ["transcript", "export", uConvFull, "--user-export", "--json"],
+        ["transcript", "export", uConvFull, "--user-export", "--user-export"],
+        ["transcript", "export", uConvFull, "--user-export", ""],
+        ["transcript", "export", uConvFull, "--user-export=-mydir"],
         ["transcript", "export", uConvFull, "--sanitized", "--include-thinking"]
       ]) {
         const bad = runCli(badArgs);
@@ -5310,34 +5379,88 @@ try {
       assert.notEqual(multiCurErr.status, 0);
       assert.match(multiCurErr.stderr, /transcript export/);
       assert.doesNotMatch(multiCurErr.stderr, /transcript user-export/);
+      const incThinkErr = runCli(["transcript", "export", uConvFull, "--sanitized", "--include-thinking"]);
+      assert.notEqual(incThinkErr.status, 0);
+      assert.match(incThinkErr.stderr, /--user-export \[dir\]/);
 
-      // 20.5 Child-session, global, missing-lineage defense-in-depth & grant lifecycle cleanup
+      // Empty string item.error must not emit a dangling '**Error:**' line
+      const uConvEmptyErr = "conv-uexp-empty-err-20";
+      writeU(uConvEmptyErr, "transcript_full.jsonl", [
+        { step_index: 0, type: "USER_INPUT", content: "clean turn", error: "", created_at: "2026-12-06T10:02:00Z" }
+      ]);
+      const emptyErrRes = runCli(["transcript", "export", uConvEmptyErr, "--user-export", uOutDir]);
+      assert.equal(emptyErrRes.status, 0, emptyErrRes.stderr);
+      assert.doesNotMatch(fs.readFileSync(path.join(uOutDir, `${uConvEmptyErr}.md`), "utf8"), /\*\*Error:\*\*/);
+      fs.rmSync(path.join(brainDir, uConvEmptyErr), { recursive: true, force: true });
+
+      // 20.5 Child-session, global, missing-lineage defense-in-depth (checked before filesystem probing) & in-session grant enforcement/cleanup
       for (const badCaller of [uConvChild1, "global", "conv-uexp-missing-lineage"]) {
-        const blocked = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir], {
-          ...testEnv,
-          ANTIGRAVITY_CONVERSATION_ID: badCaller
-        });
-        assert.notEqual(blocked.status, 0, `caller '${badCaller}' must be blocked from --user-export`);
-        assert.match(blocked.stderr, /verified top-level user sessions/i);
+        for (const probeDir of [uOutDir, regularFileTarget, path.join(uTmp, "nonexistent-probe")]) {
+          const blocked = runCli(["transcript", "export", uConvFull, "--user-export", probeDir], {
+            ...testEnv,
+            ANTIGRAVITY_CONVERSATION_ID: badCaller
+          });
+          assert.notEqual(blocked.status, 0, `caller '${badCaller}' must be blocked from --user-export (${probeDir})`);
+          assert.match(blocked.stderr, /verified top-level user sessions/i);
+          assert.doesNotMatch(blocked.stderr, /non-directory/i);
+        }
       }
 
-      // Open-mode success & pre-parse CLI errors both consume matching user-export grants (0 leftover grants)
+      // Open-mode in-session invocation WITHOUT a user-export grant MUST fail (prevents direct node -e / bash bypass of force_ask)
       const countUGrants = () => {
         const gd = path.join(getStateDir(), "grants");
         return fs.existsSync(gd) ? fs.readdirSync(gd).filter((f) => f.startsWith("grant-") && f.endsWith(".json")).length : 0;
       };
       clearUGrants();
+      const ungrantedCli = runCli(["transcript", "export", uConvFull, "--user-export"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+      assert.notEqual(ungrantedCli.status, 0, "in-session --user-export without a PreToolUse grant must fail even in open mode");
+      assert.match(ungrantedCli.stderr, /PreToolUse confirmation/i);
+      const prevAgyConv = process.env.ANTIGRAVITY_CONVERSATION_ID;
+      process.env.ANTIGRAVITY_CONVERSATION_ID = uConvFull;
+      try {
+        const ungrantedApi = await exportReadableTranscriptToDir({ conversationIds: [uConvFull], outDir: uFixedDir });
+        assert.equal(ungrantedApi.isError, true, "direct exportReadableTranscriptToDir in-session without grant must fail");
+      } finally {
+        if (prevAgyConv === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+        else process.env.ANTIGRAVITY_CONVERSATION_ID = prevAgyConv;
+      }
+
+      // In-session success (bare and explicit ~/.gemini/transcripts) + locked-dir refusal for any other existing dir
       recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
-      assert.equal(runCli(["transcript", "export", uConvFull, "--user-export", uOutDir], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
-      assert.equal(countUGrants(), 0, "open-mode user-export must consume its minted grant");
+      assert.equal(runCli(["transcript", "export", uConvFull, "--user-export"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
+      assert.equal(countUGrants(), 0, "bare in-session user-export must consume its minted grant");
 
       recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
-      assert.notEqual(runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--bogus"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
-      assert.equal(countUGrants(), 0, "parse error with positional ID must clean up user-export grant");
+      assert.equal(runCli(["transcript", "export", uConvFull, "--user-export", "~/.gemini/transcripts"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
+      assert.equal(countUGrants(), 0, "explicit ~/.gemini/transcripts in-session user-export must consume its minted grant");
 
-      recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: `parent:${uConvFull}`, mode: "open" });
-      assert.notEqual(runCli(["transcript", "export", "--parent", "current", "--user-export", uOutDir, "--bogus"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0);
-      assert.equal(countUGrants(), 0, "parse error with --parent current must clean up user-export grant");
+      const uFixedSub = path.join(uFixedDir, "sub");
+      fs.mkdirSync(uFixedSub, { recursive: true });
+      for (const wrongInSessionDir of [uOutDir, uFixedSub]) {
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+        const lockedErr = runCli(["transcript", "export", uConvFull, "--user-export", wrongInSessionDir], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+        assert.notEqual(lockedErr.status, 0, `in-session --user-export must refuse non-fixed dir ${wrongInSessionDir}`);
+        assert.match(lockedErr.stderr, /locked to/i);
+        assert.equal(countUGrants(), 0, "locked-dir refusal must clean up its user-export grant");
+      }
+
+      const fullBrainFile = path.join(fullLogDir, "transcript_full.jsonl");
+      for (const [label, grantTarget, args] of [
+        ["positional --bogus", uConvFull, ["transcript", "export", uConvFull, "--user-export", uFixedDir, "--bogus"]],
+        ["bare --bogus", uConvFull, ["transcript", "export", "--user-export", "--id", uConvFull, "--bogus"]],
+        ["--parent current --bogus", `parent:${uConvFull}`, ["transcript", "export", "--parent", "current", "--user-export", uFixedDir, "--bogus"]],
+        ["--file brain --bogus", uConvFull, ["transcript", "export", "--file", fullBrainFile, "--user-export", uFixedDir, "--bogus"]],
+        ["--file brain --start -1", uConvFull, ["transcript", "export", "--file", fullBrainFile, "--user-export", uFixedDir, "--start", "-1"]],
+        ["--file external --bogus", null, ["transcript", "export", "--file", path.join(uTmp, "ext.jsonl"), "--user-export", uFixedDir, "--bogus"]],
+        ["omitted ID --bogus", uConvFull, ["transcript", "export", "--user-export", uFixedDir, "--bogus"]],
+        ["omitted ID bare --bogus", uConvFull, ["transcript", "export", "--user-export", "--bogus"]],
+        ["omitted ID --start -1", uConvFull, ["transcript", "export", "--user-export", uFixedDir, "--start", "-1"]],
+        ["omitted ID protected outDir", uConvFull, ["transcript", "export", "--user-export", path.join(tempHome, ".gemini", "config")]]
+      ]) {
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: grantTarget, mode: "open" });
+        assert.notEqual(runCli(args, { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull }).status, 0, `${label} must fail`);
+        assert.equal(countUGrants(), 0, `${label} must clean up its user-export grant`);
+      }
 
       manageTranscriptAccessPolicy({ _testAuthorizedOwner: uConvFull, selfOnly: true });
       try {
