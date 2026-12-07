@@ -413,19 +413,6 @@ function parsePositiveInt(val, flagName) {
   return num;
 }
 
-function validateExplicitFileFlag(fileArg) {
-  if (fileArg === undefined) return undefined;
-  const trimmed = String(fileArg).trim();
-  if (!trimmed || !trimmed.toLowerCase().endsWith(".jsonl")) {
-    throw new Error(`Invalid --file '${fileArg}': must be an existing .jsonl transcript file.`);
-  }
-  const resolved = path.resolve(trimmed);
-  if (!fs.existsSync(resolved)) throw new Error(`Transcript file not found at --file '${resolved}'.`);
-  const real = fs.realpathSync(resolved);
-  if (!fs.statSync(real).isFile()) throw new Error(`Invalid --file '${resolved}': target is not a regular file.`);
-  return real;
-}
-
 let pendingErrorGrantContext = null;
 
 function emitError(message, asJson = false, extra = {}) {
@@ -668,7 +655,7 @@ function inferPreParseTarget(sub, rest, hasUserExport = false) {
   if (parent !== null) { const p = cur(parent); return p ? `parent:${p}` : ""; }
   if (hasFile) return extractConvId(fileArg, { strictBrainContainment: true }) || null;
   if (sub === "list" || sub === "ls") return "";
-  const uniq = [...new Set(ids)];
+  const uniq = [...new Set(ids.map((v) => (v.toLowerCase() === "current" ? "current" : v)))];
   if (uniq.length === 1) return cur(uniq[0]);
   if (uniq.length > 1 && isMulti && !uniq.some((v) => v.toLowerCase() === "current")) return `multi:${uniq.sort().join(",")}`;
   return hasUserExport ? cur("current") : "";
@@ -714,7 +701,7 @@ function parseStepRange(opts) {
 }
 
 function parseOutputOptions(opts, { stepMode = false } = {}) {
-  const explicitFile = validateExplicitFileFlag(opts.file);
+  const explicitFile = opts.file;
   const { rawOut, safeOutPath } = resolveOutFlag(opts);
   const parsedMaxChars = parseMaxCharsFlag(opts);
   const isFull = Boolean(opts.full);
@@ -818,7 +805,7 @@ const TRANSCRIPT_HANDLERS = {
     const roles = opts.roles ? opts.roles.split(",").map((r) => r.trim()).filter(Boolean) : ["all"];
     pendingErrorGrantContext = null;
     const res = await queryTranscript({
-      conversationId: opts.id, filePath: validateExplicitFileFlag(opts.file), query: opts.query, roles, mode,
+      conversationId: opts.id, filePath: opts.file, query: opts.query, roles, mode,
       startStep, endStep, lastTurns: parseLastTurns(opts), maxResults: parsePositiveInt(opts.limit, "limit"),
       summaryOnly: Boolean(opts.summary || opts.outline), includeToolCalls: Boolean(opts["include-tools"]),
       fullArgs: Boolean(opts["full-args"]), full: isFull, maxOutputChars: effectiveMaxChars,
@@ -899,23 +886,22 @@ const TRANSCRIPT_HANDLERS = {
     if ((!opts.id || opts.id.length === 0) && !opts.parent && !opts.file && positional.length === 1) {
       opts.id = [positional.shift()];
     }
-    const healthIds = (opts.id || []).flatMap((id) => String(id || "").split(",")).map((id) => id.trim()).filter(Boolean);
+    const healthIds = [...new Set((opts.id || []).flatMap((id) => String(id || "").split(",")).map((id) => { const t = id.trim(); return t.toLowerCase() === "current" ? "current" : t; }).filter(Boolean))];
     pendingErrorGrantContext = {
       subcommand: sub,
       targetConvId: opts.parent
         ? `parent:${String(opts.parent).trim()}`
-        : healthIds.length === 1 ? healthIds[0] : healthIds.length > 1 ? `multi:${[...new Set(healthIds)].sort().join(",")}` : null
+        : healthIds.length === 1 ? healthIds[0] : healthIds.length > 1 ? `multi:${[...healthIds].sort().join(",")}` : null
     };
     assertNoExtraPositionals(sub, positional);
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
-    const healthFile = validateExplicitFileFlag(opts.file);
     pendingErrorGrantContext = null;
     const res = await checkContextHealth({
       conversationIds: opts.id || [],
       parentId: opts.parent,
-      filePath: healthFile,
+      filePath: opts.file,
       allowExternalPaths: false
     });
     if (res.isError) emitError(res.text, Boolean(opts.json), res.candidates ? { candidates: res.candidates } : {});
@@ -987,10 +973,9 @@ const TRANSCRIPT_HANDLERS = {
       if (opts.sanitized !== undefined || opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
         throw new Error("Conflicting flags: '--user-export' writes unclamped <convId>.md files into a directory and cannot be combined with '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
       }
-      const explicitFile = validateExplicitFileFlag(opts.file);
       pendingErrorGrantContext = null;
       const res = await exportReadableTranscriptToDir({
-        conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, outDir: rawUserExportDir,
+        conversationIds: opts.id || [], parentId: opts.parent, filePath: opts.file, outDir: rawUserExportDir,
         startStep, endStep, limit: parsedLimit, includeThinking: Boolean(opts["include-thinking"]), allowExternalPaths: false
       });
       if (res.isError) emitError(res.text, asJson, res.candidates ? { candidates: res.candidates } : {});

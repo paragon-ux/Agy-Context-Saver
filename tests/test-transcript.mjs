@@ -37,7 +37,7 @@ import {
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
 import { findGoverningPolicyForCaller, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
-import { expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, realOrNull, resolveUserExportOutDir, validateSafeExportOutDir } from "../lib/path-guards.mjs";
+import { expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, realOrNull, resolveUserExportOutDir, validateSafeExportOutDir, validateSafeExportOutPath } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
 import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
@@ -5383,15 +5383,122 @@ try {
       assert.notEqual(incThinkErr.status, 0);
       assert.match(incThinkErr.stderr, /--user-export \[dir\]/);
 
-      // Empty string item.error must not emit a dangling '**Error:**' line
+      // Empty string item.error must not emit a dangling '**Error:**' line and must report errorCount === 0
       const uConvEmptyErr = "conv-uexp-empty-err-20";
       writeU(uConvEmptyErr, "transcript_full.jsonl", [
         { step_index: 0, type: "USER_INPUT", content: "clean turn", error: "", created_at: "2026-12-06T10:02:00Z" }
       ]);
-      const emptyErrRes = runCli(["transcript", "export", uConvEmptyErr, "--user-export", uOutDir]);
+      const emptyErrRes = runCli(["transcript", "export", uConvEmptyErr, "--user-export", uOutDir, "--json"]);
       assert.equal(emptyErrRes.status, 0, emptyErrRes.stderr);
+      assert.equal(JSON.parse(emptyErrRes.stdout).files[0].errorCount, 0, "empty string error must report errorCount === 0");
       assert.doesNotMatch(fs.readFileSync(path.join(uOutDir, `${uConvEmptyErr}.md`), "utf8"), /\*\*Error:\*\*/);
       fs.rmSync(path.join(brainDir, uConvEmptyErr), { recursive: true, force: true });
+
+      // 20.4b --out refusal inside ~/.gemini/transcripts
+      assert.throws(() => validateSafeExportOutPath(path.join(uFixedDir, "bad.md")), /user-export/i);
+      for (const badOutArgs of [
+        ["transcript", "read", uConvFull, "--out", path.join(uFixedDir, "bad-read.md")],
+        ["transcript", "export", uConvFull, "--sanitized", "--out", path.join(uFixedDir, "bad-san.md")]
+      ]) {
+        const r = runCli(badOutArgs);
+        assert.notEqual(r.status, 0, `--out inside ~/.gemini/transcripts must fail: ${badOutArgs.join(" ")}`);
+        assert.match(r.stderr, /user-export|Refusing '--out'/i);
+      }
+
+      // 20.4c ReDoS timing bound + non-swallowing attributes + stripWrappedBase64Blocks tail/flush/FP preservation
+      const uConvB64 = "conv-uexp-b64-edge-20";
+      const header67 = "A".repeat(67);
+      const dashes64 = "-".repeat(64);
+      const dashes72 = "-".repeat(72);
+      const equals64 = "=".repeat(64);
+      const sha64 = "0123456789abcdef".repeat(4);
+      const pemLine = (idx) => `${String.fromCharCode(65 + idx)}bCdEfGhIjKlMnOpQrStUvWxYz0123456789+/aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789AB`;
+      const paddedPemPlusSha = [pemLine(0), pemLine(1), pemLine(2), `${pemLine(3).slice(0, 74)}==`, sha64].join("\n");
+      const fourPemPlusPath = [pemLine(4), pemLine(5), pemLine(6), pemLine(7), "packages/core/src/services/auth/handlers/session_validator_00000.mjs"].join("\n");
+      const fourPemPlusSha = [pemLine(8), pemLine(9), pemLine(10), pemLine(11), sha64].join("\n");
+      const relMultiSlashBlock = Array.from({ length: 4 }, (_, i) => `packages/core/src/services/auth/handlers/session_validator_item_${i}.mjs`).join("\n");
+      const gitRefsBlock = Array.from({ length: 4 }, (_, i) => `refs/remotes/origin/feature/transcript-export-hardening-branch-${i}00000`).join("\n");
+      const camelCaseBlock = Array.from({ length: 4 }, (_, i) => `VeryLongEnterpriseApplicationServiceConfigurationFactoryManagerBuilder${i}Impl`).join("\n");
+      const threeLinesPlusExit0 = [pemLine(12), pemLine(13), pemLine(14), "Exit0"].join("\n");
+      const redosPayload = `data:text/plain${";a=1".repeat(50000)} ${"charset=utf-8;".repeat(20000)} data:image/png;x=1" title="KEEP_ATTR_TEXT" data:image/png;base64,${"Z".repeat(260)}`;
+      writeU(uConvB64, "transcript_full.jsonl", [
+        {
+          step_index: 0,
+          type: "USER_INPUT",
+          content: [
+            redosPayload,
+            "", header67, pemLine(0), pemLine(1), pemLine(2), pemLine(3),
+            "", dashes64, dashes72, equals64,
+            "", paddedPemPlusSha,
+            "", fourPemPlusPath,
+            "", fourPemPlusSha,
+            "", relMultiSlashBlock,
+            "", gitRefsBlock,
+            "", camelCaseBlock,
+            "", threeLinesPlusExit0
+          ].join("\n"),
+          created_at: "2026-12-06T10:02:10Z"
+        }
+      ]);
+      const tRedos0 = Date.now();
+      const b64EdgeRes = runCli(["transcript", "export", uConvB64, "--user-export", uOutDir]);
+      const redosElapsedMs = Date.now() - tRedos0;
+      assert.equal(b64EdgeRes.status, 0, b64EdgeRes.stderr);
+      assert.ok(redosElapsedMs < 5000, `ReDoS-hardened base64 scrub must finish quickly (took ${redosElapsedMs}ms)`);
+      const b64EdgeMd = fs.readFileSync(path.join(uOutDir, `${uConvB64}.md`), "utf8");
+      assert.ok(b64EdgeMd.includes('title="KEEP_ATTR_TEXT"'), "bounded data URI regex must not swallow surrounding attributes");
+      assert.ok(!b64EdgeMd.includes("Z".repeat(200)), "valid data URI after attribute must still be scrubbed");
+      assert.ok(b64EdgeMd.includes(header67), "67-char header before 4x76 PEM must be preserved");
+      assert.ok(b64EdgeMd.includes(dashes64) && b64EdgeMd.includes(dashes72) && b64EdgeMd.includes(equals64), "64/72 dashes and 64 equals dividers must be preserved");
+      assert.ok(!b64EdgeMd.includes(pemLine(0)) && !b64EdgeMd.includes(pemLine(4)) && !b64EdgeMd.includes(pemLine(8)), "4x76 PEM blocks must be stripped");
+      assert.ok(b64EdgeMd.includes(sha64), "64-char SHA-256 after padded or 4x76 PEM must be preserved");
+      assert.ok(b64EdgeMd.includes("packages/core/src/services/auth/handlers/session_validator_00000.mjs"), "64-char path after 4x76 PEM must be preserved");
+      assert.ok(b64EdgeMd.includes(relMultiSlashBlock), "relative multi-slash paths must be preserved");
+      assert.ok(b64EdgeMd.includes(gitRefsBlock), "git refs block must be preserved");
+      assert.ok(b64EdgeMd.includes(camelCaseBlock), "CamelCase identifiers must be preserved");
+      assert.ok(b64EdgeMd.includes("Exit0"), "short status token Exit0 after 3x76 lines must not be swallowed");
+      fs.rmSync(path.join(brainDir, uConvB64), { recursive: true, force: true });
+
+      // 20.4d '$' inside profileHome (bare, ~/, bash-expanded, WSL UNC; still rejecting $EVIL / $HOME)
+      const dollarHome = path.join(uTmp, "prof$1");
+      const dollarFixed = path.join(dollarHome, ".gemini", "transcripts");
+      fs.mkdirSync(dollarFixed, { recursive: true });
+      assert.equal(resolveUserExportOutDir(null, { profileHome: dollarHome }), dollarFixed, "bare --user-export with $ in profileHome must work");
+      assert.equal(validateSafeExportOutDir("~/.gemini/transcripts", { profileHome: dollarHome }), dollarFixed, "~/ with $ in profileHome must work");
+      assert.equal(validateSafeExportOutDir(dollarFixed, { profileHome: dollarHome }), dollarFixed, "expanded literal path with $ in profileHome must work");
+      assert.equal(
+        validateSafeExportOutDir(`\\\\wsl.localhost\\Ubuntu${dollarFixed.replace(/\//g, "\\")}`, { platform: "linux", wslDistro: "Ubuntu", profileHome: dollarHome }),
+        dollarFixed,
+        "WSL UNC with $ in profileHome must work"
+      );
+      assert.throws(() => validateSafeExportOutDir(`${dollarHome}/.gemini/$EVIL`, { profileHome: dollarHome }), /environment variables/i);
+      assert.throws(() => validateSafeExportOutDir("$HOME/.gemini/transcripts", { profileHome: dollarHome }), /environment variables/i);
+
+      // 20.4e Duplicate --id current,current / current,CURRENT and empty --file "" guards
+      for (const curPair of ["current,current", "current,CURRENT"]) {
+        const hRes = runCli(["transcript", "health", "--id", curPair, "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+        assert.equal(hRes.status, 0, `health --id ${curPair} must succeed: ${hRes.stderr}`);
+        const eRes = runCli(["transcript", "export", "--id", curPair, "--sanitized"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+        assert.equal(eRes.status, 0, `export --sanitized --id ${curPair} must succeed: ${eRes.stderr}`);
+        clearUGrants();
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: uConvFull, mode: "open" });
+        const uPairRes = runCli(["transcript", "export", "--id", curPair, "--user-export", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+        assert.equal(uPairRes.status, 0, `in-session export --user-export --id ${curPair} must succeed: ${uPairRes.stderr}`);
+        const standalonePair = runCli(["transcript", "export", "--id", curPair, "--user-export", uOutDir]);
+        assert.doesNotMatch(standalonePair.stderr, /cannot be combined with multiple/i, `standalone --id ${curPair} must deduplicate before multi-id check`);
+      }
+      for (const emptyFileArgs of [
+        ["transcript", "read", "--file", ""],
+        ["transcript", "query", "--query", "x", "--file", ""],
+        ["transcript", "step", "0", "--file", ""],
+        ["transcript", "health", "--file", ""],
+        ["transcript", "export", "--sanitized", "--file", ""],
+        ["transcript", "export", "--user-export", uOutDir, "--file", ""]
+      ]) {
+        const efRes = runCli(emptyFileArgs);
+        assert.notEqual(efRes.status, 0, `empty --file "" must fail: ${emptyFileArgs.join(" ")}`);
+        assert.match(efRes.stderr, /Invalid --file path ''/i);
+      }
 
       // 20.5 Child-session, global, missing-lineage defense-in-depth (checked before filesystem probing) & in-session grant enforcement/cleanup
       for (const badCaller of [uConvChild1, "global", "conv-uexp-missing-lineage"]) {
@@ -5405,6 +5512,75 @@ try {
           assert.doesNotMatch(blocked.stderr, /non-directory/i);
         }
       }
+
+      // Child --file non-probing: both no-grant (deny & self-only launch-restricted) and self-only + own grant must NOT leak existence
+      const uConvChildDeny = "conv-uexp-child-deny-20";
+      const uConvChildSelf = "conv-uexp-child-self-20";
+      writeU(uConvChildDeny, "transcript.jsonl", [
+        { step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${uConvFull} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\ndeny`, created_at: "2026-12-06T10:03:00Z" }
+      ]);
+      writeU(uConvChildSelf, "transcript.jsonl", [
+        { step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${uConvFull} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nself`, created_at: "2026-12-06T10:03:05Z" }
+      ]);
+      fs.mkdirSync(getStateDir(), { recursive: true });
+      const childDenyState = path.join(getStateDir(), `agy-session-${uConvChildDeny}.json`);
+      const childSelfState = path.join(getStateDir(), `agy-session-${uConvChildSelf}.json`);
+      fs.writeFileSync(childDenyState, JSON.stringify({ conversationId: uConvChildDeny, lastSeenTime: Date.now(), lineage: { isChildSession: true, parentConvId: uConvFull, launchDirective: "deny" } }));
+      fs.writeFileSync(childSelfState, JSON.stringify({ conversationId: uConvChildSelf, lastSeenTime: Date.now(), lineage: { isChildSession: true, parentConvId: uConvFull, launchDirective: "self-only" } }));
+      const extExistingJsonl = path.join(uTmp, `${uConvFull}.jsonl`);
+      const extMissingJsonl = path.join(uTmp, "does-not-exist-probe.jsonl");
+      fs.writeFileSync(extExistingJsonl, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "external" }) + "\n");
+      try {
+        for (const childId of [uConvChildDeny, uConvChildSelf]) {
+          clearUGrants();
+          const rExist = runCli(["transcript", "read", "--file", extExistingJsonl], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: childId });
+          const rMiss = runCli(["transcript", "read", "--file", extMissingJsonl], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: childId });
+          assert.notEqual(rExist.status, 0);
+          assert.notEqual(rMiss.status, 0);
+          assert.doesNotMatch(rExist.stderr, /not found/i);
+          assert.doesNotMatch(rMiss.stderr, /not found/i);
+          assert.match(rExist.stderr, /Governance|restricted|disabled/i);
+          assert.match(rMiss.stderr, /Governance|restricted|disabled/i);
+        }
+        // self-only + minted own-session grant must STILL block external --file BEFORE existsSync (no existence oracle)
+        clearUGrants();
+        recordTranscriptHookGrant({ callerConvId: uConvChildSelf, subcommand: "read", targetConvId: uConvChildSelf, mode: "self-only" });
+        const selfGrantExist = runCli(["transcript", "read", "--file", extExistingJsonl], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvChildSelf });
+        clearUGrants();
+        recordTranscriptHookGrant({ callerConvId: uConvChildSelf, subcommand: "read", targetConvId: uConvChildSelf, mode: "self-only" });
+        const selfGrantMiss = runCli(["transcript", "read", "--file", extMissingJsonl], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvChildSelf });
+        assert.notEqual(selfGrantExist.status, 0);
+        assert.notEqual(selfGrantMiss.status, 0);
+        assert.match(selfGrantExist.stderr, /Cross-session '--file' access outside/i);
+        assert.match(selfGrantMiss.stderr, /Cross-session '--file' access outside/i);
+        assert.doesNotMatch(selfGrantMiss.stderr, /not found/i);
+      } finally {
+        fs.rmSync(childDenyState, { force: true });
+        fs.rmSync(childSelfState, { force: true });
+        fs.rmSync(path.join(brainDir, uConvChildDeny), { recursive: true, force: true });
+        fs.rmSync(path.join(brainDir, uConvChildSelf), { recursive: true, force: true });
+      }
+
+      // In-session --user-export --file containment: external /tmp/<convId>.jsonl, mismatched <brainDir>/evil.jsonl, and symlinked transcript_full.jsonl escape
+      const evilBrainJsonl = path.join(brainDir, "evil.jsonl");
+      fs.writeFileSync(evilBrainJsonl, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "evil root" }) + "\n");
+      const uConvSymEsc = "conv-uexp-sym-escape-20";
+      const symEscLogs = path.join(brainDir, uConvSymEsc, ".system_generated", "logs");
+      fs.mkdirSync(symEscLogs, { recursive: true });
+      fs.symlinkSync(extExistingJsonl, path.join(symEscLogs, "transcript_full.jsonl"));
+      for (const [label, badFile, grantTarget] of [
+        ["external /tmp/<convId>.jsonl", extExistingJsonl, uConvFull],
+        ["mismatched <brainDir>/evil.jsonl", evilBrainJsonl, null],
+        ["symlinked transcript_full.jsonl escape", path.join(symEscLogs, "transcript_full.jsonl"), uConvSymEsc]
+      ]) {
+        clearUGrants();
+        recordTranscriptHookGrant({ callerConvId: uConvFull, subcommand: "user-export", targetConvId: grantTarget, mode: "open" });
+        const r = runCli(["transcript", "export", "--file", badFile, "--user-export"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uConvFull });
+        assert.notEqual(r.status, 0, `in-session --user-export --file (${label}) must fail`);
+        assert.match(r.stderr, /containment|derive a valid conversation/i, `${label} stderr: ${r.stderr}`);
+      }
+      fs.rmSync(evilBrainJsonl, { force: true });
+      fs.rmSync(path.join(brainDir, uConvSymEsc), { recursive: true, force: true });
 
       // Open-mode in-session invocation WITHOUT a user-export grant MUST fail (prevents direct node -e / bash bypass of force_ask)
       const countUGrants = () => {

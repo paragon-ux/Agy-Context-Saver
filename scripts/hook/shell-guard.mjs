@@ -17,10 +17,12 @@ import { quoteForCmd } from "../rtk-run.mjs";
 import { isCompatibleRtkVersion } from "../provision-rtk.mjs";
 import {
   getProfileHomeDir,
+  getUserExportFixedDir,
   getBrainDirs,
   resolveRealOrAncestorPath,
   realOrNull,
   extractConvId,
+  isContainedInDir,
   isContainedInAnyBrainDir,
   isProtectedExportOutPath,
   isSafeSelfOnlyOutPath,
@@ -59,6 +61,7 @@ import {
   isProtectedGovernanceDirPath,
   isProtectedUserExportDirPath,
   hasCodeInterpreterUserExportMutation,
+  mentionsProtectedUserExportDir,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
@@ -215,24 +218,14 @@ export function resolveCachedHostEnv() {
   if (cachedRtkKey === key && cachedRtkValue !== undefined) return { rtk: cachedRtkValue };
   if (parsed && parsed.key === key && typeof parsed.pathEnv !== "string" && hasValidCachedResolved(parsed.resolved ?? null)) { cachedRtkKey = key; cachedRtkValue = parsed.resolved ?? null; return { rtk: cachedRtkValue }; }
 
-  const opts = { encoding: "utf-8", timeout: 2000, windowsHide: true };
-  let resolved = null;
-  if (pathCandidate) {
-    const r = spawnRtk(pathCandidate, ["--version"], opts);
-    if (!r.error && r.status === 0 && isCompatibleRtkVersion(r.stdout)) {
-      resolved = { exe: pathCandidate, prefix: "rtk", version: extractRtkSemver(r.stdout) };
-    }
-  }
-  if (!resolved && localCandidate) {
-    const r = spawnRtk(localCandidate, ["--version"], opts);
-    if (!r.error && r.status === 0 && isCompatibleRtkVersion(r.stdout)) {
-      const normLocal = localCandidate.replace(/\\/g, "/");
-      const prefix = os.platform() === "win32" && winLauncher
-        ? `node "${winLauncher.replace(/\\/g, "/")}"`
-        : (/\s/.test(normLocal) ? `"${normLocal}"` : normLocal);
-      resolved = { exe: localCandidate, prefix, version: extractRtkSemver(r.stdout) };
-    }
-  }
+  const probeRtk = (exe, makePrefix) => {
+    const r = exe && spawnRtk(exe, ["--version"], { encoding: "utf-8", timeout: 2000, windowsHide: true });
+    return r && !r.error && r.status === 0 && isCompatibleRtkVersion(r.stdout) ? { exe, prefix: makePrefix(), version: extractRtkSemver(r.stdout) } : null;
+  };
+  const resolved = probeRtk(pathCandidate, () => "rtk") || probeRtk(localCandidate, () => {
+    const normLocal = localCandidate.replace(/\\/g, "/");
+    return os.platform() === "win32" && winLauncher ? `node "${winLauncher.replace(/\\/g, "/")}"` : (/\s/.test(normLocal) ? `"${normLocal}"` : normLocal);
+  });
 
   cachedRtkKey = key;
   cachedRtkValue = resolved;
@@ -247,16 +240,17 @@ export function resolveCachedHostEnv() {
 // Quote- & Heredoc-Aware Shell Segment Parser & Tokenizer
 // ============================================================================
 
+const wordSet = (s) => new Set(s.split(" "));
 const SHELL_ESCAPE_CHARS = new Set([" ", "\t", "\n", "\r", ";", "|", "&", "<", ">", "(", ")", '"', "'", "\\", "$", "`"]);
 const REDIRECT_OP_REGEX = /^(?:&>>?|(?:\d+)?(?:>>?|<<<?|<|<<-|<&|>&|>\||<>))$/;
 const REDIRECT_ATTACHED_REGEX = /^(?:\d+)?(?:>>?|>\||<<?)(.+)$/;
 const REDIRECT_CLOSE_REGEX = /^(?:\d+)?[<>]&-$/;
-const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
 const SHELL_CONTROL_KEYWORDS = new Set(["{", "!", "if", "then", "elif", "else", "do", "while", "until", "time", "&"]);
 const SUDO_VALUE_FLAGS = new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "--user", "--group", "--host"]);
 const SIMPLE_WRAPPERS = new Set(["command", "builtin", "exec", "nohup", "time"]);
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "eval"]);
-const CODE_INTERPRETERS = new Set(["python", "python2", "python3", "node", "perl", "ruby", "php", "pwsh", "powershell"]);
+const CODE_INTERPRETERS = new Set(["python", "python2", "python3", "node", "bun", "deno", "tsx", "perl", "ruby", "php", "pwsh", "powershell"]);
+const isCodeInterpreter = (v) => CODE_INTERPRETERS.has(v) || /^(?:python|pypy|ruby|perl|php)[235]?(?:\.\d+)*$/.test(v);
 
 const normalizeCmdName = (tok) => path.basename(String(tok || "").replace(/\\/g, "/")).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
 const isUnquotedRedir = (t) => Boolean(t && !t.quoted && (REDIRECT_OP_REGEX.test(t.raw) || REDIRECT_ATTACHED_REGEX.test(t.raw)));
@@ -470,23 +464,39 @@ export function tokenizeShellWordsDetailed(text) {
 const getSegTokens = (seg) => (seg._tokens ||= tokenizeShellWordsDetailed(seg.text || ""));
 const tokenizeShellWords = (text) => tokenizeShellWordsDetailed(text).map((t) => t.value);
 
-function skipEnvTokens(tokens, startIdx = 0) {
+function parseEnvPrefix(tokens, envIdx, onChdir = null) {
+  let i = envIdx + 1;
+  while (i < tokens.length) {
+    const v = tokens[i].value;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i].raw)) { i++; continue; }
+    if (v === "--") { i++; break; }
+    if (!v.startsWith("-")) break;
+    if (v === "-S" || v === "--split-string" || v.startsWith("--split-string=") || (!v.startsWith("--") && /^-[i0v]*S/.test(v))) {
+      return { nextIdx: envIdx, splitIdx: i };
+    }
+    if (v === "--chdir" || (!v.startsWith("--") && /^-[i0v]*C$/.test(v))) {
+      if (i + 1 < tokens.length) { const dir = tokens[++i].value; onChdir?.(dir); }
+      i++; continue;
+    }
+    if (v.startsWith("--chdir=")) { onChdir?.(v.slice(8)); i++; continue; }
+    const sc = !v.startsWith("--") && v.match(/^-[i0v]*C(.+)$/);
+    if (sc) { onChdir?.(sc[1]); i++; continue; }
+    if (["-u", "--unset", "-a", "--argv0"].includes(v) || (!v.startsWith("--") && /^-[i0v]*[ua]$/.test(v))) {
+      if (i + 1 < tokens.length) i++;
+    }
+    i++;
+  }
+  return { nextIdx: i, splitIdx: -1 };
+}
+
+function skipEnvTokens(tokens, startIdx = 0, onChdir = null) {
   let idx = startIdx;
   while (idx < tokens.length) {
-    const tok = tokens[idx];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok.raw)) { idx++; continue; }
-    if (normalizeCmdName(tok.value) === "env") {
-      idx++;
-      while (idx < tokens.length) {
-        const sub = tokens[idx];
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(sub.raw)) { idx++; continue; }
-        if (sub.value.startsWith("-") && sub.value !== "-") {
-          idx += ENV_VALUE_FLAGS.has(sub.value) && idx + 1 < tokens.length ? 2 : 1;
-          continue;
-        }
-        break;
-      }
-      continue;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx].raw)) { idx++; continue; }
+    if (normalizeCmdName(tokens[idx].value) === "env") {
+      const { nextIdx, splitIdx } = parseEnvPrefix(tokens, idx, onChdir);
+      if (splitIdx !== -1) break;
+      idx = nextIdx; continue;
     }
     break;
   }
@@ -510,7 +520,17 @@ function skipSingleRedirectToken(tokens, idx) {
   return idx;
 }
 
-export function stripLeadingShellPrefixes(tokens, startIdx = 0) {
+function stripRedirTokens(tokens, startIdx = 0) {
+  const out = [];
+  for (let i = startIdx; i < tokens.length; i++) {
+    const next = skipSingleRedirectToken(tokens, i);
+    if (next !== i) { i = next - 1; continue; }
+    out.push(tokens[i]);
+  }
+  return out;
+}
+
+export function stripLeadingShellPrefixes(tokens, startIdx = 0, onChdir = null) {
   let idx = startIdx;
   while (idx < tokens.length) {
     const beforeIdx = idx;
@@ -519,7 +539,7 @@ export function stripLeadingShellPrefixes(tokens, startIdx = 0) {
     };
     const nextRedir = skipSingleRedirectToken(tokens, idx);
     if (nextRedir !== idx) { idx = nextRedir; assertProgress(); continue; }
-    const nextEnv = skipEnvTokens(tokens, idx);
+    const nextEnv = skipEnvTokens(tokens, idx, onChdir);
     if (nextEnv !== idx) { idx = nextEnv; assertProgress(); continue; }
     if (!tokens[idx].quoted && SHELL_CONTROL_KEYWORDS.has(tokens[idx].value.toLowerCase())) { idx++; assertProgress(); continue; }
     const cmd = normalizeCmdName(tokens[idx].value);
@@ -601,33 +621,35 @@ function extractSimpleWrappedScript(segText) {
   while (headIdx < detailed.length) {
     const nextRedir = skipSingleRedirectToken(detailed, headIdx);
     if (nextRedir !== headIdx) { headIdx = nextRedir; continue; }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(detailed[headIdx].raw)) { headIdx++; continue; }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(detailed[headIdx].raw) || (!detailed[headIdx].quoted && SHELL_CONTROL_KEYWORDS.has(detailed[headIdx].value.toLowerCase()))) { headIdx++; continue; }
     break;
   }
   if (headIdx >= detailed.length - 1) return null;
   const cmd0 = normalizeCmdName(detailed[headIdx].value);
   if (cmd0 === "env") {
-    for (let i = headIdx + 1; i < detailed.length; i++) {
-      const v = detailed[i].value;
-      if (v === "--") break;
-      if ((v === "-S" || v === "--split-string") && i + 1 < detailed.length) {
-        return { hadEnvPrefix: true, innerScript: detailed.slice(i + 1).map((t) => t.value).join(" ") };
-      }
-      if (v.startsWith("--split-string=")) {
-        return { hadEnvPrefix: true, innerScript: [v.slice(15), ...detailed.slice(i + 1).map((t) => t.value)].filter(Boolean).join(" ") };
-      }
-      if (!v.startsWith("--") && /^-[a-zA-Z]*S/.test(v)) {
-        const tail = v.slice(v.indexOf("S") + 1);
-        const inner = [tail, ...detailed.slice(i + 1).map((t) => t.value)].filter(Boolean).join(" ");
-        if (inner) return { hadEnvPrefix: true, innerScript: inner };
-      }
+    const { splitIdx } = parseEnvPrefix(detailed, headIdx);
+    if (splitIdx !== -1) {
+      const sv = detailed[splitIdx].value, isSep = sv === "-S" || sv === "--split-string";
+      const head = isSep ? (detailed[splitIdx + 1]?.value ?? "") : sv.startsWith("--split-string=") ? sv.slice(15) : sv.slice(sv.indexOf("S") + 1);
+      const inner = [head, ...detailed.slice(splitIdx + (isSep ? 2 : 1)).map((t) => t.raw)].filter(Boolean).join(" ").trim();
+      const firstCmd = inner && tokenizeShellWordsDetailed(inner).find((t) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t.raw));
+      if (inner) return { hadEnvPrefix: true, innerScript: firstCmd?.value.startsWith("-") ? `env ${inner}` : inner };
     }
   }
-  if (cmd0 === "eval") return { hadEnvPrefix: Boolean(envPrefix.trim()), innerScript: detailed.slice(headIdx + 1).map((t) => t.value).join(" ") };
-  if (["bash", "sh", "zsh", "dash"].includes(cmd0) && detailed.length >= headIdx + 3) {
-    for (let i = headIdx + 1; i < detailed.length - 1; i++) {
-      if (detailed[i].value === "--") break;
-      if (/^-[a-z]*c$/i.test(detailed[i].value)) return { hadEnvPrefix: Boolean(envPrefix.trim()), innerScript: detailed[i + 1].value };
+  if (cmd0 === "eval") {
+    const evalArgs = detailed.slice(headIdx + 1);
+    if (evalArgs[0]?.value === "--") evalArgs.shift();
+    return evalArgs.length ? { hadEnvPrefix: Boolean(envPrefix.trim()), innerScript: evalArgs.map((t) => t.value).join(" ") } : null;
+  }
+  if (["bash", "sh", "zsh", "dash", "ksh"].includes(cmd0) && detailed.length >= headIdx + 3) {
+    let hasC = false;
+    for (let i = headIdx + 1; i < detailed.length; i++) {
+      const v = detailed[i].value;
+      if (v === "--") return hasC && i + 1 < detailed.length ? { hadEnvPrefix: Boolean(envPrefix.trim()), innerScript: detailed[i + 1].value } : null;
+      if (v === "--rcfile" || v === "--init-file") { i++; continue; }
+      if (/^[-+][a-zA-Z]+$/.test(v)) { if (v[0] === "-" && v.includes("c")) hasC = true; i += (v.match(/[oO]/g)?.length || 0); continue; }
+      if (v.startsWith("-") || v.startsWith("+")) continue;
+      return hasC ? { hadEnvPrefix: Boolean(envPrefix.trim()), innerScript: v } : null;
     }
   }
   if (cmd0 === "cmd" && detailed.length >= headIdx + 3) {
@@ -657,44 +679,17 @@ function isSingleUnchainedShellCmd(segments) {
 // Concise LH-09-B Governance & Benchmark Shell Mutation Check
 // ============================================================================
 
-const OBVIOUS_MUTATION_VERBS = new Set([
-  "rm", "del", "remove-item", "mv", "cp", "ln", "tee", "truncate", "shred", "dd", "patch", "chmod", "chown", "sed", "perl", "find", "install",
-  "mkdir", "md", "rmdir", "touch", "new-item", "set-content", "add-content", "out-file"
-]);
-const DIR_MUTATION_VERBS = new Set(["rm", "del", "remove-item", "mv", "cp", "ln", "chmod", "chown", "find", "install", "mkdir", "md", "rmdir", "new-item"]);
-const DESTRUCTIVE_CONFIG_VERBS = new Set(["rm", "del", "remove-item", "mv", "ln", "truncate", "shred", "dd", "chmod", "chown", "find", "rmdir"]);
+const OBVIOUS_MUTATION_VERBS = wordSet("rm del remove-item unlink mv move-item rename-item cp copy-item ln tee truncate shred dd patch chmod chown sed perl find install mkdir md rmdir touch new-item set-content add-content out-file clear-content rsync tar zip unzip curl wget");
+const DIR_MUTATION_VERBS = wordSet("rm del remove-item unlink mv move-item rename-item cp copy-item ln chmod chown find install mkdir md rmdir new-item rsync tar");
+const DESTRUCTIVE_CONFIG_VERBS = wordSet("rm del remove-item unlink mv move-item rename-item ln truncate shred dd chmod chown find rmdir");
 
-const SED_LONG_OPTS = [
-  "--quiet", "--silent", "--debug", "--expression", "--file", "--follow-symlinks",
-  "--in-place", "--line-length", "--posix", "--regexp-extended", "--separate",
-  "--sandbox", "--unbuffered", "--null-data", "--help", "--version"
-];
+const SED_LONG_OPTS = "--quiet --silent --debug --expression --file --follow-symlinks --in-place --line-length --posix --regexp-extended --separate --sandbox --unbuffered --null-data --help --version".split(" ");
 
 const COREUTILS_LONG_OPTS = {
-  cp: [
-    "--archive", "--attributes-only", "--backup", "--copy-contents", "--debug", "--dereference", "--force",
-    "--interactive", "--keep-directory-symlink", "--link", "--no-clobber", "--no-dereference", "--no-preserve",
-    "--no-target-directory", "--one-file-system", "--parents", "--preserve", "--recursive",
-    "--reflink", "--remove-destination", "--sparse", "--strip-trailing-slashes",
-    "--suffix", "--symbolic-link", "--target-directory", "--update", "--verbose",
-    "--context", "--help", "--version"
-  ],
-  ln: [
-    "--backup", "--directory", "--force", "--interactive", "--logical",
-    "--no-dereference", "--no-target-directory", "--physical", "--relative",
-    "--suffix", "--symbolic", "--target-directory", "--verbose", "--help", "--version"
-  ],
-  mv: [
-    "--backup", "--debug", "--exchange", "--force", "--interactive", "--no-clobber",
-    "--no-copy", "--no-target-directory", "--strip-trailing-slashes", "--suffix",
-    "--target-directory", "--update", "--verbose", "--context", "--help", "--version"
-  ],
-  install: [
-    "--backup", "--compare", "--debug", "--directory", "--group", "--mode",
-    "--no-target-directory", "--owner", "--preserve-timestamps", "--preserve-context",
-    "--strip", "--strip-program", "--suffix", "--target-directory", "--unprivileged", "--verbose",
-    "--context", "--help", "--version"
-  ]
+  cp: "--archive --attributes-only --backup --copy-contents --debug --dereference --force --interactive --keep-directory-symlink --link --no-clobber --no-dereference --no-preserve --no-target-directory --one-file-system --parents --preserve --recursive --reflink --remove-destination --sparse --strip-trailing-slashes --suffix --symbolic-link --target-directory --update --verbose --context --help --version".split(" "),
+  ln: "--backup --directory --force --interactive --logical --no-dereference --no-target-directory --physical --relative --suffix --symbolic --target-directory --verbose --help --version".split(" "),
+  mv: "--backup --debug --exchange --force --interactive --no-clobber --no-copy --no-target-directory --strip-trailing-slashes --suffix --target-directory --update --verbose --context --help --version".split(" "),
+  install: "--backup --compare --debug --directory --group --mode --no-target-directory --owner --preserve-timestamps --preserve-context --strip --strip-program --suffix --target-directory --unprivileged --verbose --context --help --version".split(" ")
 };
 const COREUTILS_BOOL_SHORTS = {
   cp: "abcdfHilLnPpRrsTuvxZNX",
@@ -714,59 +709,31 @@ function resolveLongOption(optName, candidates) {
 
 function extractSedMutationTargets(vals) {
   const positionals = [];
-  let hasInPlace = false;
-  let hasExplicitScript = false;
-  let ambiguousScript = false;
-  let prevStandaloneInPlace = false;
-  let afterDD = false;
+  let hasInPlace = false, hasExplicitScript = false, ambiguousScript = false, prevStandaloneInPlace = false, afterDD = false;
   for (let i = 0; i < vals.length; i++) {
-    const v = vals[i];
-    const afterInPlace = prevStandaloneInPlace;
+    const v = vals[i], afterInPlace = prevStandaloneInPlace;
     prevStandaloneInPlace = false;
-    if (!afterDD && v === "--") {
-      afterDD = true;
-      continue;
-    }
+    if (!afterDD && v === "--") { afterDD = true; continue; }
     if (!afterDD && v.startsWith("--")) {
-      const eqIdx = v.indexOf("=");
-      const optName = eqIdx === -1 ? v : v.slice(0, eqIdx);
-      const hasEq = eqIdx !== -1;
+      const eqIdx = v.indexOf("="), optName = eqIdx === -1 ? v : v.slice(0, eqIdx), hasEq = eqIdx !== -1;
       const resolved = resolveLongOption(optName, SED_LONG_OPTS);
-      if (resolved === "--in-place") {
-        hasInPlace = true;
-      } else if (resolved === "--expression" || resolved === "--file") {
-        if (!hasEq) {
-          if (afterInPlace && (hasExplicitScript || i + 2 >= vals.length)) ambiguousScript = true;
-          else i += 1;
-        }
+      if (resolved === "--in-place") hasInPlace = true;
+      else if (resolved === "--expression" || resolved === "--file") {
+        if (!hasEq) { if (afterInPlace && (hasExplicitScript || i + 2 >= vals.length)) ambiguousScript = true; else i++; }
         hasExplicitScript = true;
-      } else if (resolved === "--line-length") {
-        if (!hasEq) ambiguousScript = true;
-      } else if (!resolved || hasEq) {
-        ambiguousScript = true;
-      }
+      } else if (resolved === "--line-length") { if (!hasEq) ambiguousScript = true; }
+      else if (!resolved || hasEq) ambiguousScript = true;
       continue;
     }
     if (!afterDD && v.startsWith("-") && v.length > 1) {
       for (let k = 1; k < v.length; k++) {
         const ch = v[k];
         if (ch === "e" || ch === "f") {
-          if (k + 1 >= v.length) {
-            if (afterInPlace && (hasExplicitScript || i + 2 >= vals.length)) ambiguousScript = true;
-            else i += 1;
-          }
-          hasExplicitScript = true;
-          break;
+          if (k + 1 >= v.length) { if (afterInPlace && (hasExplicitScript || i + 2 >= vals.length)) ambiguousScript = true; else i++; }
+          hasExplicitScript = true; break;
         }
-        if (ch === "l") {
-          ambiguousScript = true;
-          continue;
-        }
-        if (ch === "i" || ch === "I") {
-          hasInPlace = true;
-          if (k + 1 >= v.length) prevStandaloneInPlace = true;
-          break;
-        }
+        if (ch === "l") { ambiguousScript = true; continue; }
+        if (ch === "i" || ch === "I") { hasInPlace = true; if (k + 1 >= v.length) prevStandaloneInPlace = true; break; }
       }
       continue;
     }
@@ -778,148 +745,111 @@ function extractSedMutationTargets(vals) {
 
 function extractPerlMutationTargets(vals) {
   const positionals = [];
-  let hasInPlace = false;
-  let hasExplicitScript = false;
-  let afterDD = false;
+  let hasInPlace = false, hasExplicitScript = false, afterDD = false;
   for (let i = 0; i < vals.length; i++) {
     const v = vals[i];
-    if (!afterDD && v === "--") {
-      afterDD = true;
-      continue;
-    }
+    if (!afterDD && v === "--") { afterDD = true; continue; }
     if (!afterDD && v.startsWith("-") && v.length > 1 && !v.startsWith("--")) {
       for (let k = 1; k < v.length; k++) {
         const ch = v[k];
-        if (ch === "e" || ch === "E") {
-          hasExplicitScript = true;
-          if (k + 1 >= v.length) i += 1;
-          break;
-        }
-        if (ch === "i") {
-          hasInPlace = true;
-          break;
-        }
+        if (ch === "e" || ch === "E") { hasExplicitScript = true; if (k + 1 >= v.length) i++; break; }
+        if (ch === "i") { hasInPlace = true; break; }
       }
       continue;
     }
     if (!afterDD && v.startsWith("--")) continue;
     positionals.push(v);
   }
-  if (!hasInPlace) return [];
-  return hasExplicitScript ? positionals : (positionals.length > 1 ? positionals.slice(1) : positionals);
+  return !hasInPlace ? [] : hasExplicitScript ? positionals : (positionals.length > 1 ? positionals.slice(1) : positionals);
 }
 
 function parseCoreutilsPass(verb, vals, bsdInstall = false) {
-    const targetDirs = [];
-    const positionals = [];
-    let afterDD = false;
-    let hasInstallDirMode = false;
-    let ambiguousOperands = false;
-    let sawTrailingOpt = false;
-    const longOpts = COREUTILS_LONG_OPTS[verb];
-    const boolShorts = bsdInstall ? "bcCDpSsvU" : COREUTILS_BOOL_SHORTS[verb];
-    for (let i = 0; i < vals.length; i++) {
-      const v = vals[i];
-      if (!afterDD && (!bsdInstall || positionals.length === 0) && v === "--") {
-        if (positionals.length > 0) sawTrailingOpt = true;
-        afterDD = true;
+  const targetDirs = [], positionals = [], longOpts = COREUTILS_LONG_OPTS[verb];
+  const boolShorts = bsdInstall ? "bcCDpSsvU" : COREUTILS_BOOL_SHORTS[verb];
+  let afterDD = false, hasInstallDirMode = false, ambiguousOperands = false, sawTrailingOpt = false, noTargetDir = false, parents = false;
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (!afterDD && (!bsdInstall || positionals.length === 0) && v === "--") {
+      if (positionals.length > 0) sawTrailingOpt = true;
+      afterDD = true; continue;
+    }
+    if (!afterDD && (!bsdInstall || positionals.length === 0) && v.startsWith("-") && v !== "-") {
+      if (positionals.length > 0) sawTrailingOpt = true;
+      if (v.startsWith("--")) {
+        if (bsdInstall) return null;
+        const eqIdx = v.indexOf("="), optName = eqIdx === -1 ? v : v.slice(0, eqIdx), resolved = resolveLongOption(optName, longOpts);
+        if (resolved === "--target-directory") {
+          if (eqIdx !== -1) targetDirs.push(v.slice(eqIdx + 1));
+          else if (i + 1 < vals.length) targetDirs.push(vals[++i]);
+          else ambiguousOperands = true;
+        } else if (resolved === "--no-target-directory") noTargetDir = true;
+        else if (verb === "cp" && resolved === "--parents") parents = true;
+        else if (verb === "install" && resolved === "--directory") { if (eqIdx === -1) hasInstallDirMode = true; else ambiguousOperands = true; }
+        else if (!resolved) { if (verb === "install" && positionals.length === 0) return null; ambiguousOperands = true; }
+        else if (COREUTILS_REQUIRED_ARG_LONGS.has(resolved) && eqIdx === -1) { if (i + 1 < vals.length) i++; else ambiguousOperands = true; }
         continue;
       }
-      if (!afterDD && (!bsdInstall || positionals.length === 0) && v.startsWith("-") && v !== "-") {
-        if (positionals.length > 0) sawTrailingOpt = true;
-        if (v.startsWith("--")) {
+      for (let k = 1; k < v.length; k++) {
+        const ch = v[k];
+        if (ch === "t") {
           if (bsdInstall) return null;
-          const eqIdx = v.indexOf("=");
-          const optName = eqIdx === -1 ? v : v.slice(0, eqIdx);
-          const resolved = resolveLongOption(optName, longOpts);
-          if (resolved === "--target-directory") {
-            if (eqIdx !== -1) targetDirs.push(v.slice(eqIdx + 1));
-            else if (i + 1 < vals.length) targetDirs.push(vals[++i]);
-            else ambiguousOperands = true;
-          } else if (verb === "install" && resolved === "--directory") {
-            if (eqIdx === -1) hasInstallDirMode = true;
-            else ambiguousOperands = true;
-          } else if (!resolved) {
-            if (verb === "install" && positionals.length === 0) return null;
-            ambiguousOperands = true;
-          } else if (COREUTILS_REQUIRED_ARG_LONGS.has(resolved) && eqIdx === -1) {
-            if (i + 1 < vals.length) i++;
-            else ambiguousOperands = true;
-          }
-          continue;
+          if (k + 1 < v.length) targetDirs.push(v.slice(k + 1));
+          else if (i + 1 < vals.length) targetDirs.push(vals[++i]);
+          else ambiguousOperands = true;
+          break;
         }
-        for (let k = 1; k < v.length; k++) {
-          const ch = v[k];
-          if (ch === "t") {
-            if (bsdInstall) return null;
-            if (k + 1 < v.length) targetDirs.push(v.slice(k + 1));
-            else if (i + 1 < vals.length) targetDirs.push(vals[++i]);
-            else ambiguousOperands = true;
-            break;
-          }
-          if (verb === "install") {
-            if (ch === "d") { hasInstallDirMode = true; continue; }
-            if ((bsdInstall ? "BfglmoNT" : "gmoS").includes(ch)) {
-              if (k + 1 >= v.length) { if (i + 1 < vals.length) i++; else ambiguousOperands = true; }
-              break;
-            }
-            if ("hM".includes(ch)) {
-              ambiguousOperands = true;
-              if (k + 1 < v.length) { if (ch === "M") targetDirs.push(v.slice(k + 1)); continue; }
-              break;
-            }
-          } else if (ch === "S") {
-            if (k + 1 >= v.length) { if (i + 1 < vals.length) i++; else ambiguousOperands = true; }
-            break;
-          }
-          if (!boolShorts.includes(ch)) {
-            if (verb === "install" && positionals.length === 0) return null;
-            ambiguousOperands = true;
-            break;
-          }
-        }
-        continue;
+        if (verb === "install") {
+          if (ch === "d") { hasInstallDirMode = true; continue; }
+          if ((bsdInstall ? "BfglmoNT" : "gmoS").includes(ch)) { if (k + 1 >= v.length) { if (i + 1 < vals.length) i++; else ambiguousOperands = true; } break; }
+          if ("hM".includes(ch)) { ambiguousOperands = true; if (k + 1 < v.length) { if (ch === "M") targetDirs.push(v.slice(k + 1)); continue; } break; }
+        } else if (ch === "S") { if (k + 1 >= v.length) { if (i + 1 < vals.length) i++; else ambiguousOperands = true; } break; }
+        if (!bsdInstall && ch === "T") { noTargetDir = true; continue; }
+        if (!boolShorts.includes(ch)) { if (verb === "install" && positionals.length === 0) return null; ambiguousOperands = true; break; }
       }
-      if (bsdInstall && !afterDD && v.startsWith("-") && v !== "-") sawTrailingOpt = true;
-      positionals.push(v);
+      continue;
     }
-    const bsdTrailingDest = (!bsdInstall && verb !== "install" && sawTrailingOpt && vals.length >= 2) ? [vals[vals.length - 1]] : [];
-    let dests;
-    if ((verb === "install" && hasInstallDirMode) || ambiguousOperands) {
-      dests = [...targetDirs, ...positionals, ...bsdTrailingDest];
-    } else if (targetDirs.length > 0) {
-      dests = [...targetDirs, ...bsdTrailingDest];
-    } else if (positionals.length >= 2) {
-      dests = [positionals[positionals.length - 1], ...bsdTrailingDest];
-    } else if (verb === "ln" && positionals.length === 1) {
-      const implicitName = path.posix.basename(positionals[0].replace(/\\/g, "/").replace(/\/+$/, "")) || ".";
-      const baseDests = implicitName === "." ? ["."] : [".", implicitName];
-      dests = [...baseDests, ...bsdTrailingDest];
-    } else {
-      dests = bsdTrailingDest;
-    }
-    return { dests, positionals, sawTrailingOpt };
+    if (bsdInstall && !afterDD && v.startsWith("-") && v !== "-") sawTrailingOpt = true;
+    positionals.push(v);
+  }
+  const bsdTrailingDest = (!bsdInstall && verb !== "install" && sawTrailingOpt && vals.length >= 2) ? [vals[vals.length - 1]] : [];
+  let dests = bsdTrailingDest;
+  if ((verb === "install" && hasInstallDirMode) || ambiguousOperands) dests = [...targetDirs, ...positionals, ...bsdTrailingDest];
+  else if (targetDirs.length > 0) dests = [...targetDirs, ...bsdTrailingDest];
+  else if (positionals.length >= 2) dests = [positionals[positionals.length - 1], ...bsdTrailingDest];
+  else if (verb === "ln" && positionals.length === 1) {
+    const implicitName = path.posix.basename(positionals[0].replace(/\\/g, "/").replace(/\/+$/, "")) || ".";
+    dests = [...(implicitName === "." ? ["."] : [".", implicitName]), ...bsdTrailingDest];
+  }
+  return { dests, positionals, sawTrailingOpt, noTargetDir, parents };
+}
+
+function extractFindInfo(vals) {
+  const roots = [], maxDepths = [];
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (v === "--") continue;
+    if (!roots.length && (v === "-D" || /^-(?:[HLP]|O\d*)$/.test(v) || v.startsWith("-D"))) { if (v === "-D") i++; continue; }
+    if (v === "!" || v === "(" || v === ")" || v.startsWith("-")) break;
+    roots.push(v);
+  }
+  for (let i = 0; i < vals.length - 1; i++) if (vals[i] === "-maxdepth") maxDepths.push(vals[++i]);
+  return { roots: roots.length ? roots : ["."], shallow: maxDepths.length > 0 && maxDepths.every((d) => d === "0" || d === "1") };
 }
 
 function extractVerbMutationTargets(verb, tokens, cmdIdx) {
-  const args = tokens.slice(cmdIdx + 1);
-  const vals = [];
-  for (let i = 0; i < args.length; i++) {
-    const nextIdx = skipSingleRedirectToken(args, i);
-    if (nextIdx !== i) { i = nextIdx - 1; continue; }
-    vals.push(args[i].value);
-  }
+  const vals = stripRedirTokens(tokens, cmdIdx + 1).map((t) => t.value);
   if (verb === "install") {
     const gnu = parseCoreutilsPass(verb, vals, false), bsd = parseCoreutilsPass(verb, vals, true);
     const dests = ((!gnu && !bsd) || (bsd?.sawTrailingOpt && !gnu))
       ? vals.filter((v) => v !== "--")
       : [...new Set([...(gnu ? gnu.dests : []), ...(bsd ? bsd.dests : [])])];
-    return { benchTargets: dests, govTargets: dests };
+    const srcs = [...new Set([...(gnu?.positionals || []), ...(bsd?.positionals || [])])].filter((p) => !dests.includes(p));
+    return { benchTargets: dests, govTargets: dests, ueSpec: { dests, srcs, checkSrcAnc: false, noTargetDir: Boolean(gnu?.noTargetDir) } };
   }
   if (verb === "cp" || verb === "ln" || verb === "mv") {
-    const { dests, positionals } = parseCoreutilsPass(verb, vals, false);
+    const { dests, positionals, noTargetDir, parents } = parseCoreutilsPass(verb, vals, false);
     const srcs = dests.length === 1 && positionals.length >= 2 && positionals.at(-1) === dests[0] ? positionals.slice(0, -1) : positionals;
-    const ueSpec = { dests, srcs, checkSrcAnc: verb !== "cp" };
+    const ueSpec = { dests, srcs, checkSrcAnc: verb !== "cp", noTargetDir, parents };
     if (verb === "mv") {
       const all = [...dests, ...positionals];
       return { benchTargets: all, govTargets: all, ueSpec };
@@ -927,156 +857,399 @@ function extractVerbMutationTargets(verb, tokens, cmdIdx) {
     // For `ln`, also inspect source args for governance dir symlink attempts while keeping `ln -s benchmarks/x /tmp/y` allowed (FRIC-RUN-009)
     return { benchTargets: dests, govTargets: verb === "ln" ? [...dests, ...positionals] : dests, ueSpec };
   }
+  if (verb === "rsync") {
+    const pos = [];
+    let afterDD = false, hasDelete = false, removeSrc = false, parents = false, sawTrailingOpt = false;
+    for (const v of vals) {
+      if (!afterDD && v === "--") { if (pos.length) sawTrailingOpt = true; afterDD = true; continue; }
+      if (!afterDD && v.startsWith("-") && v !== "-") {
+        if (pos.length) sawTrailingOpt = true;
+        if (v === "--del" || v === "--delete" || v.startsWith("--delete-")) hasDelete = true;
+        if (v === "--remove-source-files" || v === "--remove-sent-files") removeSrc = true;
+        if (v === "--relative" || (!v.startsWith("--") && /^-[a-zA-Z]*R/.test(v))) parents = true;
+        continue;
+      }
+      pos.push(v);
+    }
+    const dests = sawTrailingOpt ? pos : (pos.length >= 2 ? [pos.at(-1)] : []);
+    const srcs = sawTrailingOpt ? pos : (pos.length >= 2 ? pos.slice(0, -1) : []);
+    return { benchTargets: dests, govTargets: dests, ueSpec: { dests, srcs, checkSrcAnc: removeSrc, noTargetDir: hasDelete || srcs.some((s) => /[/\\]+$/.test(s)), parents } };
+  }
+  if (verb === "tar") {
+    let isExtract = false, isArchWrite = false;
+    const extDests = [], archFiles = [];
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i];
+      if (v === "--extract" || v === "--get") isExtract = true;
+      else if (["--create", "--append", "--update", "--concatenate", "--catenate", "--delete"].includes(v)) isArchWrite = true;
+      else if (v === "-C" || v === "--directory" || v === "--one-top-level") { if (i + 1 < vals.length && (v !== "--one-top-level" || !vals[i + 1].startsWith("-"))) extDests.push(vals[++i]); }
+      else if (v.startsWith("--directory=") || v.startsWith("--one-top-level=")) extDests.push(v.slice(v.indexOf("=") + 1));
+      else if (v === "-f" || v === "--file") { if (i + 1 < vals.length) archFiles.push(vals[++i]); }
+      else if (v.startsWith("--file=")) archFiles.push(v.slice(7));
+      else if (!v.startsWith("--") && (v.startsWith("-") || (i === 0 && /^[a-zA-Z]+$/.test(v)))) {
+        const bsd = !v.startsWith("-");
+        for (let k = bsd ? 0 : 1; k < v.length; k++) {
+          const ch = v[k], rest = bsd ? "" : v.slice(k + 1);
+          if (ch === "x") isExtract = true;
+          else if ("cruA".includes(ch)) isArchWrite = true;
+          else if (ch === "C") {
+            if (!rest) { if (i + 1 < vals.length) extDests.push(vals[++i]); continue; }
+            extDests.push(rest);
+            if (/^[a-zA-Z]+$/.test(rest)) {
+              if (i + 1 < vals.length && !vals[i + 1].startsWith("-")) extDests.push(vals[++i]);
+              for (const rc of rest) if (rc === "f" && i + 1 < vals.length) archFiles.push(vals[++i]); else if ("bTXI".includes(rc) && i + 1 < vals.length) i++;
+            }
+            break;
+          } else if (ch === "f") {
+            if (rest) { archFiles.push(rest); if (rest === "C" && i + 2 < vals.length) extDests.push(vals[i + 2]); break; }
+            if (i + 1 < vals.length) archFiles.push(vals[++i]);
+          } else if ("bTXI".includes(ch)) { if (rest) break; if (i + 1 < vals.length) i++; }
+        }
+      }
+    }
+    const extT = isExtract ? (extDests.length ? extDests : ["."]) : [], archT = isArchWrite ? archFiles.filter((f) => f && f !== "-") : [], allT = [...extT, ...archT];
+    return { benchTargets: allT, govTargets: allT, ueSpec: allT.length ? { dests: extT.length ? extT : archT, srcs: [], checkSrcAnc: false, noTargetDir: extT.length > 0 } : undefined };
+  }
+  if (verb === "zip") {
+    const z = vals.find((v, i) => !v.startsWith("-") && !["-b", "-t", "-tt", "-x", "-i", "-n", "-P"].includes(vals[i - 1]));
+    const t = z && z !== "-" ? [z] : [];
+    return { benchTargets: t, govTargets: t };
+  }
+  if (verb === "unzip") {
+    if (vals.some((v) => /^-[a-ce-zA-Z]*[lZtp]/.test(v))) return { benchTargets: [], govTargets: [] };
+    const ds = vals.flatMap((v, i) => (v === "-d" && i + 1 < vals.length ? [vals[i + 1]] : /^-[a-ce-zA-Z]*d(.+)$/.test(v) ? [v.match(/d(.+)$/)[1]] : []));
+    const t = ds.length ? ds : ["."];
+    return { benchTargets: t, govTargets: t, ueSpec: { dests: t, srcs: [], checkSrcAnc: false, noTargetDir: true } };
+  }
+  if (verb === "curl" || verb === "wget") {
+    const t = [];
+    let hasOut = false;
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i], m = !v.startsWith("--") && v.match(/^-[a-zA-Z]*[oOP](.+)$/);
+      if (verb === "curl" && (v === "-O" || v === "--remote-name" || (!v.startsWith("--") && /^-[a-zA-Z]*O/.test(v)))) { hasOut = true; t.push("."); }
+      else if (["-o", "--output", "-O", "--output-document", "-P", "--directory-prefix"].includes(v) && i + 1 < vals.length) { hasOut = true; t.push(vals[++i]); }
+      else if (/^--(?:output|output-document|directory-prefix)=/.test(v)) { hasOut = true; t.push(v.slice(v.indexOf("=") + 1)); }
+      else if (m) { hasOut = true; t.push(m[1]); }
+    }
+    const clean = t.filter((f) => f && f !== "-");
+    if (verb === "wget" && !hasOut && !vals.includes("--spider") && vals.some((v) => !v.startsWith("-"))) clean.push(".");
+    return { benchTargets: clean, govTargets: clean };
+  }
   if (verb === "dd") {
     const t = vals.filter((v) => v.startsWith("of=")).map((v) => v.slice(3)).filter(Boolean);
     return { benchTargets: t, govTargets: t };
   }
-  if (verb === "sed") {
-    const t = extractSedMutationTargets(vals);
-    return { benchTargets: t, govTargets: t };
-  }
-  if (verb === "perl") {
-    const t = extractPerlMutationTargets(vals);
-    return { benchTargets: t, govTargets: t };
-  }
+  if (verb === "sed") { const t = extractSedMutationTargets(vals); return { benchTargets: t, govTargets: t }; }
+  if (verb === "perl") { const t = extractPerlMutationTargets(vals); return { benchTargets: t, govTargets: t }; }
   if (verb === "find") {
-    let isMutFind = vals.includes("-delete");
-    if (!isMutFind) {
-      for (let i = 0; i < vals.length - 1; i++) {
-        if (["-exec", "-execdir", "-ok", "-okdir"].includes(vals[i])) {
-          const execVerb = normalizeCmdName(vals[i + 1]);
-          if (OBVIOUS_MUTATION_VERBS.has(execVerb) || SHELL_INTERPRETERS.has(execVerb) || CODE_INTERPRETERS.has(execVerb)) {
-            isMutFind = true;
-            break;
-          }
-        }
+    let isMutFind = vals.includes("-delete"), hasExec = false;
+    for (let i = 0; i < vals.length - 1; i++) {
+      if (["-exec", "-execdir", "-ok", "-okdir"].includes(vals[i])) {
+        hasExec = true;
+        const execToks = [];
+        for (let j = i + 1; j < vals.length && vals[j] !== ";" && vals[j] !== "+"; j++) execToks.push({ raw: vals[j], value: vals[j], quoted: false });
+        const execIdx = stripLeadingShellPrefixes(execToks, 0);
+        const execVerb = execIdx < execToks.length ? normalizeCmdName(execToks[execIdx].value) : "";
+        if (OBVIOUS_MUTATION_VERBS.has(execVerb) || SHELL_INTERPRETERS.has(execVerb) || isCodeInterpreter(execVerb) || execVerb === "env") { isMutFind = true; break; }
       }
     }
-    const t = isMutFind ? vals.filter((v) => !v.startsWith("-")) : [];
-    return { benchTargets: t, govTargets: t };
+    const { roots: fRoots, shallow } = isMutFind ? extractFindInfo(vals) : { roots: [], shallow: false };
+    return { benchTargets: fRoots, govTargets: fRoots, findShallowDeleteOnly: isMutFind && !hasExec && shallow };
   }
-  const t = vals.filter((v) => !v.startsWith("-"));
+  const t = vals.flatMap((v) => /^-(?:literal|file)?path:(.+)$/i.test(v) ? [v.replace(/^-(?:literal|file)?path:/i, "")] : (v.startsWith("-") ? [] : [v]));
   return { benchTargets: t, govTargets: t };
 }
 
-function segmentPipesToShell(segments, idx) {
-  if (SHELL_INTERPRETERS.has(getSegmentCmdName(segments[idx]))) return true;
-  for (let j = idx + 1; j < segments.length && (segments[j].leadingSep === "|" || segments[j].leadingSep === "|&"); j++) {
-    if (SHELL_INTERPRETERS.has(getSegmentCmdName(segments[j]))) return true;
+function getDownstreamPipeCmds(segments, idx) {
+  const out = [getSegmentCmdName(segments[idx])];
+  for (let j = idx + 1; j < segments.length && (segments[j].leadingSep === "|" || segments[j].leadingSep === "|&"); j++) out.push(getSegmentCmdName(segments[j]));
+  return out;
+}
+const segmentPipesToShell = (segments, idx) => getDownstreamPipeCmds(segments, idx).some((c) => SHELL_INTERPRETERS.has(c));
+const extractHereStrings = (tokens, startIdx) => {
+  const out = [];
+  for (let k = startIdx; k < tokens.length - 1; k++) if (!tokens[k].quoted && tokens[k].raw === "<<<") out.push(tokens[k + 1].value);
+  return out;
+};
+
+function parseCdTarget(tokens, cmdIdx) {
+  let afterDD = false;
+  const args = stripRedirTokens(tokens, cmdIdx + 1);
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i].value;
+    if (!afterDD && v === "--") { afterDD = true; continue; }
+    if (!afterDD && v === "-") return "-";
+    if (!afterDD && /^-(?:literal)?path:(.+)$/i.test(v)) return v.replace(/^-(?:literal)?path:/i, "");
+    if (!afterDD && /^-(?:literal)?path$/i.test(v) && i + 1 < args.length) return args[i + 1].value;
+    if (!afterDD && v.startsWith("-")) continue;
+    return v;
   }
-  return false;
+  return "";
+}
+
+const createCwdTracker = (initialCwd) => ({ effectiveCwd: initialCwd || "", prevCwd: initialCwd || "", dirStack: [], stickyCwds: new Set(), pendingCwds: new Set() });
+
+function onSegmentStartCwd(seg, state) {
+  if (seg.leadingSep && seg.leadingSep !== "&&" && state.pendingCwds.size) {
+    for (const p of state.pendingCwds) state.stickyCwds.add(p);
+    state.pendingCwds.clear();
+  }
+}
+
+function trackSegmentCwd(verb, tokens, cmdIdx, startPos, seg, nextSeg, state) {
+  const isPopd = verb === "popd";
+  if (!isPopd && verb !== "cd" && verb !== "chdir" && verb !== "pushd" && verb !== "set-location") return null;
+  const hasCtrl = tokens.slice(startPos, cmdIdx).some((t) => !t.quoted && SHELL_CONTROL_KEYWORDS.has(t.value.toLowerCase()));
+  const isCond = hasCtrl || seg.leadingSep === "||" || seg.leadingSep === "|" || seg.leadingSep === "|&" || nextSeg?.leadingSep === "|" || nextSeg?.leadingSep === "|&";
+  const cur = state.effectiveCwd;
+  if (cur && (isProtectedUserExportDirPath(cur, "", { includeAncestors: true }) || isProtectedGovernanceDirPath(cur) || isContainedInDir(cur, path.dirname(getUserExportFixedDir())))) {
+    (isCond ? state.stickyCwds : state.pendingCwds).add(cur);
+  }
+  if (isPopd) {
+    if (state.dirStack.length) { state.prevCwd = cur; state.effectiveCwd = state.dirStack.pop(); }
+    return { dirTok: "" };
+  }
+  const dirTok = parseCdTarget(tokens, cmdIdx);
+  if (verb === "pushd" && !dirTok) {
+    if (state.dirStack.length) { const top = state.dirStack.pop(); state.dirStack.push(cur); state.prevCwd = cur; state.effectiveCwd = top; }
+    return { dirTok: "" };
+  }
+  if (verb === "pushd") state.dirStack.push(cur);
+  if (dirTok === "-") { state.effectiveCwd = state.prevCwd; state.prevCwd = cur; }
+  else {
+    state.prevCwd = cur;
+    state.effectiveCwd = !dirTok ? getProfileHomeDir() : (resolveHookPath(expandLeadingHomePrefix(cleanFileToken(dirTok)), cur) || cur);
+  }
+  return { dirTok };
+}
+
+function getUpstreamPipeSegs(segments, segIdx) {
+  const out = [];
+  for (let j = segIdx; j > 0 && (segments[j].leadingSep === "|" || segments[j].leadingSep === "|&"); j--) out.push(segments[j - 1]);
+  return out;
+}
+
+function extractPipeToShellScripts(segments, segIdx) {
+  const out = [];
+  for (const uSeg of getUpstreamPipeSegs(segments, segIdx)) {
+    const uToks = getSegTokens(uSeg), uIdx = stripLeadingShellPrefixes(uToks, 0);
+    const uVerb = uIdx < uToks.length ? normalizeCmdName(uToks[uIdx].value) : "";
+    if (uVerb === "cat") {
+      out.push(...extractHereStrings(uToks, uIdx + 1), ...(uSeg.heredocBodies || []));
+      continue;
+    }
+    if (!["echo", "printf", "write-output"].includes(uVerb)) continue;
+    const args = [];
+    let optsDone = uVerb !== "echo", expand = false;
+    for (const t of stripRedirTokens(uToks, uIdx + 1)) {
+      if (!optsDone && /^-[neE]+$/.test(t.value)) { if (t.value.includes("e")) expand = true; if (t.value.includes("E")) expand = false; continue; }
+      optsDone = true; args.push(t.value);
+    }
+    if (uVerb === "printf") {
+      if (args[0] === "--") args.shift();
+      if (!args.length) continue;
+      const fmt = args[0].replace(/\\[n0]/g, "\n"), rest = args.slice(1);
+      if (rest.length && /%[sb]/.test(fmt)) {
+        for (let k = 0; k < rest.length;) out.push(fmt.replace(/%([sb])/g, (_, sp) => { const a = rest[k++] ?? ""; return sp === "b" ? a.replace(/\\[n0]/g, "\n") : a; }));
+      } else out.push(args.map((a) => a.replace(/\\[n0]/g, "\n")).join(" "));
+    } else if (args.length) {
+      const joined = args.join(" ");
+      out.push(expand ? joined.replace(/\\[n0]/g, "\n") : joined);
+    }
+  }
+  return out;
+}
+
+function isGeminiDirPath(rawTok, cwd) {
+  const g = path.dirname(getUserExportFixedDir()), r = resolveRealOrAncestorPath(resolveHookPath(expandLeadingHomePrefix(cleanFileToken(rawTok)), cwd), { cwd });
+  return Boolean(r && [g, resolveRealOrAncestorPath(g)].filter(Boolean).some((d) => isContainedInDir(r, d) && isContainedInDir(d, r)));
+}
+
+const XARGS_VAL_FLAGS = wordSet("--max-args --max-procs --max-chars --arg-file");
+const XARGS_DIR_VERBS = new Set(["mv", "rmdir", "move-item", "rename-item", "ln", "tar", "zip", "rsync"]);
+
+function extractXargsScripts(tokens, cmdIdx, segments, segIdx, cmdCwds, { includeReads = false } = {}) {
+  const args = stripRedirTokens(tokens, cmdIdx + 1);
+  let replaceStr = "", delim = "", xi = 0;
+  for (; xi < args.length; xi++) {
+    const v = args[xi].value;
+    if (v === "--") { xi++; break; }
+    if (!v.startsWith("-") || v === "-") break;
+    if (v.startsWith("--")) {
+      if (v === "--replace" || v.startsWith("--replace=")) replaceStr = v.slice(10) || "{}";
+      else if (v === "--delimiter") delim = args[++xi]?.value ?? "";
+      else if (v.startsWith("--delimiter=")) delim = v.slice(12);
+      else if (XARGS_VAL_FLAGS.has(v)) xi++;
+      continue;
+    }
+    for (let k = 1; k < v.length; k++) {
+      const ch = v[k], tail = v.slice(k + 1);
+      if (ch === "I" || ch === "i") { replaceStr = (tail || (ch === "I" ? args[++xi]?.value : "")) || "{}"; break; }
+      if (ch === "d") { delim = tail || (args[++xi]?.value ?? ""); break; }
+      if ("LnPsEa".includes(ch)) { if (!tail) xi++; break; }
+    }
+  }
+  const subToks = args.slice(xi), subIdx = stripLeadingShellPrefixes(subToks, 0);
+  const subVerb = subIdx < subToks.length ? normalizeCmdName(subToks[subIdx].value) : "";
+  if (!subVerb) return [];
+  if (!includeReads && !OBVIOUS_MUTATION_VERBS.has(subVerb) && !SHELL_INTERPRETERS.has(subVerb) && !isCodeInterpreter(subVerb) && subVerb !== "env") return [];
+  const inputs = [...extractPipeToShellScripts(segments, segIdx), ...(segments[segIdx].heredocBodies || []), ...extractHereStrings(tokens, cmdIdx + 1)];
+  const canHitDir = XARGS_DIR_VERBS.has(subVerb) || subToks.slice(subIdx + 1).some((t) => /^-(?:[a-zA-Z]*[rR][a-zA-Z]*|-recursive)$/.test(t.value));
+  for (const uSeg of getUpstreamPipeSegs(segments, segIdx)) {
+    const uToks = getSegTokens(uSeg), uIdx = stripLeadingShellPrefixes(uToks, 0);
+    if (uIdx < uToks.length && normalizeCmdName(uToks[uIdx].value) === "find") {
+      const { roots, shallow } = extractFindInfo(stripRedirTokens(uToks, uIdx + 1).map((t) => t.value));
+      for (const r of roots) {
+        if (!includeReads && shallow && !canHitDir && !cmdCwds.some((c) => isProtectedUserExportDirPath(r, c) || isGeminiDirPath(r, c))) continue;
+        inputs.push(/\s/.test(r) ? JSON.stringify(r) : r);
+      }
+    }
+  }
+  const tpl = subToks.map((t) => t.raw).join(" ");
+  const uDelim = delim.replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "\t").replace(/\\0/g, "\0").replace(/\\\\/g, "\\");
+  const lines = inputs.flatMap((s) => (uDelim ? String(s).split(uDelim) : [String(s)]).flatMap((p) => p.split(/[\r\n\0]+/))).map((s) => s.trim()).filter(Boolean);
+  return (lines.length ? lines : [""]).map((line) => (replaceStr ? tpl.replaceAll(replaceStr, line) : `${tpl} ${line}`.trim()));
+}
+
+function extractNestedShellScripts(tokens, startPos, cmdIdx, verb, seg, segIdx, segments) {
+  const out = [];
+  if (startPos > 0) {
+    const sub = [];
+    for (let j = startPos; j < tokens.length && tokens[j].value !== ";" && tokens[j].value !== "+"; j++) sub.push(tokens[j].raw);
+    const w = sub.length && extractSimpleWrappedScript(sub.join(" "));
+    if (w?.innerScript) out.push(w.innerScript);
+  }
+  if (SHELL_INTERPRETERS.has(verb)) {
+    out.push(...extractHereStrings(tokens, cmdIdx + 1), ...extractPipeToShellScripts(segments, segIdx));
+    for (const s of seg.subshells || []) {
+      const ss = splitShellSegments(s);
+      if (ss.length) out.push(...extractPipeToShellScripts([...ss, { leadingSep: "|", text: "" }], ss.length));
+    }
+  }
+  return out;
 }
 
 function checkShellMutations(segments, convId, ctx, depth = 0) {
   if (depth > 4) return null;
   const cwd = ctx?.cwd || "";
-  let effectiveCwd = cwd;
+  const cwdState = createCwdTracker(cwd);
   const benchDisabled = isBenchmarkGuardDisabled(convId, ctx);
   let pendingForceAsk = null;
-  const record = (res) => {
-    if (!res) return null;
-    if (res.decision === "deny") return res;
-    if (!pendingForceAsk) pendingForceAsk = res;
-    return null;
-  };
+  const record = (res) => (!res ? null : res.decision === "deny" ? res : ((pendingForceAsk ||= res), null));
 
   for (let segIdx = 0; segIdx < segments.length; segIdx++) {
     const seg = segments[segIdx];
+    onSegmentStartCwd(seg, cwdState);
     const tokens = getSegTokens(seg);
+    const segCheckCwds = new Set([cwdState.effectiveCwd, ...cwdState.stickyCwds]);
     const writeRedirects = seg.hasWriteRedirect ? [...new Set(extractRedirectTargets(tokens, true))] : [];
-    const govChecks = writeRedirects.map((tok) => ({ tok, isDirVerb: false, isDestructive: false }));
-    const ueChecks = writeRedirects.map((tok) => [tok, false]);
+    const govChecks = writeRedirects.map((tok) => ({ tok, isDirVerb: false, isDestructive: false, cwds: null }));
+    const ueChecks = writeRedirects.map((tok) => ({ tok, includeAncestors: false, cwds: null }));
     const benchChecks = [...writeRedirects];
     const nestedScripts = [extractSimpleWrappedScript(seg.text)?.innerScript, ...(seg.subshells || [])];
     if (seg.heredocBodies?.length && segmentPipesToShell(segments, segIdx)) nestedScripts.push(...seg.heredocBodies);
-    const segCtx = effectiveCwd === cwd ? ctx : { ...ctx, cwd: effectiveCwd };
-    const upstreamPipeSegs = () => {
-      const out = [];
-      for (let j = segIdx; j > 0 && (segments[j].leadingSep === "|" || segments[j].leadingSep === "|&"); j--) out.push(segments[j - 1]);
-      return out;
-    };
     const seenCmdIdx = new Set();
 
     for (const startPos of collectSegmentCommandStartIndices(tokens)) {
-      const cmdIdx = stripLeadingShellPrefixes(tokens, startPos);
+      let cmdCwd = cwdState.effectiveCwd;
+      const cmdIdx = stripLeadingShellPrefixes(tokens, startPos, (d) => { cmdCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(d)), cmdCwd) || cmdCwd; });
+      if (cmdCwd) segCheckCwds.add(cmdCwd);
       if (cmdIdx >= tokens.length || seenCmdIdx.has(cmdIdx)) continue;
       seenCmdIdx.add(cmdIdx);
       const verb = normalizeCmdName(tokens[cmdIdx].value);
-      if (verb === "cd" || verb === "pushd" || verb === "set-location") {
-        const dirTok = tokens.slice(cmdIdx + 1).find((t) => !t.value.startsWith("-"))?.value;
-        if (!dirTok) effectiveCwd = getProfileHomeDir();
-        else if (dirTok !== "-") effectiveCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(dirTok)), effectiveCwd) || effectiveCwd;
-        continue;
-      }
-      if (CODE_INTERPRETERS.has(verb)) {
+      const cmdCwds = [...new Set([cmdCwd, ...cwdState.stickyCwds])];
+
+      if (trackSegmentCwd(verb, tokens, cmdIdx, startPos, seg, segments[segIdx + 1], cwdState)) continue;
+      if (isCodeInterpreter(verb)) {
         const nextTok = tokens[cmdIdx + 1]?.value || "";
-        const isCanonicalAgyNode = verb === "node" && nextTok && !nextTok.startsWith("-") && isAllowedAgyContextScriptPath(nextTok, effectiveCwd);
-        if (!isCanonicalAgyNode && hasCodeInterpreterUserExportMutation([seg, ...upstreamPipeSegs()].flatMap((s) => [s.text, ...(s.heredocBodies || [])]).join("\n"), effectiveCwd)) {
+        const isCanonicalAgyNode = verb === "node" && nextTok && !nextTok.startsWith("-") && isAllowedAgyContextScriptPath(nextTok, cmdCwd, true);
+        const joined = [seg, ...getUpstreamPipeSegs(segments, segIdx)].flatMap((s) => [s.text, ...(s.heredocBodies || [])]).join("\n");
+        if (!isCanonicalAgyNode && cmdCwds.some((c) => hasCodeInterpreterUserExportMutation(joined, c))) {
           return { decision: "deny", reason: "Antigravity Execution Governance: Direct script mutation of the user transcript export directory ('~/.gemini/transcripts') is prohibited." };
         }
       }
-      if (SHELL_INTERPRETERS.has(verb)) {
-        for (let k = cmdIdx + 1; k < tokens.length - 1; k++) {
-          if (!tokens[k].quoted && tokens[k].raw === "<<<") nestedScripts.push(tokens[k + 1].value);
+      nestedScripts.push(...extractNestedShellScripts(tokens, startPos, cmdIdx, verb, seg, segIdx, segments));
+      if (verb === "xargs") nestedScripts.push(...extractXargsScripts(tokens, cmdIdx, segments, segIdx, cmdCwds));
+      if (verb === "git") {
+        const gArgs = stripRedirTokens(tokens, cmdIdx + 1).map((t) => t.value);
+        let gi = 0, gCwd = cmdCwd;
+        while (gi < gArgs.length && gArgs[gi].startsWith("-")) {
+          if (gArgs[gi] === "-C" && gi + 1 < gArgs.length) gCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(gArgs[++gi])), gCwd) || gCwd;
+          else if (gArgs[gi].startsWith("-C") && gArgs[gi].length > 2) gCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(gArgs[gi].slice(2))), gCwd) || gCwd;
+          else if (GIT_GLOBAL_VALUE_FLAGS.has(gArgs[gi])) gi++;
+          gi++;
         }
-        for (const uSeg of upstreamPipeSegs()) {
-          const uToks = getSegTokens(uSeg), uIdx = stripLeadingShellPrefixes(uToks, 0), uVerb = uIdx < uToks.length ? normalizeCmdName(uToks[uIdx].value) : "";
-          if (!["echo", "printf", "write-output"].includes(uVerb)) continue;
-          const uArgs = uToks.slice(uIdx + 1).filter((t) => !t.value.startsWith("-")).map((t) => t.value.replace(/\\n/g, "\n"));
-          if (uVerb === "printf" && uArgs.length > 1 && uArgs[0].includes("%s")) {
-            for (let k = 1; k < uArgs.length; ) nestedScripts.push(uArgs[0].replace(/%s/g, () => uArgs[k++] ?? ""));
-          } else nestedScripts.push(uArgs.join(" "));
+        const gSub = gArgs[gi]?.toLowerCase();
+        if (gSub === "clone" || gSub === "init") {
+          const skip = wordSet("-b --branch -o --origin --depth -j --jobs -c --config --reference --template --separate-git-dir --filter --shallow-since --shallow-exclude");
+          const pos = [];
+          for (let k = gi + 1; k < gArgs.length; k++) { if (skip.has(gArgs[k])) { k++; continue; } if (!gArgs[k].startsWith("-")) pos.push(gArgs[k]); }
+          const target = gSub === "clone" ? (pos.length >= 2 ? pos.at(-1) : (pos[0] ? path.basename(pos[0].replace(/\/+$/, ""), ".git") : ".")) : (pos[0] || ".");
+          ueChecks.push({ tok: target, includeAncestors: false, cwds: [...new Set([gCwd, ...cwdState.stickyCwds])] });
         }
       }
       if (!OBVIOUS_MUTATION_VERBS.has(verb)) continue;
-      const isDirVerb = DIR_MUTATION_VERBS.has(verb);
-      const isDestructive = DESTRUCTIVE_CONFIG_VERBS.has(verb);
-      const { govTargets, benchTargets, ueSpec } = extractVerbMutationTargets(verb, tokens, cmdIdx);
-      for (const tok of govTargets) govChecks.push({ tok, isDirVerb, isDestructive });
+      const isDirVerb = DIR_MUTATION_VERBS.has(verb), isDestructive = DESTRUCTIVE_CONFIG_VERBS.has(verb);
+      const { govTargets, benchTargets, ueSpec, findShallowDeleteOnly } = extractVerbMutationTargets(verb, tokens, cmdIdx);
+      for (const tok of govTargets) govChecks.push({ tok, isDirVerb, isDestructive, cwds: cmdCwds });
       if (ueSpec) {
+        const srcForcesDestAnc = ueSpec.srcs.some((s) => /(?:^|[/\\])\.{1,2}[/\\]*$/.test(s) || (os.platform() === "darwin" && /[/\\]+$/.test(s)));
         for (const d of ueSpec.dests) {
-          ueChecks.push([d, false]);
-          if (isProtectedUserExportDirPath(d, effectiveCwd, { includeAncestors: true })) {
-            for (const s of ueSpec.srcs) {
-              const base = path.basename(resolveHookPath(expandLeadingHomePrefix(cleanFileToken(s)), effectiveCwd) || s);
-              if (base) ueChecks.push([path.join(d, base), true]);
+          ueChecks.push({ tok: d, includeAncestors: Boolean(ueSpec.noTargetDir || srcForcesDestAnc), cwds: cmdCwds });
+          for (const c of cmdCwds) {
+            if (isProtectedUserExportDirPath(d, c, { includeAncestors: true })) {
+              for (const s of ueSpec.srcs) {
+                const base = path.basename(resolveHookPath(expandLeadingHomePrefix(cleanFileToken(s)), c) || s);
+                if (base) ueChecks.push({ tok: path.join(d, base), includeAncestors: true, cwds: [c] });
+                if (ueSpec.parents) {
+                  ueChecks.push({ tok: path.join(d, s), includeAncestors: true, cwds: [c] });
+                  if (s.includes("/./")) ueChecks.push({ tok: path.join(d, s.split("/./").at(-1)), includeAncestors: true, cwds: [c] });
+                }
+              }
             }
           }
         }
-        if (ueSpec.checkSrcAnc) for (const s of ueSpec.srcs) ueChecks.push([s, true]);
+        if (ueSpec.checkSrcAnc) for (const s of ueSpec.srcs) ueChecks.push({ tok: s, includeAncestors: true, cwds: cmdCwds });
       } else {
-        const allowAnc = isDirVerb && isDestructive && (!(verb === "chmod" || verb === "chown") || tokens.slice(cmdIdx + 1).some((t) => /^-(?:[a-zA-Z]*R|-recursive)$/.test(t.value)));
-        for (const tok of govTargets) ueChecks.push([tok, allowAnc]);
+        const allowAnc = isDirVerb && isDestructive && (!(verb === "chmod" || verb === "chown") || tokens.slice(cmdIdx + 1).some((t) => /^-(?:[a-zA-Z]*R[a-zA-Z]*|-recursive)$/.test(t.value)));
+        for (const tok of govTargets) {
+          if (findShallowDeleteOnly) for (const c of cmdCwds) ueChecks.push({ tok, includeAncestors: isGeminiDirPath(tok, c), cwds: [c] });
+          else ueChecks.push({ tok, includeAncestors: allowAnc, cwds: cmdCwds });
+        }
       }
       benchChecks.push(...benchTargets);
     }
 
-    for (const { tok, isDirVerb, isDestructive } of govChecks) {
-      if (isDirVerb && isProtectedGovernanceDirPath(tok, effectiveCwd)) {
-        return { decision: "deny", reason: "Antigravity Execution Governance: Shell mutation of protected Antigravity hook, shim, or governance source files is strictly prohibited." };
-      }
-      const mutation = isProtectedGovernanceFileMutationPath(tok, convId, segCtx);
-      if (mutation === "feature-source") {
-        record({ decision: "force_ask", reason: featureEditPrompt(tok) });
-      } else if (mutation) {
-        if (!isDestructive && isUserEditableGeminiConfigPath(tok, convId, segCtx)) {
-          record({ decision: "force_ask", reason: `[GEMINI CONFIG MUTATION] Shell edit to Antigravity user configuration '${tok}' requires explicit user confirmation.` });
-        } else {
+    const allSegCwds = [...segCheckCwds];
+    for (const { tok, isDirVerb, isDestructive, cwds } of govChecks) {
+      for (const c of (cwds || allSegCwds)) {
+        const checkCtx = c === cwd ? ctx : { ...ctx, cwd: c };
+        if (isDirVerb && isProtectedGovernanceDirPath(tok, c)) {
           return { decision: "deny", reason: "Antigravity Execution Governance: Shell mutation of protected Antigravity hook, shim, or governance source files is strictly prohibited." };
+        }
+        const mutation = isProtectedGovernanceFileMutationPath(tok, convId, checkCtx);
+        if (mutation === "feature-source") record({ decision: "force_ask", reason: featureEditPrompt(tok) });
+        else if (mutation) {
+          if (!isDestructive && isUserEditableGeminiConfigPath(tok, convId, checkCtx)) {
+            record({ decision: "force_ask", reason: `[GEMINI CONFIG MUTATION] Shell edit to Antigravity user configuration '${tok}' requires explicit user confirmation.` });
+          } else {
+            return { decision: "deny", reason: "Antigravity Execution Governance: Shell mutation of protected Antigravity hook, shim, or governance source files is strictly prohibited." };
+          }
         }
       }
     }
-    if (ueChecks.some(([tok, includeAncestors]) => isProtectedUserExportDirPath(tok, effectiveCwd, { includeAncestors }))) {
+    if (ueChecks.some(({ tok, includeAncestors, cwds }) => (cwds || allSegCwds).some((c) => isProtectedUserExportDirPath(tok, c, { includeAncestors })))) {
       return { decision: "deny", reason: "Antigravity Execution Governance: Direct shell mutation of the user transcript export directory ('~/.gemini/transcripts') is prohibited; only user-approved 'agy-context transcript export --user-export' may write there." };
     }
-    if (!benchDisabled && benchChecks.some((tok) => isProtectedBenchmarkFilePath(tok, effectiveCwd))) {
+    if (!benchDisabled && benchChecks.some((tok) => allSegCwds.some((c) => isProtectedBenchmarkFilePath(tok, c)))) {
       record({ decision: "force_ask", reason: "[BENCHMARK MUTATION DETECTED] Shell command mutation of protected evaluator/benchmark artifact requires explicit user confirmation to prevent benchmark contamination. Set AGY_DISABLE_BENCHMARK_GUARD=1 to disable this guard for non-evaluation repos." });
     }
 
-    for (const nested of nestedScripts) {
-      if (!nested) continue;
-      const d = record(checkShellMutations(splitShellSegments(nested), convId, segCtx, depth + 1));
-      if (d) return d;
+    for (const nested of new Set(nestedScripts.filter(Boolean))) {
+      for (const c of allSegCwds) {
+        const d = record(checkShellMutations(splitShellSegments(nested), convId, c === cwd ? ctx : { ...ctx, cwd: c }, depth + 1));
+        if (d) return d;
+      }
     }
   }
   return pendingForceAsk;
@@ -1217,15 +1390,10 @@ function parseRawUserExportArg(rawTok, inline) {
 }
 
 function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed = null) {
-  const family = TRANSCRIPT_VALUE_FAMILY[sub] ?? sub;
-  const valueFlags = TRANSCRIPT_VALUE_FLAGS[family];
-  const opts = {};
-  const idValues = [];
-  const outPaths = [];
-  const userExportEntries = [];
-  const currentSpans = [];
-  const positionals = [];
-  const seenFlags = new Set();
+  const family = TRANSCRIPT_VALUE_FAMILY[sub] ?? sub, valueFlags = TRANSCRIPT_VALUE_FLAGS[family];
+  const opts = {}, idValues = [], outPaths = [], userExportEntries = [], currentSpans = [], positionals = [], seenFlags = new Set();
+  const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
+  const isCurrentTok = (v, multi = false) => { const p = (multi ? String(v).split(",") : [String(v)]).map((s) => s.trim()).filter(Boolean); return p.length > 0 && p.every((x) => x.toLowerCase() === "current"); };
   let sanitized = false;
   for (let i = 0; i < restTokens.length; i++) {
     const tok = restTokens[i];
@@ -1264,7 +1432,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     const valIdx = inline ? i : i + 1;
     const val = inline ? tok.slice(eq + 1) : (valIdx < restTokens.length ? restTokens[++i] : null);
     if (val === null) continue;
-    if ((key === "id" || key === "parent") && String(val).trim().toLowerCase() === "current" && restDetailed?.[flagIdx] && restDetailed?.[valIdx]) {
+    if (((key === "id" && isCurrentTok(val, isMultiCapable)) || (key === "parent" && isCurrentTok(val, false))) && restDetailed?.[flagIdx] && restDetailed?.[valIdx]) {
       currentSpans.push({ kind: key, start: restDetailed[flagIdx].start, end: restDetailed[valIdx].end });
     }
     if (key === "id") String(val).split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => idValues.push(p));
@@ -1272,12 +1440,11 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     opts[key] = val;
   }
 
-  const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
   const pos = [...positionals];
   const takePosId = () => {
     const item = pos.shift();
     opts.id = item.value;
-    if (String(item.value).trim().toLowerCase() === "current" && item.detail) {
+    if (isCurrentTok(item.value, isMultiCapable) && item.detail) {
       currentSpans.push({ kind: "id", start: item.detail.start, end: item.detail.end });
     }
     return item.value;
@@ -1301,7 +1468,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
   }
   if (pos.length) return { error: `Antigravity Execution Governance: Unexpected positional arguments '${pos.map((p) => p.value).join(" ")}' for 'agy-context transcript ${sub}'.` };
 
-  const uniqueIds = [...new Set(idValues.map((s) => String(s).trim()).filter(Boolean))];
+  const uniqueIds = [...new Set(idValues.map((s) => { const t = String(s).trim(); return t.toLowerCase() === "current" ? "current" : t; }).filter(Boolean))];
   return {
     targetId: isMultiCapable && uniqueIds.length === 1 ? uniqueIds[0] : (opts.id ? String(opts.id).trim() : null),
     targetIds: uniqueIds,
@@ -1314,231 +1481,63 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
 
 // Keep in sync with the filter set. egrep and fgrep are grep variants.
 const TRANSCRIPT_FILTER_LABEL = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
-const SAFE_TRANSCRIPT_FILTER_CMDS = new Set(["head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "jq", "cut", "sort", "uniq", "tr"]);
-const GREP_FILTER_SHORT_BOOL = new Set(["i", "v", "n", "c", "E", "F", "P", "G", "w", "x", "o", "q", "s", "S", "h", "H", "a", "U"]);
-const GREP_FILTER_SHORT_NUM = new Set(["m", "A", "B", "C"]);
-const GREP_FILTER_LONG_BOOL = new Set([
-  "--ignore-case", "--smart-case", "--case-sensitive", "--invert-match", "--line-number", "--no-line-number",
-  "--count", "--only-matching", "--fixed-strings", "--extended-regexp", "--basic-regexp", "--perl-regexp",
-  "--word-regexp", "--line-regexp", "--quiet", "--silent", "--no-heading", "--no-filename", "--with-filename",
-  "--multiline", "--text", "--passthru", "--passthrough", "--json", "--vimgrep", "--stats"
-]);
-const GREP_FILTER_LONG_NUM = new Set(["--max-count", "--after-context", "--before-context", "--context", "--max-columns"]);
-const JQ_FILTER_SHORT_BOOL = new Set(["r", "c", "s", "R", "S", "e", "a", "M", "n", "j"]);
-const JQ_FILTER_LONG_BOOL = new Set([
-  "--raw-output", "--compact-output", "--slurp", "--raw-input", "--sort-keys",
-  "--exit-status", "--ascii-output", "--monochrome-output", "--null-input", "--join-output", "--tab"
-]);
-const WC_FILTER_SHORT_BOOL = new Set(["l", "w", "c", "m", "L"]);
-const WC_FILTER_LONG_BOOL = new Set(["--lines", "--words", "--bytes", "--chars", "--max-line-length"]);
-const CUT_FILTER_SHORT_BOOL = new Set(["s", "n", "z"]);
-const CUT_FILTER_SHORT_VAL = new Set(["d", "f", "c", "b"]);
-const CUT_FILTER_LONG_BOOL = new Set(["--only-delimited", "--complement", "--zero-terminated"]);
-const CUT_FILTER_LONG_VAL = new Set(["--delimiter", "--fields", "--characters", "--bytes", "--output-delimiter"]);
-const SORT_FILTER_SHORT_BOOL = new Set(["r", "n", "u", "f", "h", "V", "b", "d", "i", "M", "R", "s", "z", "c", "C", "g"]);
-const SORT_FILTER_SHORT_VAL = new Set(["k", "t"]);
-const SORT_FILTER_LONG_BOOL = new Set(["--reverse", "--numeric-sort", "--unique", "--ignore-case", "--human-numeric-sort", "--version-sort", "--stable", "--zero-terminated", "--general-numeric-sort"]);
-const SORT_FILTER_LONG_VAL = new Set(["--key", "--field-separator"]);
-const UNIQ_FILTER_SHORT_BOOL = new Set(["c", "d", "D", "u", "i", "z"]);
-const UNIQ_FILTER_SHORT_NUM = new Set(["f", "s", "w"]);
-const UNIQ_FILTER_LONG_BOOL = new Set(["--count", "--repeated", "--all-repeated", "--unique", "--ignore-case", "--zero-terminated"]);
-const UNIQ_FILTER_LONG_NUM = new Set(["--skip-fields", "--skip-chars", "--check-chars"]);
-const TR_FILTER_SHORT_BOOL = new Set(["d", "s", "c", "C", "t"]);
-const TR_FILTER_LONG_BOOL = new Set(["--delete", "--squeeze-repeats", "--complement", "--truncate-set1"]);
+const FILTER_NUM_RE = /^\d+$/, FILTER_LINES_RE = /^[+-]?\d+$/, FILTER_BYTES_RE = /^[+-]?\d+[bkmKMGTPEZY]?$/, FILTER_COLOR_RE = /^(?:always|never|auto|ansi)$/i;
+const GREP_FILTER_SPEC = {
+  sBool: "ivncEFPGwxoqsShHaU", sVal: { e: "pat", m: FILTER_NUM_RE, A: FILTER_NUM_RE, B: FILTER_NUM_RE, C: FILTER_NUM_RE },
+  lBool: wordSet("--ignore-case --smart-case --case-sensitive --invert-match --line-number --no-line-number --count --only-matching --fixed-strings --extended-regexp --basic-regexp --perl-regexp --word-regexp --line-regexp --quiet --silent --no-heading --no-filename --with-filename --multiline --text --passthru --passthrough --json --vimgrep --stats"),
+  lVal: { "--regexp": "pat", "--max-count": FILTER_NUM_RE, "--after-context": FILTER_NUM_RE, "--before-context": FILTER_NUM_RE, "--context": FILTER_NUM_RE, "--max-columns": FILTER_NUM_RE, "--color": FILTER_COLOR_RE, "--colour": FILTER_COLOR_RE },
+  patMode: true
+};
+const HEAD_FILTER_SPEC = {
+  sBool: "qvz", sVal: { n: FILTER_LINES_RE, c: FILTER_BYTES_RE },
+  lBool: wordSet("--quiet --silent --verbose --zero-terminated"), lVal: { "--lines": FILTER_LINES_RE, "--bytes": FILTER_BYTES_RE },
+  legacyNum: true, maxPos: 0
+};
+const SAFE_FILTER_SPECS = Object.assign(Object.create(null), {
+  head: HEAD_FILTER_SPEC, tail: HEAD_FILTER_SPEC,
+  grep: GREP_FILTER_SPEC, egrep: GREP_FILTER_SPEC, fgrep: GREP_FILTER_SPEC, rg: GREP_FILTER_SPEC,
+  wc: { sBool: "lwcmL", lBool: wordSet("--lines --words --bytes --chars --max-line-length"), noDD: true, maxPos: 0 },
+  jq: { sBool: "rcsRSeaMnj", lBool: wordSet("--raw-output --compact-output --slurp --raw-input --sort-keys --exit-status --ascii-output --monochrome-output --null-input --join-output --tab"), lPair: wordSet("--arg --argjson"), maxPos: 1 },
+  cut: { sBool: "snz", sVal: { d: true, f: true, c: true, b: true }, lBool: wordSet("--only-delimited --complement --zero-terminated"), lVal: { "--delimiter": true, "--fields": true, "--characters": true, "--bytes": true, "--output-delimiter": true }, maxPos: 0 },
+  sort: { sBool: "rnufhVbdiMRszcCg", sVal: { k: true, t: true }, lBool: wordSet("--reverse --numeric-sort --unique --ignore-case --human-numeric-sort --version-sort --stable --zero-terminated --general-numeric-sort"), lVal: { "--key": true, "--field-separator": true }, maxPos: 0 },
+  uniq: { sBool: "cdDuiz", sVal: { f: FILTER_NUM_RE, s: FILTER_NUM_RE, w: FILTER_NUM_RE }, lBool: wordSet("--count --repeated --all-repeated --unique --ignore-case --zero-terminated"), lVal: { "--skip-fields": FILTER_NUM_RE, "--skip-chars": FILTER_NUM_RE, "--check-chars": FILTER_NUM_RE }, maxPos: 0 },
+  tr: { sBool: "dscCt", lBool: wordSet("--delete --squeeze-repeats --complement --truncate-set1"), minPos: 1, maxPos: 2 }
+});
 
 function isSafeReadOnlyTranscriptFilterSegment(seg) {
-  if (!seg || (seg.leadingSep !== "|" && seg.leadingSep !== "|&")) return false;
-  if (seg.hasHeredoc || seg.hasSubshell) return false;
+  if (!seg || (seg.leadingSep !== "|" && seg.leadingSep !== "|&") || seg.hasHeredoc || seg.hasSubshell) return false;
   const rawTokens = getSegTokens(seg);
-  if (!rawTokens || rawTokens.length === 0) return false;
-  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTokens[0].raw)) return false;
+  if (!rawTokens?.length || /^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTokens[0].raw)) return false;
   const clean = filterAllowedStderrRedirects(rawTokens);
-  if (!clean || clean.length === 0) return false;
-
-  const cmdRaw = clean[0].value;
+  const cmdRaw = clean?.[0]?.value;
   if (!cmdRaw || /[/\\]/.test(cmdRaw)) return false;
-  const cmd = cmdRaw.toLowerCase();
-  if (!SAFE_TRANSCRIPT_FILTER_CMDS.has(cmd)) return false;
+  const spec = SAFE_FILTER_SPECS[cmdRaw.toLowerCase()];
+  if (!spec) return false;
 
   const args = clean.slice(1).map((t) => t.value);
-  let afterDD = false;
-  let posCount = 0;
-
-  if (cmd === "head" || cmd === "tail") {
-    for (let i = 0; i < args.length; i++) {
-      const v = args[i];
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (afterDD || !v.startsWith("-") || v === "-") return false;
-      if (/^-\d+$/.test(v)) continue;
-      if (v.startsWith("--")) {
-        if (["--quiet", "--silent", "--verbose", "--zero-terminated"].includes(v)) continue;
-        const eq = v.indexOf("=");
-        const fl = eq === -1 ? v : v.slice(0, eq);
-        const val = eq === -1 ? args[++i] : v.slice(eq + 1);
-        if (fl === "--lines") { if (!/^[+-]?\d+$/.test(val || "")) return false; continue; }
-        if (fl === "--bytes") { if (!/^[+-]?\d+[bkmKMGTPEZY]?$/.test(val || "")) return false; continue; }
-        return false;
-      }
-      for (let j = 1; j < v.length; j++) {
-        const ch = v[j];
-        if (ch === "q" || ch === "v" || ch === "z") continue;
-        if (ch === "n" || ch === "c") {
-          const val = j + 1 < v.length ? v.slice(j + 1) : args[++i];
-          const re = ch === "n" ? /^[+-]?\d+$/ : /^[+-]?\d+[bkmKMGTPEZY]?$/;
-          if (!re.test(val || "")) return false;
-          break;
-        }
-        return false;
-      }
+  let afterDD = false, posCount = 0, hasPat = false;
+  const checkVal = (rule, val) => (val === undefined ? false : rule === "pat" ? ((hasPat = true), true) : (rule === true || rule.test(val)));
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i];
+    if (!afterDD && !spec.noDD && v === "--") { afterDD = true; continue; }
+    if (afterDD || !v.startsWith("-") || v === "-") { if (spec.maxPos === 0) return false; posCount++; continue; }
+    if (spec.legacyNum && /^-\d+$/.test(v)) continue;
+    if (v.startsWith("--")) {
+      if (spec.lBool?.has(v)) continue;
+      if (spec.lPair?.has(v)) { if (i + 2 >= args.length) return false; i += 2; continue; }
+      const eq = v.indexOf("="), fl = eq === -1 ? v : v.slice(0, eq), rule = spec.lVal?.[fl];
+      if (!rule || !checkVal(rule, eq === -1 ? args[++i] : v.slice(eq + 1))) return false;
+      continue;
     }
-    return true;
-  }
-
-  if (cmd === "grep" || cmd === "egrep" || cmd === "fgrep" || cmd === "rg") {
-    let hasExplicitPattern = false;
-    for (let i = 0; i < args.length; i++) {
-      const v = args[i];
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (afterDD || !v.startsWith("-") || v === "-") { posCount++; continue; }
-      if (v.startsWith("--")) {
-        if (GREP_FILTER_LONG_BOOL.has(v)) continue;
-        const eq = v.indexOf("=");
-        const fl = eq === -1 ? v : v.slice(0, eq);
-        const val = eq === -1 ? args[++i] : v.slice(eq + 1);
-        if (val === undefined) return false;
-        if (fl === "--regexp") { hasExplicitPattern = true; continue; }
-        if (GREP_FILTER_LONG_NUM.has(fl)) { if (!/^\d+$/.test(val)) return false; continue; }
-        if (fl === "--color" || fl === "--colour") { if (!/^(?:always|never|auto|ansi)$/i.test(val)) return false; continue; }
-        return false;
-      }
-      for (let j = 1; j < v.length; j++) {
-        const ch = v[j];
-        if (GREP_FILTER_SHORT_BOOL.has(ch)) continue;
-        if (ch === "e") {
-          hasExplicitPattern = true;
-          if (j + 1 === v.length && ++i >= args.length) return false;
-          break;
-        }
-        if (GREP_FILTER_SHORT_NUM.has(ch)) {
-          const val = j + 1 < v.length ? v.slice(j + 1) : args[++i];
-          if (!/^\d+$/.test(val || "")) return false;
-          break;
-        }
-        return false;
-      }
+    for (let j = 1; j < v.length; j++) {
+      const ch = v[j];
+      if (spec.sBool?.includes(ch)) continue;
+      const rule = spec.sVal?.[ch];
+      if (!rule || !checkVal(rule, j + 1 < v.length ? v.slice(j + 1) : args[++i])) return false;
+      break;
     }
-    return hasExplicitPattern ? posCount === 0 : posCount === 1;
   }
-
-  if (cmd === "wc") {
-    for (const v of args) {
-      if (!v.startsWith("-") || v === "-") return false;
-      if (v.startsWith("--")) { if (!WC_FILTER_LONG_BOOL.has(v)) return false; continue; }
-      for (let j = 1; j < v.length; j++) if (!WC_FILTER_SHORT_BOOL.has(v[j])) return false;
-    }
-    return true;
-  }
-
-  if (cmd === "jq") {
-    for (let i = 0; i < args.length; i++) {
-      const v = args[i];
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (afterDD || !v.startsWith("-") || v === "-") { posCount++; continue; }
-      if (v.startsWith("--")) {
-        if (JQ_FILTER_LONG_BOOL.has(v)) continue;
-        if (v === "--arg" || v === "--argjson") { if (i + 2 >= args.length) return false; i += 2; continue; }
-        return false;
-      }
-      for (let j = 1; j < v.length; j++) if (!JQ_FILTER_SHORT_BOOL.has(v[j])) return false;
-    }
-    return posCount <= 1;
-  }
-
-  if (cmd === "cut") {
-    for (let i = 0; i < args.length; i++) {
-      const v = args[i];
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (afterDD || !v.startsWith("-") || v === "-") return false;
-      if (v.startsWith("--")) {
-        if (CUT_FILTER_LONG_BOOL.has(v)) continue;
-        const eq = v.indexOf("=");
-        const fl = eq === -1 ? v : v.slice(0, eq);
-        const val = eq === -1 ? args[++i] : v.slice(eq + 1);
-        if (CUT_FILTER_LONG_VAL.has(fl) && val !== undefined) continue;
-        return false;
-      }
-      for (let j = 1; j < v.length; j++) {
-        const ch = v[j];
-        if (CUT_FILTER_SHORT_BOOL.has(ch)) continue;
-        if (CUT_FILTER_SHORT_VAL.has(ch)) { if (j + 1 === v.length && ++i >= args.length) return false; break; }
-        return false;
-      }
-    }
-    return true;
-  }
-
-  if (cmd === "sort") {
-    for (let i = 0; i < args.length; i++) {
-      const v = args[i];
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (afterDD || !v.startsWith("-") || v === "-") return false;
-      if (v.startsWith("--")) {
-        if (SORT_FILTER_LONG_BOOL.has(v)) continue;
-        const eq = v.indexOf("=");
-        const fl = eq === -1 ? v : v.slice(0, eq);
-        const val = eq === -1 ? args[++i] : v.slice(eq + 1);
-        if (SORT_FILTER_LONG_VAL.has(fl) && val !== undefined) continue;
-        return false;
-      }
-      for (let j = 1; j < v.length; j++) {
-        const ch = v[j];
-        if (SORT_FILTER_SHORT_BOOL.has(ch)) continue;
-        if (SORT_FILTER_SHORT_VAL.has(ch)) { if (j + 1 === v.length && ++i >= args.length) return false; break; }
-        return false;
-      }
-    }
-    return true;
-  }
-
-  if (cmd === "uniq") {
-    for (let i = 0; i < args.length; i++) {
-      const v = args[i];
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (afterDD || !v.startsWith("-") || v === "-") return false;
-      if (v.startsWith("--")) {
-        if (UNIQ_FILTER_LONG_BOOL.has(v)) continue;
-        const eq = v.indexOf("=");
-        const fl = eq === -1 ? v : v.slice(0, eq);
-        const val = eq === -1 ? args[++i] : v.slice(eq + 1);
-        if (UNIQ_FILTER_LONG_NUM.has(fl) && /^\d+$/.test(val || "")) continue;
-        return false;
-      }
-      for (let j = 1; j < v.length; j++) {
-        const ch = v[j];
-        if (UNIQ_FILTER_SHORT_BOOL.has(ch)) continue;
-        if (UNIQ_FILTER_SHORT_NUM.has(ch)) {
-          const val = j + 1 < v.length ? v.slice(j + 1) : args[++i];
-          if (!/^\d+$/.test(val || "")) return false;
-          break;
-        }
-        return false;
-      }
-    }
-    return true;
-  }
-
-  if (cmd === "tr") {
-    for (let i = 0; i < args.length; i++) {
-      const v = args[i];
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (afterDD || !v.startsWith("-") || v === "-") { posCount++; continue; }
-      if (v.startsWith("--")) { if (!TR_FILTER_LONG_BOOL.has(v)) return false; continue; }
-      for (let j = 1; j < v.length; j++) if (!TR_FILTER_SHORT_BOOL.has(v[j])) return false;
-    }
-    return posCount >= 1 && posCount <= 2;
-  }
-
-  return false;
+  return spec.patMode ? (hasPat ? posCount === 0 : posCount === 1) : (posCount >= (spec.minPos || 0) && posCount <= spec.maxPos);
 }
 
 function checkAgyContextTranscriptCommand(segments, convId, ctx) {
@@ -1750,7 +1749,66 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
 // ============================================================================
 
 const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg", "ripgrep", "ag", "ack", "select-string"]);
-const SEARCH_VALUE_FLAGS = new Set(["-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "--after-context", "-B", "--before-context", "-C", "--context", "-t", "--type", "-T", "--type-not", "-g", "--glob", "--iglob", "-M", "--max-columns", "--max-filesize", "--color", "-j", "--threads", "-r", "--replace", "--sort", "--sortr"]);
+const SEARCH_VALUE_FLAGS = wordSet(
+  "-e --regexp -f --file -m --max-count -A --after-context -B --before-context -C --context -d --directories --max-depth --depth -t --type -T --type-not -g --glob --iglob -M --max-columns --max-filesize --color --colour --colors -j --threads --replace --sort --sortr --include --exclude --exclude-dir --exclude-from --binary-files --context-separator --group-separator --label"
+);
+
+function extractSearchCommandInfo(detailed, allTokens, envPrefix = "") {
+  if (!detailed.length) return null;
+  const cmd0 = normalizeCmdName(detailed[0].value), cmd1 = detailed[1] ? normalizeCmdName(detailed[1].value) : "", cmd2 = detailed[2] ? normalizeCmdName(detailed[2].value) : "";
+  let argStart = -1, searchCmd = cmd0, isGitGrep = false;
+  const gitDirs = [];
+  if (SEARCH_COMMANDS.has(cmd0)) argStart = 1;
+  else if (cmd0 === "rtk" && (cmd1 === "grep" || cmd1 === "rg")) { argStart = 2; searchCmd = cmd1; }
+  else if (cmd0 === "node" && detailed[1] && isTrustedLocalRtkLauncherPath(detailed[1].value) && (cmd2 === "grep" || cmd2 === "rg")) { argStart = 3; searchCmd = cmd2; }
+  else {
+    const gitBase = cmd0 === "git" ? 0 : (cmd0 === "rtk" && cmd1 === "git" ? 1 : (cmd0 === "node" && detailed[1] && isTrustedLocalRtkLauncherPath(detailed[1].value) && cmd2 === "git" ? 2 : -1));
+    if (gitBase !== -1) {
+      let idx = gitBase + 1;
+      while (idx < detailed.length && detailed[idx].value.startsWith("-")) {
+        const gv = detailed[idx].value;
+        if (gv === "-C" && idx + 1 < detailed.length) gitDirs.push(detailed[idx + 1].value);
+        else if (gv.startsWith("-C") && gv.length > 2) gitDirs.push(gv.slice(2));
+        idx += GIT_GLOBAL_VALUE_FLAGS.has(gv) ? 2 : 1;
+      }
+      if (idx < detailed.length && normalizeCmdName(detailed[idx].value) === "grep") { argStart = idx + 1; searchCmd = "grep"; isGitGrep = true; }
+    }
+  }
+  if (argStart === -1) return null;
+  const shortVals = (searchCmd === "rg" || searchCmd === "ripgrep") ? "efmABCtTgMjrdE" : "efmABCdD";
+  const fileTargets = [...gitDirs], positionals = [], args = stripRedirTokens(detailed, argStart);
+  let hasPat = false, afterDD = false, rgFiles = false;
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i].value;
+    if (!afterDD && v === "--") { afterDD = true; continue; }
+    if (!afterDD && v.startsWith("-") && v !== "-") {
+      if (v === "--files") { hasPat = true; rgFiles = true; continue; }
+      if (v === "--regexp" || v.startsWith("--regexp=")) { hasPat = true; if (v === "--regexp") i++; continue; }
+      if (v === "--file" || v.startsWith("--file=")) {
+        const f = v === "--file" ? args[++i]?.value : v.slice(7);
+        if (f) fileTargets.push(f);
+        hasPat = true; continue;
+      }
+      if (v.startsWith("--")) { if (SEARCH_VALUE_FLAGS.has(v)) i++; continue; }
+      for (let k = 1; k < v.length; k++) {
+        const ch = v[k];
+        if (!shortVals.includes(ch)) continue;
+        const inlineVal = k + 1 < v.length ? v.slice(k + 1) : null;
+        if (ch === "e") { hasPat = true; if (inlineVal === null) i++; }
+        else if (ch === "f") { hasPat = true; const f = inlineVal ?? args[++i]?.value; if (f) fileTargets.push(f); }
+        else if (inlineVal === null) i++;
+        break;
+      }
+      continue;
+    }
+    positionals.push(v);
+  }
+  const pathTargets = hasPat ? positionals : positionals.slice(1);
+  return {
+    rgFiles, isGitGrep, pathTargets,
+    inspectable: [...(envPrefix.trim() ? [envPrefix.trim()] : []), ...extractRedirectTargets(allTokens), ...fileTargets, ...pathTargets].join(" ")
+  };
+}
 
 function filterProseFlags(detailed, subIdx, allTokens, envPrefix, shouldSkipPair, shouldSkipInline) {
   const kept = envPrefix.trim() ? [envPrefix.trim()] : [];
@@ -1846,38 +1904,8 @@ function getInspectableTextForSegment(seg, { hasDownstreamPipe = false } = {}) {
   }
 
   // Search commands (`grep`, `rg`, `git grep`, `rtk grep/rg`): skip pattern, inspect only target paths / -f files / redirects
-  let argStart = -1;
-  if (SEARCH_COMMANDS.has(cmd0)) argStart = 1;
-  else if (gitSub === "grep") argStart = gitSubIdx + 1;
-  else if (cmd0 === "rtk" && (cmd1 === "grep" || cmd1 === "rg")) argStart = 2;
-  else if (cmd0 === "node" && detailed[1] && isTrustedLocalRtkLauncherPath(detailed[1].value) && (cmd2 === "grep" || cmd2 === "rg")) argStart = 3;
-
-  if (argStart !== -1) {
-    const targets = extractRedirectTargets(allTokens);
-    if (envPrefix.trim()) targets.unshift(envPrefix.trim());
-    let hasPat = false;
-    let afterDD = false;
-    const positionals = [];
-    for (let i = argStart; i < detailed.length; i++) {
-      const tok = detailed[i];
-      if (!tok.quoted && REDIRECT_OP_REGEX.test(tok.raw)) { i++; continue; }
-      if (!tok.quoted && REDIRECT_ATTACHED_REGEX.test(tok.raw)) continue;
-      const v = tok.value;
-      if (!afterDD && v === "--") { afterDD = true; continue; }
-      if (!afterDD && v.startsWith("-") && v !== "-") {
-        if (v === "--regexp" || v.startsWith("--regexp=")) { hasPat = true; if (v === "--regexp") i++; continue; }
-        if (v === "-f" || v === "--file" || (!v.startsWith("--") && /^-[^-]*f$/.test(v))) { if (detailed[i + 1]) targets.push(detailed[++i].value); hasPat = true; continue; }
-        if (!v.startsWith("--") && /^-([^-]*)f(.+)$/.test(v)) { targets.push(v.slice(v.indexOf("f") + 1)); hasPat = true; continue; }
-        if (v.startsWith("--file=")) { targets.push(v.slice(7)); hasPat = true; continue; }
-        if (!v.startsWith("--") && /^-[^-]*e/.test(v)) { hasPat = true; if (/^-[^-]*e$/.test(v)) i++; continue; }
-        if (SEARCH_VALUE_FLAGS.has(v)) i++;
-        continue;
-      }
-      positionals.push(v);
-    }
-    targets.push(...(hasPat ? positionals : positionals.slice(1)));
-    return targets.join(" ");
-  }
+  const searchInfo = extractSearchCommandInfo(detailed, allTokens, envPrefix);
+  if (searchInfo) return searchInfo.inspectable;
 
   const unquoted = allTokens.map((t) => t.value.replace(/[\r\n]+/g, " ")).join(" ");
   return unquoted && unquoted !== seg.text ? `${seg.text}\n${unquoted}` : seg.text;
@@ -1889,10 +1917,7 @@ function collectInspectableTexts(segments, depth = 0) {
   const texts = [];
   for (let idx = 0; idx < segments.length; idx++) {
     const seg = segments[idx];
-    const pipelineCmds = [getSegmentCmdName(seg)];
-    for (let j = idx + 1; j < segments.length && (segments[j].leadingSep === "|" || segments[j].leadingSep === "|&"); j++) {
-      pipelineCmds.push(getSegmentCmdName(segments[j]));
-    }
+    const pipelineCmds = getDownstreamPipeCmds(segments, idx);
     const inspectable = getInspectableTextForSegment(seg, { hasDownstreamPipe: pipelineCmds.length > 1 });
     if (inspectable) texts.push(inspectable);
 
@@ -1903,7 +1928,7 @@ function collectInspectableTexts(segments, depth = 0) {
     if (seg.heredocBodies?.length) {
       const hasShell = pipelineCmds.some((c) => SHELL_INTERPRETERS.has(c));
       const hasXargs = pipelineCmds.includes("xargs");
-      const hasCode = !seg.hasWriteRedirect && pipelineCmds.some((c) => CODE_INTERPRETERS.has(c));
+      const hasCode = !seg.hasWriteRedirect && pipelineCmds.some((c) => isCodeInterpreter(c));
       const writesExecScript = seg.hasWriteRedirect && extractRedirectTargets(getSegTokens(seg), true).some(isExecutableScriptPath);
       for (const hd of seg.heredocBodies) {
         if (!hd) continue;
@@ -1967,83 +1992,59 @@ function buildProtectedShellReasonMessage({ code, token }, convId, ctx) {
 // 1B.1: Repo-scoped restricted-child lifecycle guard (zero hardcoded `/agy-squad/` regex)
 function isRestrictedLifecycleInvocation(segments, cwd = "", depth = 0) {
   if (depth > 4) return false;
-  const isOwnLifecycleScript = (tok) => {
-    const clean = cleanFileToken(tok).replace(/\\/g, "/");
-    return /(?:^|\/)(?:install-register\.mjs|install\.sh|install\.ps1)$/i.test(clean) && isInsideAgyContextSaverRepo(resolveHookPath(expandLeadingTilde(clean), cwd));
-  };
+  const isOwnScript = (tok) => { const c = cleanFileToken(tok).replace(/\\/g, "/"); return /(?:^|\/)(?:install-register\.mjs|install\.sh|install\.ps1)$/i.test(c) && isInsideAgyContextSaverRepo(resolveHookPath(expandLeadingTilde(c), cwd)); };
   for (const seg of segments) {
-    if (/\bagy-context(?:-saver)?(?:\.m?js)?\s+(?:--?(?:setup|install|uninstall|restore-backups)|setup|install|uninstall|restore-backups)\b/i.test(String(seg.text || ""))) return true;
+    if (/\bagy-context(?:-saver)?(?:\.m?js)?\s+(?:--?)?(?:setup|install|uninstall|restore-backups)\b/i.test(String(seg.text || ""))) return true;
     const tokens = getSegTokens(seg);
     for (const startPos of collectSegmentCommandStartIndices(tokens)) {
       const cmdIdx = stripLeadingShellPrefixes(tokens, startPos);
       if (cmdIdx >= tokens.length) continue;
-      const cmdTok = tokens[cmdIdx].value;
-      const cmd = normalizeCmdName(cmdTok);
+      const cmdTok = tokens[cmdIdx].value, cmd = normalizeCmdName(cmdTok);
       if (cmd === "npm" || cmd === "pnpm" || cmd === "bun") {
-        let prefixDir = "";
-        let runSub = "";
+        let prefixDir = "", runSub = "";
         for (let i = cmdIdx + 1; i < tokens.length; i++) {
           const v = tokens[i].value;
-          if (["--prefix", "-C", "--dir", "--cwd"].includes(v) && tokens[i + 1]) { prefixDir = tokens[++i].value; continue; }
-          if (v.startsWith("--prefix=")) { prefixDir = v.slice(9); continue; }
-          if (v === "run" && tokens[i + 1]) { runSub = tokens[i + 1].value.toLowerCase(); break; }
+          if (["--prefix", "-C", "--dir", "--cwd"].includes(v) && tokens[i + 1]) prefixDir = tokens[++i].value;
+          else if (v.startsWith("--prefix=")) prefixDir = v.slice(9);
+          else if (v === "run" && tokens[i + 1]) { runSub = tokens[i + 1].value.toLowerCase(); break; }
         }
         if ((runSub === "setup" || runSub === "uninstall") && isInsideAgyContextSaverRepo(resolveHookPath(prefixDir || ".", cwd))) return true;
       }
-      if (isOwnLifecycleScript(cmdTok)) return true;
-      if (["node", "npx", "bun", "bash", "sh", "zsh", "dash", "pwsh", "powershell"].includes(cmd)) {
-        for (let i = cmdIdx + 1; i < tokens.length; i++) if (!tokens[i].value.startsWith("-") && isOwnLifecycleScript(tokens[i].value)) return true;
-      }
+      if (isOwnScript(cmdTok) || (["node", "npx", "bun", "bash", "sh", "zsh", "dash", "pwsh", "powershell"].includes(cmd) && tokens.slice(cmdIdx + 1).some((t) => !t.value.startsWith("-") && isOwnScript(t.value)))) return true;
     }
-    const w = extractSimpleWrappedScript(seg.text);
-    if (w?.innerScript && isRestrictedLifecycleInvocation(splitShellSegments(w.innerScript), cwd, depth + 1)) return true;
-    for (const sub of seg.subshells || []) if (isRestrictedLifecycleInvocation(splitShellSegments(sub), cwd, depth + 1)) return true;
+    if ([extractSimpleWrappedScript(seg.text)?.innerScript, ...(seg.subshells || [])].some((s) => s && isRestrictedLifecycleInvocation(splitShellSegments(s), cwd, depth + 1))) return true;
   }
   return false;
 }
 
-const GH_VALUE_FLAGS = new Set(["-R", "--repo", "-i", "--interval", "-q", "--jq", "-t", "--template", "-H", "--hostname"]);
+const GH_VALUE_FLAGS = wordSet("-R --repo -i --interval -q --jq -t --template -H --hostname");
 
 function findBlockingWatchLoop(segments, depth = 0) {
   if (depth > 4) return null;
   for (let segIdx = 0; segIdx < segments.length; segIdx++) {
-    const seg = segments[segIdx];
-    const tokens = getSegTokens(seg);
+    const seg = segments[segIdx], tokens = getSegTokens(seg);
     let idx = stripLeadingShellPrefixes(tokens, 0);
     while (idx < tokens.length && normalizeCmdName(tokens[idx].value) === "rtk") idx++;
     if (idx < tokens.length && normalizeCmdName(tokens[idx].value) === "gh") {
-      const rest = [];
-      for (let k = idx + 1; k < tokens.length; k++) {
-        const nextK = skipSingleRedirectToken(tokens, k);
-        if (nextK !== k) { k = nextK - 1; continue; }
-        rest.push(tokens[k].value);
-      }
-      const pos = [];
-      let hasHelp = false;
-      let hasWatch = false;
-      let afterDD = false;
+      const rest = stripRedirTokens(tokens, idx + 1).map((t) => t.value), pos = [];
+      let hasHelp = false, hasWatch = false, afterDD = false;
       for (let i = 0; i < rest.length; i++) {
         const tok = String(rest[i] || "");
         if (!afterDD && tok === "--") { afterDD = true; continue; }
         if (!afterDD && tok.startsWith("-") && tok !== "-") {
           if (tok === "--help" || tok === "-h") { hasHelp = true; break; }
-          if (tok === "--watch" || /^--watch=(?:true|1|yes)$/i.test(tok) || (!/^-[RiqHt].+/.test(tok) && /^-[a-zA-Z]*w[a-zA-Z]*$/.test(tok))) { hasWatch = true; continue; }
-          if (GH_VALUE_FLAGS.has(tok) && i + 1 < rest.length) i++;
+          if (tok === "--watch" || /^--watch=(?:true|1|yes)$/i.test(tok) || (!/^-[RiqHt].+/.test(tok) && /^-[a-zA-Z]*w[a-zA-Z]*$/.test(tok))) hasWatch = true;
+          else if (GH_VALUE_FLAGS.has(tok) && i + 1 < rest.length) i++;
           continue;
         }
         pos.push(tok.toLowerCase());
       }
-      if (!hasHelp) {
-        if (pos[0] === "pr" && pos[1] === "checks" && hasWatch) return { command: "gh pr checks --watch" };
-        if (pos[0] === "run" && pos[1] === "watch") return { command: "gh run watch" };
-      }
+      if (!hasHelp && pos[0] === "pr" && pos[1] === "checks" && hasWatch) return { command: "gh pr checks --watch" };
+      if (!hasHelp && pos[0] === "run" && pos[1] === "watch") return { command: "gh run watch" };
     }
     const w = extractSimpleWrappedScript(seg.text);
-    if (w?.innerScript) { const r = findBlockingWatchLoop(splitShellSegments(w.innerScript), depth + 1); if (r) return r; }
-    for (const sub of seg.subshells || []) { const r = findBlockingWatchLoop(splitShellSegments(sub), depth + 1); if (r) return r; }
-    if (seg.heredocBodies?.length && segmentPipesToShell(segments, segIdx)) {
-      for (const hd of seg.heredocBodies) if (hd) { const r = findBlockingWatchLoop(splitShellSegments(hd), depth + 1); if (r) return r; }
-    }
+    const subScripts = [w?.innerScript, ...(seg.subshells || []), ...(seg.heredocBodies?.length && segmentPipesToShell(segments, segIdx) ? seg.heredocBodies : [])];
+    for (const s of subScripts) if (s) { const r = findBlockingWatchLoop(splitShellSegments(s), depth + 1); if (r) return r; }
   }
   return null;
 }
@@ -2052,55 +2053,42 @@ function findBlockingWatchLoop(segments, depth = 0) {
 // Unified `rtk read` & Degraded `head`/`tail` Bounded Read Parser
 // ============================================================================
 
-const RTK_READ_ALLOWED_LEVELS = new Set(["none", "minimal", "aggressive"]);
+const RTK_READ_ALLOWED_LEVELS = wordSet("none minimal aggressive");
 
 function parseBoundedReadCommand(cmd, mode) {
   if (!cmd || typeof cmd !== "string") return null;
-  const words = tokenizeShellWordsDetailed(cmd);
-  const tokens = words.map((word) => word.value);
+  const words = tokenizeShellWordsDetailed(cmd), tokens = words.map((w) => w.value);
   if (tokens.length < 2) return null;
-  let argStart = -1;
-  if (mode === "rtk") {
-    if (normalizeCmdName(tokens[0]) === "rtk" && tokens[1].toLowerCase() === "read") argStart = 2;
-    else if (tokens.length >= 3 && normalizeCmdName(tokens[0]) === "node" && isTrustedLocalRtkLauncherPath(tokens[1]) && tokens[2].toLowerCase() === "read") argStart = 3;
-  } else {
-    const v = normalizeCmdName(tokens[0]);
-    if (v === "head" || v === "tail") argStart = 1;
-  }
+  const c0 = normalizeCmdName(tokens[0]);
+  const argStart = mode === "rtk"
+    ? (c0 === "rtk" && tokens[1].toLowerCase() === "read" ? 2 : (tokens.length >= 3 && c0 === "node" && isTrustedLocalRtkLauncherPath(tokens[1]) && tokens[2].toLowerCase() === "read" ? 3 : -1))
+    : ((c0 === "head" || c0 === "tail") ? 1 : -1);
   if (argStart === -1) return null;
 
-  const operands = [];
-  let operandWord;
-  const lineLimits = [];
-  let hasInvalidBound = false;
-  let hasDisallowedFlag = false;
-  let afterDD = false;
+  const operands = [], lineLimits = [];
+  let operandWord, hasInvalidBound = false, hasDisallowedFlag = false, afterDD = false;
   const recordLimit = (rawVal) => {
     const n = /^\d+$/.test(rawVal) ? Number(rawVal) : NaN;
     if (!Number.isSafeInteger(n) || n < 1 || n > MAX_SPILLOVER_SLICE_LINES) hasInvalidBound = true;
     else lineLimits.push(n);
   };
-
   for (let i = argStart; i < tokens.length; i++) {
     const tok = tokens[i];
     if (!afterDD && tok === "--") { afterDD = true; continue; }
     if (afterDD || !tok.startsWith("-") || tok === "-") { operands.push(tok); operandWord = words[i]; continue; }
-
     if (mode === "rtk") {
       if (["--head-lines", "--tail-lines", "--max-lines", "-m"].includes(tok)) { if (i + 1 >= tokens.length) hasInvalidBound = true; else recordLimit(tokens[++i]); continue; }
       const eq = tok.indexOf("=");
       if (eq > 0) {
-        const fl = tok.slice(0, eq);
-        const fv = tok.slice(eq + 1);
-        if (["--head-lines", "--tail-lines", "--max-lines"].includes(fl)) { recordLimit(fv); continue; }
-        if (fl === "--level") { if (!RTK_READ_ALLOWED_LEVELS.has(fv.toLowerCase())) hasDisallowedFlag = true; continue; }
-        hasDisallowedFlag = true; continue;
+        const fl = tok.slice(0, eq), fv = tok.slice(eq + 1);
+        if (["--head-lines", "--tail-lines", "--max-lines"].includes(fl)) recordLimit(fv);
+        else if (fl !== "--level" || !RTK_READ_ALLOWED_LEVELS.has(fv.toLowerCase())) hasDisallowedFlag = true;
+        continue;
       }
       if (tok.startsWith("-m") && tok.length > 2) { recordLimit(tok.slice(2)); continue; }
       if (tok === "-l" || tok === "--level") { if (!RTK_READ_ALLOWED_LEVELS.has((tokens[++i] || "").toLowerCase())) hasDisallowedFlag = true; continue; }
       if (tok.startsWith("-l") && tok.length > 2) { if (!RTK_READ_ALLOWED_LEVELS.has(tok.slice(2).toLowerCase())) hasDisallowedFlag = true; continue; }
-      if (/^(?:-n|--line-numbers|--skip-env|-h|--help)$/i.test(tok) || /^-[nh]+$/i.test(tok)) continue;
-      hasDisallowedFlag = true;
+      if (!/^(?:-n|--line-numbers|--skip-env|-h|--help)$/i.test(tok) && !/^-[nh]+$/i.test(tok)) hasDisallowedFlag = true;
     } else {
       if (tok === "-n" || tok === "--lines") { if (i + 1 >= tokens.length) hasInvalidBound = true; else recordLimit(tokens[++i]); continue; }
       if (tok.startsWith("--lines=")) { recordLimit(tok.slice(8)); continue; }
@@ -2127,40 +2115,22 @@ function effectiveShellReadPath(word) {
 // Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`, B1)
 // ============================================================================
 
-const RTK_HIGH_ROI_DIRECT_CMDS = new Set(["pytest", "vitest", "jest", "playwright", "ctest", "phpunit", "pest", "paratest", "rspec", "mvn", "mvnd", "gradlew", "sbt", "tsc", "eslint", "ruff", "mypy", "ty", "prettier", "phpstan", "rubocop", "golangci-lint", "sqlfluff", "ecs", "pint"]);
+const RTK_HIGH_ROI_DIRECT_CMDS = wordSet("pytest vitest jest playwright ctest phpunit pest paratest rspec mvn mvnd gradlew sbt tsc eslint ruff mypy ty prettier phpstan rubocop golangci-lint sqlfluff ecs pint");
+const RTK_JS_X = wordSet("tsc eslint vitest jest playwright prettier prisma next ng"), RTK_PIP = wordSet("install list outdated"), RTK_BUILD = wordSet("build"), RTK_K8S = wordSet("get logs describe apply");
 const RTK_HIGH_ROI_SUBCMDS = {
-  cargo: new Set(["test", "build", "check", "clippy", "install"]),
-  go: new Set(["test", "build", "vet"]),
-  dotnet: new Set(["build", "restore"]),
-  npm: new Set(["run", "lint"]),
-  pnpm: new Set(["run", "install", "i", "outdated", "lint", "tsc", "list"]),
-  bun: new Set(["test", "build", "install", "add"]),
-  deno: new Set(["test", "compile", "install", "lint", "check"]),
-  npx: new Set(["tsc", "eslint", "vitest", "jest", "playwright", "prettier", "prisma", "next", "ng"]),
-  bunx: new Set(["tsc", "eslint", "vitest", "jest", "playwright", "prettier", "prisma", "next", "ng"]),
-  uv: new Set(["run", "sync", "pip"]),
-  pip: new Set(["install", "list", "outdated"]),
-  pip3: new Set(["install", "list", "outdated"]),
-  next: new Set(["build"]),
-  ng: new Set(["build"]),
-  prisma: new Set(["generate", "migrate", "db"]),
-  docker: new Set(["build", "compose", "ps", "images", "logs"]),
-  kubectl: new Set(["get", "logs", "describe", "apply"]),
-  oc: new Set(["get", "logs", "describe", "apply"]),
-  git: new Set(["status", "push", "pull", "fetch"])
+  cargo: wordSet("test build check clippy install"), go: wordSet("test build vet"), dotnet: wordSet("build restore"),
+  npm: wordSet("run lint"), pnpm: wordSet("run install i outdated lint tsc list"), bun: wordSet("test build install add"),
+  deno: wordSet("test compile install lint check"), npx: RTK_JS_X, bunx: RTK_JS_X, uv: wordSet("run sync pip"),
+  pip: RTK_PIP, pip3: RTK_PIP, next: RTK_BUILD, ng: RTK_BUILD, prisma: wordSet("generate migrate db"),
+  docker: wordSet("build compose ps images logs"), kubectl: RTK_K8S, oc: RTK_K8S, git: wordSet("status push pull fetch")
 };
-const RTK_HIGH_ROI_PKG_RUN_SCRIPTS = new Set(["lint"]);
+const RTK_HIGH_ROI_PKG_RUN_SCRIPTS = wordSet("lint");
+const RTK_K8S_FLAGS = wordSet("-n --namespace --context --kubeconfig --cluster --user");
 const RTK_RUNNER_VALUE_FLAGS = {
-  git: GIT_GLOBAL_VALUE_FLAGS,
-  npm: new Set(["--prefix", "-C", "--cwd", "--workspace", "-w"]),
-  pnpm: new Set(["--dir", "-C", "--filter", "-F", "--prefix"]),
-  bun: new Set(["--cwd"]),
-  npx: new Set(["-p", "--package", "-c", "--call"]),
-  bunx: new Set(["-p", "--package"]),
-  uv: new Set(["--directory", "--project", "--python", "-p", "--with", "--group", "--extra"]),
-  docker: new Set(["-H", "--host", "--context", "--config", "-l", "--log-level"]),
-  kubectl: new Set(["-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user"]),
-  oc: new Set(["-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user"])
+  git: GIT_GLOBAL_VALUE_FLAGS, npm: wordSet("--prefix -C --cwd --workspace -w"), pnpm: wordSet("--dir -C --filter -F --prefix"),
+  bun: wordSet("--cwd"), npx: wordSet("-p --package -c --call"), bunx: wordSet("-p --package"),
+  uv: wordSet("--directory --project --python -p --with --group --extra"), docker: wordSet("-H --host --context --config -l --log-level"),
+  kubectl: RTK_K8S_FLAGS, oc: RTK_K8S_FLAGS
 };
 const MACHINE_FORMAT_RE = /^(?:json|jsonl|ndjson|yaml|yml|sarif|checkstyle|junit|tap|xml|csv|tsv|jsonpath|custom-columns|go-template|name|compact|unix|concise|rdjson|gitlab|github|blob|dot|short)(?:[=:]|$)/i;
 
@@ -2198,78 +2168,55 @@ function hasMachineReadableOutputFlag(cmd0, subcmd, tokens) {
   return false;
 }
 
-function findNearestNodeModulesBin(toolName, startDir) {
-  if (!toolName || !startDir) return "";
-  const isWin = os.platform() === "win32";
-  const exts = isWin ? [".cmd", ".exe", ".bat", ""] : [""];
-  let dir = path.resolve(startDir);
-  while (true) {
-    const binDir = path.join(dir, "node_modules", ".bin");
-    for (const ext of exts) {
-      const candidate = path.join(binDir, `${toolName}${ext}`);
-      try {
-        if (fs.statSync(candidate).isFile()) return candidate;
-      } catch {}
-    }
+function findUp(startDir, visit) {
+  if (!startDir) return null;
+  for (let dir = path.resolve(startDir); ; ) {
+    const hit = visit(dir);
+    if (hit != null) return hit;
     const parent = path.dirname(dir);
-    if (parent === dir) break;
+    if (parent === dir) return null;
     dir = parent;
   }
-  return "";
 }
 
 function isLocalBinShadowedByGlobalPath(toolName, startDir) {
-  const localBin = findNearestNodeModulesBin(toolName, startDir);
-  if (!localBin) return false;
-  const pathBin = findExecutableOnPath(toolName);
-  if (!pathBin) return false;
+  const exts = os.platform() === "win32" ? [".cmd", ".exe", ".bat", ""] : [""];
+  const localBin = toolName && findUp(startDir, (dir) => {
+    for (const ext of exts) {
+      const c = path.join(dir, "node_modules", ".bin", `${toolName}${ext}`);
+      try { if (fs.statSync(c).isFile()) return c; } catch {}
+    }
+    return null;
+  });
+  const pathBin = localBin && findExecutableOnPath(toolName);
+  if (!localBin || !pathBin) return false;
   const isCI = os.platform() === "win32" || os.platform() === "darwin";
-  const norm = (p) => {
-    const r = resolveRealOrAncestorPath(p).replace(/\\/g, "/");
-    return isCI ? r.toLowerCase() : r;
-  };
+  const norm = (p) => { const r = resolveRealOrAncestorPath(p).replace(/\\/g, "/"); return isCI ? r.toLowerCase() : r; };
   return norm(localBin) !== norm(pathBin);
-}
-
-function findNearestVitestMajorVersion(startDir) {
-  if (!startDir) return null;
-  let dir = path.resolve(startDir);
-  while (true) {
-    const pkgPath = path.join(dir, "node_modules", "vitest", "package.json");
-    try {
-      const opened = openRegularFile(pkgPath, { followSymlinks: true });
-      if (opened) {
-        try {
-          const pkg = JSON.parse(readBoundedFile(opened, 64 * 1024).toString("utf8"));
-          const match = String(pkg?.version || "").match(/^(\d+)\./);
-          return match ? parseInt(match[1], 10) : null;
-        } finally { fs.closeSync(opened.fd); }
-      }
-    } catch {}
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return null;
 }
 
 function isUnsupportedVitestForRtk(startDir, rtkVersion) {
   if (!isRtkVersionBelow(rtkVersion, 1, 2)) return false;
-  const major = findNearestVitestMajorVersion(startDir);
+  const major = findUp(startDir, (dir) => {
+    try {
+      const opened = openRegularFile(path.join(dir, "node_modules", "vitest", "package.json"), { followSymlinks: true });
+      if (!opened) return null;
+      try {
+        const m = String(JSON.parse(readBoundedFile(opened, 64 * 1024).toString("utf8"))?.version || "").match(/^(\d+)\./);
+        return m ? parseInt(m[1], 10) : -1;
+      } finally { fs.closeSync(opened.fd); }
+    } catch { return null; }
+  });
   return major !== null && major >= 5;
 }
 
 function resolveNextSegmentCwd(segText, curCwd) {
   const trimmed = String(segText || "").trim();
-  if (!trimmed) return curCwd;
-  const body = (splitEnvPrefix(trimmed).body || trimmed).trim();
-  const tokens = tokenizeShellWordsDetailed(body);
+  const body = trimmed && (splitEnvPrefix(trimmed).body || trimmed).trim();
+  const tokens = body ? tokenizeShellWordsDetailed(body) : [];
   if (!tokens.length || normalizeCmdName(tokens[0].value) !== "cd") return curCwd;
-  let idx = 1;
-  while (idx < tokens.length && (tokens[idx].value === "-L" || tokens[idx].value === "-P" || tokens[idx].value === "--")) idx++;
-  const target = tokens[idx]?.value || "";
-  if (!target || target === "-" || /[$`]/.test(target)) return curCwd;
-  return path.resolve(curCwd, expandLeadingTilde(target));
+  const target = parseCdTarget(tokens, 0);
+  return (!target || target === "-" || /[$`]/.test(target)) ? curCwd : path.resolve(curCwd, expandLeadingTilde(target));
 }
 
 function filterAllowedStderrRedirects(tokens) {
@@ -2463,6 +2410,49 @@ function expandStaticAgyAliases(text) {
   return expanded;
 }
 
+const ALWAYS_REC_READERS = wordSet("rg ripgrep ag ack fd find tree du tar zip rsync");
+const OPT_REC_READERS = wordSet("grep egrep fgrep ls dir cp diff get-childitem gci");
+const REC_SHORT_VALS = { fd: "dtTeEcSjxX", tree: "LPIo", du: "dBtX", ls: "IwT", dir: "IwT" };
+const REC_LONG_VALS = wordSet("--max-depth --min-depth --exact-depth --type --extension --exclude --exclude-from --ignore --ignore-file --block-size --threshold --sort --time --time-style --color --format --width --tabsize --hide --filelimit --size --threads --max-results --base-directory --search-path --quoting-style --changed-within --changed-before --owner --charset -filter -include -exclude -depth");
+
+function hasUnquotedGlob(raw) {
+  let q = "";
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (q) { if (c === "\\" && q === '"') i++; else if (c === q) q = ""; }
+    else if (c === "\\") i++;
+    else if (c === "'" || c === '"') q = c;
+    else if ("*?[]{}".includes(c)) return true;
+  }
+  return false;
+}
+
+function extractRecReaderPaths(effVerb, tokens, startIdx) {
+  const args = stripRedirTokens(tokens, startIdx), shortVals = REC_SHORT_VALS[effVerb] || "";
+  const pos = [], fdPaths = [];
+  let afterDD = false;
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i].value, low = v.toLowerCase();
+    if (!afterDD && v === "--") { afterDD = true; continue; }
+    if (!afterDD && effVerb === "dir" && /^\/[a-z]/i.test(v)) continue;
+    if (!afterDD && v.startsWith("-") && v !== "-") {
+      if (effVerb === "fd" && (v === "--search-path" || v.startsWith("--search-path="))) {
+        const sp = v.includes("=") ? v.slice(14) : args[++i]?.value;
+        if (sp) fdPaths.push(sp);
+        continue;
+      }
+      if (v.startsWith("--") || ["-filter", "-include", "-exclude", "-depth"].includes(low)) {
+        if (!v.includes("=") && REC_LONG_VALS.has(low)) i++;
+        continue;
+      }
+      if (shortVals && shortVals.includes(v.at(-1)) && ![...v.slice(1, -1)].some((ch) => shortVals.includes(ch))) i++;
+      continue;
+    }
+    pos.push(v);
+  }
+  return effVerb === "fd" ? (fdPaths.length ? fdPaths : pos.slice(1)) : pos;
+}
+
 function checkShellCrossConversationBrainAccess(segments, inspectableCombined, convId, ctx, callerAccess) {
   const access = callerAccess || evaluateCallerTranscriptAccess(convId, ctx);
   if (!access.isRestrictedChild && access.allowed && access.mode !== "self-only") return null;
@@ -2487,20 +2477,109 @@ function checkShellCrossConversationBrainAccess(segments, inspectableCombined, c
     }
     return false;
   };
-  const scanSegs = (segs, depth = 0) => {
-    if (depth > 4) return false;
-    for (const seg of segs) {
-      const toks = getSegTokens(seg);
-      if (toks.some((t) => checkVal(t.value) || (t.raw !== t.value && checkVal(t.raw))) || extractRedirectTargets(toks).some(checkVal)) return true;
-      const wrap = extractSimpleWrappedScript(seg.text);
-      if (wrap?.innerScript && scanSegs(splitShellSegments(wrap.innerScript), depth + 1)) return true;
-      if ((seg.subshells || []).some((sub) => scanSegs(splitShellSegments(sub), depth + 1))) return true;
-      if ((seg.heredocBodies || []).some((hd) => hd && (scanLiteral(hd) || scanSegs(splitShellSegments(hd), depth + 1)))) return true;
-    }
-    return false;
+  const brainDenial = { decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation shell access to another session's brain artifacts is prohibited under Parent Transcript Isolation." };
+  if ((ctx?.cwd && checkVal(ctx.cwd)) || scanLiteral(inspectableCombined)) return brainDenial;
+
+  const geminiDir = path.dirname(getUserExportFixedDir());
+  const checkUeVal = (raw, cwd, includeAncestors) => {
+    if (!raw || typeof raw !== "string") return false;
+    if (isProtectedUserExportDirPath(raw, cwd, { includeAncestors })) return true;
+    const eq = raw.indexOf("=");
+    if (eq > 0 && eq < raw.length - 1 && isProtectedUserExportDirPath(raw.slice(eq + 1), cwd, { includeAncestors })) return true;
+    const ps = raw.match(/^-(?:literal|file)?path:(.+)$/i);
+    return Boolean(ps && isProtectedUserExportDirPath(ps[1], cwd, { includeAncestors }));
   };
-  if ((ctx?.cwd && checkVal(ctx.cwd)) || scanSegs(segments) || scanLiteral(inspectableCombined)) {
-    return { decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation shell access to another session's brain artifacts is prohibited under Parent Transcript Isolation." };
+  const scanSegs = (segs, initialCwd, depth = 0) => {
+    if (depth > 4) return null;
+    const cwdState = createCwdTracker(initialCwd);
+    let hitUe = false;
+    for (let segIdx = 0; segIdx < segs.length; segIdx++) {
+      const seg = segs[segIdx];
+      onSegmentStartCwd(seg, cwdState);
+      const toks = getSegTokens(seg), redirs = extractRedirectTargets(toks);
+      if (toks.some((t) => checkVal(t.value) || (t.raw !== t.value && checkVal(t.raw))) || redirs.some(checkVal)) return "brain";
+      const segCwds = new Set([cwdState.effectiveCwd, ...cwdState.stickyCwds]);
+      const hasDownstreamPipe = segIdx + 1 < segs.length && (segs[segIdx + 1].leadingSep === "|" || segs[segIdx + 1].leadingSep === "|&");
+      const hasUpstreamPipe = seg.leadingSep === "|" || seg.leadingSep === "|&";
+      const hasInputRedir = toks.some((t) => !t.quoted && /^(?:0?<(?:$|[^>&])|<<<)/.test(t.raw));
+      const inspText = getInspectableTextForSegment(seg, { hasDownstreamPipe });
+      const inspToks = inspText ? tokenizeShellWordsDetailed(inspText) : [];
+      const nested = [extractSimpleWrappedScript(seg.text)?.innerScript, ...(seg.subshells || [])];
+      let anyRecReader = false;
+
+      for (const startPos of collectSegmentCommandStartIndices(toks)) {
+        let cmdCwd = cwdState.effectiveCwd;
+        const cmdIdx = stripLeadingShellPrefixes(toks, startPos, (d) => { cmdCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(d)), cmdCwd) || cmdCwd; });
+        if (cmdCwd) segCwds.add(cmdCwd);
+        if (cmdIdx >= toks.length) continue;
+        const cmdCwds = [...new Set([cmdCwd, ...cwdState.stickyCwds])];
+        const verb = normalizeCmdName(toks[cmdIdx].value);
+        const isRtkNode = verb === "node" && cmdIdx + 2 < toks.length && isTrustedLocalRtkLauncherPath(toks[cmdIdx + 1].value);
+        const effVerb = isRtkNode ? normalizeCmdName(toks[cmdIdx + 2].value) : (verb === "rtk" && cmdIdx + 1 < toks.length ? normalizeCmdName(toks[cmdIdx + 1].value) : verb);
+        const effArgStart = cmdIdx + (isRtkNode ? 3 : (effVerb === verb ? 1 : 2));
+        const cdRes = trackSegmentCwd(verb, toks, cmdIdx, startPos, seg, segs[segIdx + 1], cwdState);
+        if (cdRes) { if (cdRes.dirTok && cmdCwds.some((c) => isProtectedUserExportDirPath(cdRes.dirTok, c))) hitUe = true; continue; }
+        const recArgs = toks.slice(effArgStart);
+        const hasRecFlag = effVerb === "ls" ? recArgs.some((t) => /^-(?:[a-zA-Z]*R[a-zA-Z]*|-recursive)$/.test(t.value))
+          : effVerb === "cp" ? recArgs.some((t) => /^-(?:[a-zA-Z]*[rRa][a-zA-Z]*|-recursive|-archive)$/.test(t.value))
+          : (effVerb === "dir" || effVerb === "get-childitem" || effVerb === "gci") ? recArgs.some((t) => /^-recurse$|^\/s$/i.test(t.value))
+          : recArgs.some((t, idx) => /^-(?:[a-zA-Z]*[rR][a-zA-Z]*|-(?:dereference-)?recursive)$/.test(t.value) || /^--directories=recurse$|^-drecurse$/i.test(t.value) || (t.value === "-d" && /^recurse$/i.test(recArgs[idx + 1]?.value || "")));
+        const sInfo = extractSearchCommandInfo(toks.slice(cmdIdx), toks);
+        if (ALWAYS_REC_READERS.has(effVerb) || (OPT_REC_READERS.has(effVerb) && hasRecFlag) || sInfo?.isGitGrep) {
+          anyRecReader = true;
+          if (effVerb === "find") {
+            if (extractFindInfo(stripRedirTokens(toks, effArgStart).map((t) => t.value)).roots.some((r) => cmdCwds.some((c) => isProtectedUserExportDirPath(r, c, { includeAncestors: true })))) hitUe = true;
+          } else {
+            const expPaths = sInfo ? sInfo.pathTargets : extractRecReaderPaths(effVerb, toks, effArgStart);
+            const ignoresStdin = ["fd", "tree", "du", "ls", "dir", "get-childitem", "gci", "grep", "egrep", "fgrep"].includes(effVerb) || Boolean(sInfo?.rgFiles || sInfo?.isGitGrep);
+            const hasOutsideTarget = expPaths.length > 0 && expPaths.every((p) =>
+              cmdCwds.every((c) => {
+                const res = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(p)), c);
+                return Boolean(res && !isProtectedUserExportDirPath(p, c, { includeAncestors: true }) && !isContainedInDir(res, geminiDir) && fs.existsSync(res));
+              })
+            );
+            if (!hasOutsideTarget && (ignoresStdin || (!hasUpstreamPipe && !hasInputRedir)) && cmdCwds.some((c) => isProtectedUserExportDirPath(".", c, { includeAncestors: true }))) hitUe = true;
+          }
+        }
+        if (isCodeInterpreter(verb)) {
+          const joined = [seg, ...getUpstreamPipeSegs(segs, segIdx)].flatMap((s) => [s.text, ...(s.heredocBodies || [])]).join("\n");
+          if (cmdCwds.some((c) => hasCodeInterpreterUserExportMutation(joined, c, { includeReads: true }))) hitUe = true;
+        }
+        nested.push(...extractNestedShellScripts(toks, startPos, cmdIdx, verb, seg, segIdx, segs));
+        if (verb === "xargs") nested.push(...extractXargsScripts(toks, cmdIdx, segs, segIdx, cmdCwds, { includeReads: true }));
+      }
+
+      const allCwds = [...segCwds];
+      if (inspToks.some((t) => allCwds.some((c) => checkUeVal(t.value, c, anyRecReader) || (t.raw !== t.value && checkUeVal(t.raw, c, anyRecReader)))) ||
+          toks.some((t) => hasUnquotedGlob(t.raw) && allCwds.some((c) => checkUeVal(t.value, c, false))) ||
+          redirs.some((r) => allCwds.some((c) => checkUeVal(r, c, false)))) hitUe = true;
+      if (seg.heredocBodies?.length) {
+        const pipeCmds = getDownstreamPipeCmds(segs, segIdx);
+        const pipesShell = pipeCmds.some((c) => SHELL_INTERPRETERS.has(c));
+        const pipesCodeOrXargs = pipeCmds.some((c) => c === "xargs" || isCodeInterpreter(c));
+        const writesExec = seg.hasWriteRedirect && extractRedirectTargets(toks, true).some(isExecutableScriptPath);
+        for (const hd of seg.heredocBodies) {
+          if (!hd) continue;
+          if (scanLiteral(hd)) return "brain";
+          if (pipesShell) { nested.push(hd); continue; }
+          if (tokenizeShellWordsDetailed(hd).some((t) => checkVal(t.value))) return "brain";
+          if ((pipesCodeOrXargs || writesExec || /^\s*#!/.test(hd)) && (mentionsProtectedUserExportDir(hd) || allCwds.some((c) => hasCodeInterpreterUserExportMutation(hd, c, { includeReads: true })))) hitUe = true;
+        }
+      }
+      for (const n of new Set(nested.filter(Boolean))) {
+        for (const c of allCwds) {
+          const r = scanSegs(splitShellSegments(n), c, depth + 1);
+          if (r === "brain") return "brain";
+          if (r) hitUe = true;
+        }
+      }
+    }
+    return hitUe ? "user-export" : null;
+  };
+  const hit = scanSegs(segments, ctx?.cwd || "");
+  if (hit === "brain") return brainDenial;
+  if (hit || (ctx?.cwd && isProtectedUserExportDirPath(ctx.cwd))) {
+    return { decision: "deny", reason: "Antigravity Execution Governance: Shell access to the user transcript export directory ('~/.gemini/transcripts') is prohibited for restricted child sessions under Parent Transcript Isolation." };
   }
   return null;
 }
@@ -2560,41 +2639,29 @@ export async function handleRunCommand(ctx) {
     respond(crossBeforePrompt || mutVerdict);
   }
 
-  let isSpillover = false;
-  let spilloverTok = null;
-  let taskMatch = null;
-  let taskState = null;
+  let isSpillover = false, spilloverTok = null, taskMatch = null, taskState = null;
 
   if (!agyTranscriptCheck.allowed) {
     const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
-    const inspectableTexts = collectInspectableTexts(segments);
-    const inspectableCombined = inspectableTexts.join("\n");
+    const inspectableTexts = collectInspectableTexts(segments), inspectableCombined = inspectableTexts.join("\n");
     const singleTokens = segments.length === 1 ? getSegTokens(segments[0]).map((t) => t.value) : [];
     const spilloverTokens = singleTokens.map(cleanFileToken).filter(isStepSpilloverPath);
-    spilloverTok = spilloverTokens[0] || null;
-    isSpillover = spilloverTokens.length > 0;
+    spilloverTok = spilloverTokens[0] || null; isSpillover = spilloverTokens.length > 0;
     const taskMatches = extractTaskLogMatches(inspectableCombined, convId, ctx, singleTokens);
     taskMatch = taskMatches[0] || null;
 
     if (callerAccess.isRestrictedChild && isRestrictedLifecycleInvocation(segments, cwd)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Restricted child sessions cannot execute plugin lifecycle setup or uninstall commands." });
     }
-
     const crossBrain = checkShellCrossConversationBrainAccess(segments, inspectableCombined, convId, ctx, callerAccess);
     if (crossBrain) respond(crossBrain);
 
     if ((isSpillover || taskMatch) && !isSingleUnchainedShellCmd(segments)) {
       const hasRtk = Boolean(resolveCachedHostEnv().rtk);
-      const reason = isSpillover
-        ? (hasRtk
-            ? "Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'rtk read <path>' command (no chaining, redirects, subshells, or '..' traversal)."
-            : `Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines; no chaining, redirects, subshells, or '..' traversal).`)
-        : (taskMatches.length > 0 && taskMatches.every((m) => getTaskState(m, convId, ctx) === "COMPLETED")
-            ? (hasRtk
-                ? "Antigravity Execution Governance: Completed task logs must be inspected using a single unchained 'rtk read <path>' command (no chaining, pipes, redirects, subshells, or '..' traversal)."
-                : `Antigravity Execution Governance: Completed task logs must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines; no chaining, pipes, redirects, subshells, or '..' traversal).`)
-            : buildInternalStateShellDenial(convId, ctx));
-      respond({ decision: "deny", reason });
+      const unchainedMsg = (label, noPipes) => hasRtk
+        ? `Antigravity Execution Governance: ${label} must be inspected using a single unchained 'rtk read <path>' command (no chaining${noPipes}, redirects, subshells, or '..' traversal).`
+        : `Antigravity Execution Governance: ${label} must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines; no chaining${noPipes}, redirects, subshells, or '..' traversal).`;
+      respond({ decision: "deny", reason: isSpillover ? unchainedMsg("Runtime step output spillover files", "") : (taskMatches.length > 0 && taskMatches.every((m) => getTaskState(m, convId, ctx) === "COMPLETED") ? unchainedMsg("Completed task logs", ", pipes") : buildInternalStateShellDenial(convId, ctx)) });
     }
 
     if (taskMatches.length > 0) {
@@ -2622,14 +2689,12 @@ export async function handleRunCommand(ctx) {
     if (protectedReason) respond({ decision: "deny", reason: buildProtectedShellReasonMessage(protectedReason, convId, ctx) });
   }
 
+  const mintGrant = (extra, failLabel) => {
+    const ok = recordTranscriptHookGrant({ callerConvId: convId, mode: agyTranscriptCheck.mode || "open", ...extra });
+    if (!ok && failLabel) respond({ decision: "deny", reason: `Antigravity Execution Governance: Unable to record authorization grant for '${failLabel}'.` });
+  };
   if (agyTranscriptCheck.allowed && !agyTranscriptCheck.isAnalyze && (agyTranscriptCheck.needsReadGrant || agyTranscriptCheck.isAccessMutation)) {
-    recordTranscriptHookGrant({
-      callerConvId: convId,
-      subcommand: agyTranscriptCheck.subcommand,
-      targetConvId: agyTranscriptCheck.targetConvId || null,
-      mode: agyTranscriptCheck.mode || "open",
-      isMutation: Boolean(agyTranscriptCheck.isAccessMutation)
-    });
+    mintGrant({ subcommand: agyTranscriptCheck.subcommand, targetConvId: agyTranscriptCheck.targetConvId || null, isMutation: Boolean(agyTranscriptCheck.isAccessMutation) }, agyTranscriptCheck.subcommand === "user-export" ? "agy-context transcript export --user-export" : "");
   }
 
   // Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`)
@@ -2725,51 +2790,36 @@ export async function handleRunCommand(ctx) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Internal step spillovers and task logs must be inspected strictly one file at a time using 'rtk read <path>' with valid read flags (multi-file operands and mixed targets are prohibited)." });
     }
 
+    const denyIfInternalSymlink = (op, tm, isSpill) => {
+      const sp = resolveInternalReadStatPaths(op, convId, ctx, tm, isSpill);
+      if (isSymlinkMaskedInternalPath(op, cwd) || sp.some((p) => hasInternalSymlinkSegment(p, ctx))) {
+        respond({ decision: "deny", reason: "Antigravity Execution Governance: Symlinked internal Antigravity step spillover or task-log paths are prohibited." });
+      }
+    };
     if (isSpillover) {
       const supportedRead = rtk ? parsedEff : (isDegradedBoundedRead ? parsedDegraded : null);
       if (supportedRead) {
         const target = validateSpilloverTarget(effectiveShellReadPath(supportedRead.operandWord), convId, ctx, callerAccess);
         if (!target.allowed) respond({ decision: "deny", reason: target.reason });
         if (isRestricted) validatedSpillover = target.validatedPath;
-        else {
-          const op = cleanFileToken(supportedRead.operands[0]);
-          const sp = resolveInternalReadStatPaths(op, convId, ctx, null, true);
-          if (isSymlinkMaskedInternalPath(op, cwd) || sp.some((p) => hasInternalSymlinkSegment(p, ctx))) {
-            respond({ decision: "deny", reason: "Antigravity Execution Governance: Symlinked internal Antigravity step spillover or task-log paths are prohibited." });
-          }
-        }
-      }
-      if (!supportedRead) {
-        respond({
-          decision: "deny",
-          reason: rtk
-            ? `Antigravity Execution Governance: Runtime step output spillover files must be inspected using 'rtk read <path>' via run_command (or 'read_file': omitted bounds <=45 KiB & <=${MAX_SPILLOVER_SLICE_LINES} lines, or slice <=${MAX_SPILLOVER_SLICE_LINES} lines) to prevent context blowouts.`
-            : `Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' via run_command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines) to prevent context blowouts.`
-        });
+        else denyIfInternalSymlink(cleanFileToken(supportedRead.operands[0]), null, true);
+      } else {
+        respond({ decision: "deny", reason: rtk
+          ? `Antigravity Execution Governance: Runtime step output spillover files must be inspected using 'rtk read <path>' via run_command (or 'read_file': omitted bounds <=45 KiB & <=${MAX_SPILLOVER_SLICE_LINES} lines, or slice <=${MAX_SPILLOVER_SLICE_LINES} lines) to prevent context blowouts.`
+          : `Antigravity Execution Governance: Runtime step output spillover files must be inspected using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' via run_command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines) to prevent context blowouts.` });
       }
     }
 
     if (taskMatch) {
-      if (isCrossConversationTargetDenied(taskMatch.realPath || taskMatch.token || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
-        respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
-      }
       if (!isRestricted) {
-        const op = cleanFileToken(taskMatch.token || parsedEff?.operands?.[0] || "");
-        const sp = resolveInternalReadStatPaths(op, convId, ctx, taskMatch, false);
-        if (isSymlinkMaskedInternalPath(op, cwd) || sp.some((p) => hasInternalSymlinkSegment(p, ctx))) {
-          respond({ decision: "deny", reason: "Antigravity Execution Governance: Symlinked internal Antigravity step spillover or task-log paths are prohibited." });
+        if (isCrossConversationTargetDenied(taskMatch.realPath || taskMatch.token || parsedEff?.operands?.[0] || "", convId, ctx, callerAccess)) {
+          respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
         }
+        denyIfInternalSymlink(cleanFileToken(taskMatch.token || parsedEff?.operands?.[0] || ""), taskMatch, false);
       }
-      const allowedTaskRead = rtk
-        ? (taskState === "COMPLETED" ? Boolean(parsedEff) : (!isRestricted && Boolean(parsedRaw && parsedEff)))
-        : (taskState === "COMPLETED" && isDegradedBoundedRead);
+      const allowedTaskRead = rtk ? (taskState === "COMPLETED" ? Boolean(parsedEff) : (!isRestricted && Boolean(parsedRaw && parsedEff))) : (taskState === "COMPLETED" && isDegradedBoundedRead);
       if (!allowedTaskRead) {
-        respond({
-          decision: "deny",
-          reason: rtk
-            ? `Antigravity Execution Governance: Direct shell access to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n- Once completed, inspect output using 'rtk read <path>' via run_command (or 'read_file': omitted bounds <=45 KiB & <=${MAX_SPILLOVER_SLICE_LINES} lines, or slice <=${MAX_SPILLOVER_SLICE_LINES} lines).\n- If actively running, use Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>).`
-            : `Antigravity Execution Governance: Direct shell access to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n- Once completed, inspect output using a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' via run_command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines).\n- If actively running, use Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>).`
-        });
+        respond({ decision: "deny", reason: `Antigravity Execution Governance: Direct shell access to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n- Once completed, inspect output using ${rtk ? `'rtk read <path>' via run_command (or 'read_file': omitted bounds <=45 KiB & <=${MAX_SPILLOVER_SLICE_LINES} lines, or slice <=${MAX_SPILLOVER_SLICE_LINES} lines)` : `a single unchained 'head -n ${MAX_SPILLOVER_SLICE_LINES} <path>' or 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <path>' via run_command (or 'read_file' <= ${MAX_SPILLOVER_SLICE_LINES} lines)`}.\n- If actively running, use Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>).` });
       }
     }
 
@@ -2804,14 +2854,7 @@ export async function handleRunCommand(ctx) {
   if (!isDaemon && waitMs === undefined) overwrite.WaitMsBeforeAsync = Number(process.env.AGY_MAX_WAIT_MS) || 10000;
 
   if (agyTranscriptCheck.allowed && agyTranscriptCheck.isAnalyze && agyTranscriptCheck.needsReadGrant) {
-    const minted = recordTranscriptHookGrant({
-      callerConvId: convId,
-      subcommand: "analyze",
-      targetConvId: agyTranscriptCheck.targetConvId,
-      mode: agyTranscriptCheck.mode || "open",
-      requestDigest: agyTranscriptCheck.requestDigest
-    });
-    if (!minted) respond({ decision: "deny", reason: "Antigravity Execution Governance: Unable to record authorization grant for 'agy-context transcript analyze'." });
+    mintGrant({ subcommand: "analyze", targetConvId: agyTranscriptCheck.targetConvId, requestDigest: agyTranscriptCheck.requestDigest }, "agy-context transcript analyze");
   }
 
   const isAsk = Boolean(agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk);

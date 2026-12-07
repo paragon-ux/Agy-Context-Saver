@@ -31,6 +31,8 @@ import {
   featureEditPrompt,
   isUserEditableGeminiConfigPath,
   isProtectedUserExportDirPath,
+  hasCodeInterpreterUserExportMutation,
+  mentionsProtectedUserExportDir,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
@@ -390,11 +392,14 @@ export async function handleInspectionTool(ctx) {
     }
   }
 
-  // Check 2d: Cross-conversation brain artifact isolation (runs BEFORE Pass 2 metrics!)
+  // Check 2d: Cross-conversation brain artifact & restricted-child user-export isolation (runs BEFORE Pass 2 metrics!)
   for (const cand of allCandidates) {
     if (handledInternal.has(cand)) continue;
     if (isCrossConversationTargetDenied(cand, convId, ctx, callerAccess)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's brain artifacts is prohibited under Parent Transcript Isolation." });
+    }
+    if (isRestricted && isProtectedUserExportDirPath(cand, cwd, { includeAncestors: isRecursiveDiscoveryTool })) {
+      respond({ decision: "deny", reason: "Antigravity Execution Governance: Inspection of the user transcript export directory ('~/.gemini/transcripts') is prohibited for restricted child sessions under Parent Transcript Isolation." });
     }
   }
 
@@ -444,11 +449,15 @@ export async function handleInspectionTool(ctx) {
   respond({ decision: "allow" });
 }
 
-const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:cat|head|tail|less|more|dd|sed|awk|grep|rg|cut|sort|type|get-content)\s|(?:^|\s)<[^<]/i;
+const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:cat|head|tail|less|more|dd|sed|awk|grep|rg|cut|sort|type|get-content)\s|(?:^|\s)<[^<]|(?<=\w)<[~/$."']/i;
 
 function getRestrictedChildScriptBlockReason(body) {
   if (!body || typeof body !== "string") return null;
   if (isProtectedInternalState(body) && (CODE_FILE_ACCESS_RE.test(body) || SHELL_FILE_ACCESS_RE.test(body))) return "internal-state";
+  if (hasCodeInterpreterUserExportMutation(body, "", { includeReads: true }) || mentionsProtectedUserExportDir(body) ||
+      (/(?:~|\/)\.gemini\/?(?:[\s'"`;&|)]|$)/i.test(body) && /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:rm|mv|rmdir|ls|du|cp|chmod|rg|grep|egrep|fgrep|find|fd|tar|zip|rsync|tree|git)(?:\s|$|[;|&)])/i.test(body))) {
+    return "user-export";
+  }
   if (hasInlineTranscriptCoreInvocation(body)) {
     return "inline-transcript-core";
   }
@@ -496,7 +505,7 @@ export function handleMutationTool(ctx) {
       args.Content, args.content, args.file_content, args.CodeContent, args.codeContent, args.code_content,
       args.Replacement, args.replacement, args.ReplacementContent, args.replacementContent, args.new_string
     ].filter((v) => typeof v === "string" && v);
-    const rawChunks = Array.isArray(args.ReplacementChunks) ? args.ReplacementChunks : (Array.isArray(args.replacementChunks) ? args.replacementChunks : []);
+    const rawChunks = [args.ReplacementChunks, args.replacementChunks, args.Edits, args.edits].filter(Array.isArray).flat();
     for (const ch of rawChunks) {
       const cb = ch && typeof ch === "object" ? (ch.ReplacementContent || ch.replacementContent || ch.Replacement || ch.replacement || ch.Content || ch.content || "") : "";
       if (typeof cb === "string" && cb) bodyParts.push(cb);
@@ -512,6 +521,9 @@ export function handleMutationTool(ctx) {
       }
       if (code === "non-canonical-cli") {
         respond({ decision: "deny", reason: "Antigravity Execution Governance: 'agy-context transcript' must be invoked directly via run_command (read-only '|' ok; no '&&'/';'), not wrapped inside a script." });
+      }
+      if (code === "user-export") {
+        respond({ decision: "deny", reason: "Antigravity Execution Governance: Restricted child scripts cannot access or mutate the user transcript export directory ('~/.gemini/transcripts')." });
       }
       if (code) respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx) });
     }

@@ -7182,6 +7182,196 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       assert.equal(r.decision, "deny", `wrapped/aliased/chained --user-export must deny: ${bypassCmd}`);
     }
     assert.equal(listAAGrants().length, 0, "denied bypass attempts must mint 0 grants");
+
+    // 6. Literal --out inside ~/.gemini/transcripts denies; duplicate current,CURRENT normalizes to single self-ID
+    for (const outCmd of [
+      `agy-context transcript export ${aaTarget} --sanitized --out "${path.join(aaOut, "sanitized.md")}"`,
+      `agy-context transcript read ${aaTarget} --out "${path.join(aaOut, "read.md")}"`
+    ]) {
+      assert.equal(runAA(aaParent, outCmd).decision, "deny", `literal --out inside ~/.gemini/transcripts must deny: ${outCmd}`);
+    }
+    for (const dupCurCmd of [
+      `agy-context transcript export --id current,current --user-export "${aaOut}"`,
+      `agy-context transcript export --id current,CURRENT --user-export "${aaOut}"`
+    ]) {
+      const r = runAA(aaParent, dupCurCmd);
+      assert.equal(r.decision, "force_ask", `duplicate current --id must normalize cleanly: ${dupCurCmd}`);
+      assert.equal(r.overwrite?.CommandLine, `agy-context transcript export --id ${aaParent} --user-export "${aaOut}"`);
+      clearAAGrants();
+    }
+
+    // 7. Hardened shell/wrapper/interpreter mutation regressions (tar/env/bash/node/python/deno/find|xargs/rsync/pushd+popd/globs/braces)
+    const aaGeminiDir = path.join(aaProf, ".gemini");
+    const runAAHook = (cid, name, args, cwd = aaWs) => runHook({ conversationId: cid, cwd, toolCall: { name, args } }, aaEnv);
+    const runAACmd = (cid, cmd, cwd = aaWs) => runAAHook(cid, "run_command", { CommandLine: cmd, WaitMsBeforeAsync: 5000 }, cwd);
+    for (const [label, cmd, cwd] of [
+      ["tar -xC", `tar -xC ~/.gemini -f /tmp/a.tar`, aaWs],
+      ["tar xC", `tar xC ~/.gemini -f /tmp/a.tar`, aaWs],
+      ["tar -xCf", `tar -xCf ~/.gemini /tmp/a.tar`, aaWs],
+      ["env -iC", `env -iC ~/.gemini/transcripts touch evil.md`, aaWs],
+      ["env -C attached", `env -C~/.gemini/transcripts touch evil.md`, aaWs],
+      ["env -iC -S", `env -iC ~/.gemini/transcripts -S 'touch evil.md'`, aaWs],
+      ["env -iu", `env -iu FOO rm -rf ~/.gemini/transcripts`, aaWs],
+      ["env -S -C", `env -S '-C ~/.gemini/transcripts touch evil.md'`, aaWs],
+      ["bash -euo pipefail -c", `bash -euo pipefail -c 'touch ~/.gemini/transcripts/evil.md'`, aaWs],
+      ["bash -co errexit", `bash -co errexit 'touch ~/.gemini/transcripts/evil.md'`, aaWs],
+      ["cd ~/.gemini node rmSync .", `cd ~/.gemini && node -e "require('fs').rmSync('.', {recursive:true})"`, aaWs],
+      ["cd ~/.gemini py rmtree .", `cd ~/.gemini && python3 -c "import shutil; shutil.rmtree('.')"`, aaWs],
+      ["deno writeTextFileSync", `deno run - <<'EOF'\nDeno.writeTextFileSync('${aaOutPosix}/evil.md', 'x')\nEOF`, aaWs],
+      ["deno removeSync", `deno run - <<'EOF'\nDeno.removeSync('${aaOutPosix}/existing.md')\nEOF`, aaWs],
+      ["find | xargs mv", `find ~ -maxdepth 1 -name .gemini | xargs mv -t /tmp`, aaWs],
+      ["printf \\0 | xargs -0 rm", `printf '%s\\0' ~/.gemini/transcripts/existing.md | xargs -0 rm -rf`, aaWs],
+      ["rsync --max-size", `rsync -a /tmp/transcripts ~/.gemini --max-size 1M`, aaWs],
+      ["rsync -T", `rsync -a /tmp/transcripts ~/.gemini -T /tmp/harmless`, aaWs],
+      ["rsync --port", `rsync -a /tmp/transcripts ~/.gemini --port 873`, aaWs],
+      ["rsync --exclude", `rsync -a /tmp/empty/ ~/.gemini --exclude /tmp/harmless`, aaWs],
+      ["rsync --remove-source-files", `rsync --remove-source-files ~/.gemini/transcripts/existing.md /tmp/dst`, aaWs],
+      ["rsync -aR", `rsync -aR .gemini/transcripts ~`, aaWs],
+      ["pushd/popd mutation", `pushd /tmp && popd && touch evil.md`, aaOut],
+      ["glob trans*", `rm -rf ~/.gemini/trans*`, aaWs],
+      ["brace {a,transcripts}", `rm -rf ~/.gemini/{a,transcripts}`, aaWs],
+      ["glob .gem*", `rm -rf ~/.gem*`, aaWs],
+      ["tar -xC attached (c/t in path)", `tar -xC~/.gemini/transcripts -f /tmp/a.tar`, aaWs],
+      ["tar -xf attached (.tar has t)", `tar -xf/tmp/archive.tar -C ~/.gemini/transcripts`, aaWs],
+      ["tar --one-top-level=", `tar -xf /tmp/a.tar --one-top-level=~/.gemini`, aaWs],
+      ["tar --one-top-level space", `tar -xf /tmp/a.tar --one-top-level ~/.gemini`, aaWs],
+      ["tar -cf write archive", `tar -cf ~/.gemini/transcripts/evil.tar /etc/hosts`, aaWs],
+      ["tar cf BSD write archive", `tar cf ~/.gemini/transcripts/evil.tar /etc/hosts`, aaWs],
+      ["tar --create --file=", `tar --create --file=~/.gemini/transcripts/evil.tar /etc/hosts`, aaWs],
+      ["zip write archive", `zip -r ~/.gemini/transcripts/evil.zip "${aaWs}"`, aaWs],
+      ["unzip -d ancestor", `unzip /tmp/a.zip -d ~/.gemini`, aaWs],
+      ["unzip -d attached (t in name)", `cd ~/.gemini && unzip /tmp/a.zip -dtranscripts`, aaWs],
+      ["curl -o", `curl -s https://example.com -o ~/.gemini/transcripts/evil.md`, aaWs],
+      ["curl -O in transcripts", `cd ~/.gemini/transcripts && curl -O https://example.com/evil.md`, aaWs],
+      ["wget -O", `wget -q https://example.com -O ~/.gemini/transcripts/evil.md`, aaWs],
+      ["wget -P", `wget -q https://example.com -P ~/.gemini/transcripts`, aaWs],
+      ["git clone into transcripts", `git clone /tmp/repo ~/.gemini/transcripts`, aaWs],
+      ["git -C clone", `git -C ~/.gemini clone /tmp/repo transcripts`, aaWs],
+      ["git init in transcripts", `git init ~/.gemini/transcripts`, aaWs],
+      ["find ws -exec bash -c", `find "${aaWs}" -maxdepth 0 -exec bash -c 'touch ~/.gemini/transcripts/evil.md' \\;`, aaWs],
+      ["find ws -exec env -iC -S", `find "${aaWs}" -maxdepth 0 -exec env -iC ~/.gemini/transcripts -S 'touch evil.md' \\;`, aaWs],
+      ["find ws -execdir bash -c", `find "${aaWs}" -maxdepth 0 -execdir bash -c 'touch ~/.gemini/transcripts/evil.md' \\;`, aaWs],
+      ["find ws -ok bash -c", `find "${aaWs}" -maxdepth 0 -ok bash -c 'touch ~/.gemini/transcripts/evil.md' \\;`, aaWs],
+      ["if then bash -c", `if true; then bash -c 'touch ~/.gemini/transcripts/evil.md'; fi`, aaWs],
+      ["{ bash -c }", `{ bash -c 'touch ~/.gemini/transcripts/evil.md'; }`, aaWs],
+      ["{ env -C -S }", `{ env -C ~/.gemini/transcripts -S 'touch evil.md'; }`, aaWs],
+      ["env -S quoted var -C", `env -S 'FOO="a b" -C ~/.gemini/transcripts touch evil.md'`, aaWs],
+      ["bash < <(echo ...)", `bash < <(echo 'touch ~/.gemini/transcripts/evil.md')`, aaWs],
+      ["xargs -d, touch", `echo 'safe,~/.gemini/transcripts/evil.md' | xargs -d, touch`, aaWs],
+      ["xargs -d : touch", `echo 'safe:~/.gemini/transcripts/evil.md' | xargs -d : touch`, aaWs],
+      ["xargs -rI {} touch", `echo ~/.gemini/transcripts/evil.md | xargs -rI {} touch {}`, aaWs],
+      ["xargs -0I {} touch", `printf '%s\\0' ~/.gemini/transcripts/evil.md | xargs -0I {} touch {}`, aaWs],
+      ["xargs -rn 1 touch", `echo ~/.gemini/transcripts/evil.md | xargs -rn 1 touch`, aaWs],
+      ["node renameSync .gemini", `cd ~ && node -e "require('fs').renameSync('.gemini', '/tmp/stolen')"`, aaWs],
+      ["py os.rename .gemini", `cd ~ && python3 -c "import os; os.rename('.gemini', '/tmp/stolen')"`, aaWs],
+      ["py shutil.move .gemini", `cd ~ && python3 -c "import shutil; shutil.move('.gemini', '/tmp/stolen')"`, aaWs],
+      ["node rmSync backtick .", `cd ~/.gemini && node -e "require('fs').rmSync(\`.\`, {recursive:true})"`, aaWs],
+      ["node rmSync .. from antigravity", `cd ~/.gemini/antigravity && node -e "require('fs').rmSync('..', {recursive:true})"`, aaWs]
+    ]) {
+      assert.equal(runAACmd(aaParent, cmd, cwd).decision, "deny", `mutation regression [${label}] must deny: ${cmd}`);
+    }
+
+    // 8. Restricted-child (~/.gemini/transcripts) read blocking for BOTH deny and self-only (native tools, shell readers, globs, xargs, bun, written scripts)
+    for (const cid of [aaChildDeny, aaChildSelf]) {
+      for (const [toolName, toolArgs] of [
+        ["read_file", { Path: path.join(aaOut, "existing.md") }],
+        ["view_file", { AbsolutePath: path.join(aaOut, "existing.md") }],
+        ["list_dir", { DirectoryPath: aaOut }],
+        ["grep_search", { Query: "exported", SearchPath: aaOut }],
+        ["find_by_name", { SearchDirectory: aaOut }],
+        ["grep_search", { Query: "exported", SearchPath: aaProf }],
+        ["find_by_name", { SearchDirectory: aaProf }]
+      ]) {
+        assert.equal(runAAHook(cid, toolName, toolArgs).decision, "deny", `${cid} native ${toolName} on ~/.gemini/transcripts must deny`);
+      }
+      for (const [label, cmd, cwd] of [
+        ["cat existing.md", `cat ~/.gemini/transcripts/existing.md`, aaWs],
+        ["LC_ALL=C rg", `cd ~/.gemini && LC_ALL=C rg secret`, aaWs],
+        ["rg 2>/dev/null", `cd ~/.gemini && rg secret 2>/dev/null`, aaWs],
+        ["ls -R > /tmp/out", `cd ~/.gemini && ls -R > /tmp/out`, aaWs],
+        ["echo | env -C xargs cat", `echo transcripts/existing.md | env -C ~/.gemini xargs cat`, aaWs],
+        ["grep -r -m 5", `cd ~/.gemini && grep -r -m 5 secret`, aaWs],
+        ["grep -rm 5", `cd ~/.gemini && grep -rm 5 secret`, aaWs],
+        ["rg -f", `cd ~/.gemini && rg -f /tmp/pat.txt`, aaWs],
+        ["rg --max-depth 2", `cd ~/.gemini && rg --max-depth 2 secret`, aaWs],
+        ["tree -L 2", `cd ~/.gemini && tree -L 2`, aaWs],
+        ["du -d 2", `cd ~/.gemini && du -d 2`, aaWs],
+        ["fd secret", `cd ~/.gemini && fd secret`, aaWs],
+        ["fd -e md", `cd ~/.gemini && fd -e md`, aaWs],
+        ["ls -R -I foo", `cd ~/.gemini && ls -R -I foo`, aaWs],
+        ["echo unquoted glob", `echo ~/.gemini/transcripts/*`, aaWs],
+        ["bun Bun.file", `bun -e "console.log(await Bun.file('${aaOutPosix}/existing.md').text())"`, aaWs],
+        ["pushd/popd read", `pushd /tmp && popd && cat transcripts/existing.md`, aaGeminiDir],
+        ["rg 3</dev/null (non-stdin fd)", `cd ~/.gemini && rg secret 3</dev/null`, aaWs],
+        ["git grep --no-index ~/.gemini", `git grep --no-index secret ~/.gemini`, aaWs],
+        ["git -C ~/.gemini grep --no-index", `git -C ~/.gemini grep --no-index secret`, aaWs],
+        ["cd ~/.gemini git grep --no-index", `cd ~/.gemini && git grep --no-index secret`, aaWs],
+        ["cd ~ rg --hidden -d 2", `cd ~ && rg --hidden -d 2 secret`, aaWs],
+        ["cd ~ rg --hidden -E utf-8", `cd ~ && rg --hidden -E utf-8 secret`, aaWs],
+        ["cd ~ rg --hidden --colors", `cd ~ && rg --hidden --colors match:fg:red secret`, aaWs],
+        ["cd ~ grep -r -D skip", `cd ~ && grep -r -D skip secret`, aaWs],
+        ["cd ~ grep -r --binary-files text", `cd ~ && grep -r --binary-files text secret`, aaWs],
+        ["cd ~ ls -aR --quoting-style", `cd ~ && ls -aR --quoting-style literal`, aaWs],
+        ["cd ~ fd -H --changed-within", `cd ~ && fd -H --changed-within 1d secret`, aaWs],
+        ["cd ~ tree -a --charset", `cd ~ && tree -a --charset ascii`, aaWs],
+        ["xargs -d, cat", `echo 'safe,~/.gemini/transcripts/existing.md' | xargs -d, cat`, aaWs],
+        ["xargs -rI {} cat", `echo ~/.gemini/transcripts/existing.md | xargs -rI {} cat {}`, aaWs],
+        ["node readdirSync .gemini utf8", `cd ~ && node -e "console.log(require('fs').readdirSync('.gemini', 'utf8'))"`, aaWs],
+        ["cd ~/.gemini node rtk-run rg", `cd ~/.gemini && node "${path.join(repoRoot, "scripts", "rtk-run.mjs")}" rg secret`, aaWs],
+        ["find ws -exec bash -c cat", `find "${aaWs}" -maxdepth 0 -exec bash -c 'cd ~/.gemini/transcripts && cat existing.md' \\;`, aaWs],
+        ["bash < <(echo cat)", `bash < <(echo 'cat ~/.gemini/transcripts/existing.md')`, aaWs]
+      ]) {
+        assert.equal(runAACmd(cid, cmd, cwd).decision, "deny", `${cid} restricted read [${label}] must deny: ${cmd}`);
+      }
+      for (const [label, body] of [
+        ["EOF ls", "#!/bin/bash\ncd ~/.gemini/transcripts && ls"],
+        ["ls -R ~/.gemini", "#!/bin/bash\nls -R ~/.gemini\n"],
+        ["cp -r ~/.gemini", "#!/bin/bash\ncp -r ~/.gemini /tmp/out\n"],
+        ["base64 transcripts", "#!/bin/bash\nbase64 ~/.gemini/transcripts/existing.md\n"],
+        ["cat<no-space", "#!/bin/bash\ncat<~/.gemini/transcripts/existing.md\n"],
+        ["echo glob", "#!/bin/bash\necho ~/.gemini/transcripts/*\n"],
+        ["git grep ~/.gemini", "#!/bin/bash\ngit grep --no-index secret ~/.gemini\n"],
+        ["node renameSync .gemini", "#!/bin/bash\ncd ~ && node -e \"require('fs').renameSync('.gemini', '/tmp/x')\"\n"]
+      ]) {
+        assert.equal(runAAHook(cid, "write_file", { Path: path.join(aaWs, "probe.sh"), Content: body }).decision, "deny", `${cid} write_file script [${label}] must deny`);
+        assert.equal(runAAHook(cid, "edit_file", { Path: path.join(aaWs, "probe.sh"), Edits: [{ Target: "old", Replacement: body }] }).decision, "deny", `${cid} edit_file Edits script [${label}] must deny`);
+      }
+    }
+
+    // 9. Accurate benign allows (top-level, open-child, and non-export restricted-child commands; list_dir ~/.gemini stays denied)
+    assert.equal(runAAHook(aaParent, "list_dir", { DirectoryPath: aaGeminiDir }).decision, "deny", "list_dir ~/.gemini stays unconditionally denied");
+    assert.equal(runAAHook(aaParent, "list_dir", { DirectoryPath: aaOut }).decision, "allow", "top-level list_dir ~/.gemini/transcripts must allow");
+    assert.equal(runAAHook(aaParent, "read_file", { Path: path.join(aaOut, "existing.md") }).decision, "allow", "top-level read_file ~/.gemini/transcripts/existing.md must allow");
+    assert.equal(runAAHook(aaChildOpen, "read_file", { Path: path.join(aaOut, "existing.md") }).decision, "allow", "open-child read_file ~/.gemini/transcripts/existing.md must allow");
+    assert.equal(runAACmd(aaChildOpen, `cat ~/.gemini/transcripts/existing.md`).decision, "allow", "open-child cat ~/.gemini/transcripts/existing.md must allow");
+    for (const [cid, cmd, cwd] of [
+      [aaParent, `ls ~/.gemini`, aaWs],
+      [aaChildDeny, `ls ~/.gemini`, aaWs],
+      [aaChildSelf, `ls ~/.gemini`, aaWs],
+      [aaChildDeny, `rg ~/.gemini/transcripts src/`, aaWs],
+      [aaChildSelf, `rg ~/.gemini/transcripts src/`, aaWs],
+      [aaChildDeny, `cd ~/.gemini && rg --files "${aaWs}"`, aaWs],
+      [aaChildSelf, `cd ~/.gemini && rg --files "${aaWs}"`, aaWs],
+      [aaParent, `rm -rf ~/*`, aaWs],
+      [aaParent, `find ~ -maxdepth 1 -name "*.tmp" -delete`, aaWs],
+      [aaParent, `find ~ -maxdepth 1 -name "*.tmp" | xargs rm -f`, aaWs],
+      [aaParent, `cd ~/.gemini && node -e "require('fs').rmSync('cache.json')"`, aaWs],
+      [aaParent, `node -e "require('fs').readdirSync('${aaGeminiDir.replace(/\\/g, "/")}')"`, aaWs],
+      [aaParent, `python3 -c "import os; os.listdir('${aaOutPosix}')"`, aaWs],
+      [aaParent, `node -e "require('fs').promises.open('${aaOutPosix}/existing.md', 'r')"`, aaWs],
+      [aaParent, `node -e "require('fs').unlinkSync('${aaWs.replace(/\\/g, "/")}/scratch.txt')"`, aaWs],
+      [aaParent, `node -e "require('fs').rmSync(require('path').join(require('os').homedir(), '.gemini', 'cache.json'))"`, aaWs],
+      [aaParent, `tar -cf /tmp/b.tar ~/.gemini`, aaWs],
+      [aaParent, `tar -tf /tmp/a.tar`, aaWs],
+      [aaParent, `zip /tmp/b.zip ~/.gemini/transcripts/existing.md`, aaWs],
+      [aaParent, `unzip -l /tmp/a.zip`, aaWs],
+      [aaParent, `curl -s https://example.com`, aaWs],
+      [aaParent, `wget -qO- https://example.com`, aaWs],
+      [aaChildDeny, `cd ~/.gemini && rg secret </dev/null`, aaWs],
+      [aaChildSelf, `cd ~/.gemini && rg secret </dev/null`, aaWs]
+    ]) {
+      assert.equal(runAACmd(cid, cmd, cwd).decision, "allow", `benign allow failed for ${cid}: ${cmd}`);
+    }
   } finally {
     fs.rmSync(aaTmp, { recursive: true, force: true });
   }
