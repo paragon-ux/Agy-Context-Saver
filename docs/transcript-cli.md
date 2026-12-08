@@ -128,9 +128,15 @@ agy-context transcript access --status
 # Export a redacted summary index for an entire swarm cohort
 agy-context transcript export --parent <parent-uuid> --sanitized --out ./scratch/cohort-index.md
 
-# Export a readable Markdown copy for personal review (default --level 2: Context; use --level 1 or 3 to adjust)
-agy-context transcript export <conv-id> --user-export ~/.gemini/transcripts --level 2
+# Export a readable Markdown snapshot (auto-creates ~/.gemini/transcripts on first approved export, never overwrites existing snapshots)
+agy-context transcript export current --user-export
+
+# Export full tool details with thinking, or redact secrets and local paths for sharing
+agy-context transcript export current --user-export --level 3 --include-thinking
+agy-context transcript export current --user-export --redact --redact-paths
 ```
+
+Each readable snapshot writes an indexed file (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`) with bolded header metadata (including the full `Source Log` path, resolved `Workspace` path, and compact-source warning when `transcript_full.jsonl` is absent), streams contained multi-chunk brain logs (`logs/chunks/`) when primary files are missing, warns on stderr if potential secrets appear when `--redact` is off, and lists any already-written files if a multi-session export fails mid-batch.
 
 See [Lifecycle governance](governance.md#parent-transcript-access-control) for the 5-tier precedence diagram and full access control rules.
 

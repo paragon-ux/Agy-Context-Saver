@@ -238,10 +238,12 @@ const SUBCOMMAND_HELP = {
     usage: "agy-context transcript export [<id>] (--sanitized | --user-export [dir]) [options]",
     body: [
       "  --sanitized            Required for index export: redact tool payload bodies and secrets",
-      "  --user-export [dir]    User-only readable Markdown export (<convId>.md, default --level 2;",
-      "                         in chat, locked to existing ~/.gemini/transcripts; no --out/--full)",
+      "  --user-export [dir]    User-only readable Markdown export (indexed filenames, default --level 2;",
+      "                         in chat, ~/.gemini/transcripts (auto-created on approval); no --out/--full)",
       "  --level <1|2|3>        Detail level for --user-export: 1=Conversation, 2=Context (default), 3=Full",
       "  --include-thinking     Include model thinking blocks (only with --user-export)",
+      "  --redact               Redact detected secrets and credentials (only with --user-export)",
+      "  --redact-paths         Replace workspace/home paths with <workspace>/<home> (--user-export)",
       "  --id <uuid[,uuid...]>  One or more conversation UUIDs (repeatable or comma-separated)",
       "  --parent <uuid>        Export all child sessions belonging to a parent UUID",
       "  --start <N> / --end <N> Inclusive step_index bounds",
@@ -251,7 +253,7 @@ const SUBCOMMAND_HELP = {
     examples: [
       "agy-context transcript export --sanitized --out ./transcript-export.md",
       "agy-context transcript dump --parent current --sanitized --json",
-      "agy-context transcript export <id> --user-export ~/.gemini/transcripts --level 2"
+      "agy-context transcript export current --user-export --level 2"
     ]
   },
   access: {
@@ -416,13 +418,13 @@ function parsePositiveInt(val, flagName) {
 
 let pendingErrorGrantContext = null;
 
-function emitError(message, asJson = false, extra = {}) {
+function emitError(message, asJson = false, extra = {}, { compact = false } = {}) {
   if (pendingErrorGrantContext) {
     const ctx = pendingErrorGrantContext;
     pendingErrorGrantContext = null;
     consumeTranscriptAccessGrant(ctx);
   }
-  console.error(asJson ? JSON.stringify({ isError: true, error: message, ...extra }, null, 2) : `Error: ${message}`);
+  console.error(asJson ? JSON.stringify({ isError: true, error: message, ...extra }, null, compact ? undefined : 2) : `Error: ${message}`);
   process.exit(1);
 }
 
@@ -946,7 +948,7 @@ const TRANSCRIPT_HANDLERS = {
 
   async export(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
-      booleans: ["sanitized", "full", "json", "include-thinking"],
+      booleans: ["sanitized", "full", "json", "include-thinking", "redact", "redact-paths"],
       values: ["parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file"],
       multiValues: ["id"],
       optionalMultiValues: ["user-export"]
@@ -972,16 +974,25 @@ const TRANSCRIPT_HANDLERS = {
         if (trimmedDir.startsWith("-")) throw new Error(`Invalid '--user-export' directory '${rawUserExportDir}': missing destination path before flag.`);
       }
       if (opts.sanitized !== undefined || opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
-        throw new Error("Conflicting flags: '--user-export' writes unclamped <convId>.md files into a directory and cannot be combined with '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
+        throw new Error("Conflicting flags: '--user-export' writes unclamped indexed <convId>[-N].md files into a directory and cannot be combined with '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
       }
       const rawLevel = opts.level === undefined ? "2" : String(opts.level);
       if (rawLevel !== "1" && rawLevel !== "2" && rawLevel !== "3") throw new Error(`Invalid '--level' value '${opts.level}': expected 1 (Conversation), 2 (Context), or 3 (Full).`);
       pendingErrorGrantContext = null;
       const res = await exportReadableTranscriptToDir({
         conversationIds: opts.id || [], parentId: opts.parent, filePath: opts.file, outDir: rawUserExportDir,
-        startStep, endStep, limit: parsedLimit, level: Number(rawLevel), includeThinking: Boolean(opts["include-thinking"]), allowExternalPaths: false
+        startStep, endStep, limit: parsedLimit, level: Number(rawLevel), includeThinking: Boolean(opts["include-thinking"]), redact: Boolean(opts.redact), redactPaths: Boolean(opts["redact-paths"]), allowExternalPaths: false
       });
-      if (res.isError) emitError(res.text, asJson, res.candidates ? { candidates: res.candidates } : {});
+      if (res.isError) {
+        const completed = res.files || [];
+        const message = !asJson && completed.length
+          ? `${res.text}\nAlready exported (do not repeat):\n${completed.map((f) => `- ${f.conversationId}: ${f.outputPath}`).join("\n")}`
+          : res.text;
+        emitError(message, asJson, {
+          ...(res.candidates ? { candidates: res.candidates } : {}),
+          ...(res.files ? { partial: res.partial, exportedCount: res.exportedCount, files: res.files, failedConversationId: res.failedConversationId, notAttemptedConversationIds: res.notAttemptedConversationIds } : {})
+        }, { compact: Boolean(res.files) });
+      }
       if (asJson) console.log(JSON.stringify(res));
       else if (res.files.length === 1) {
         const f = res.files[0];
@@ -990,6 +1001,10 @@ const TRANSCRIPT_HANDLERS = {
         console.log([`[OK] Exported ${res.exportedCount} readable transcript(s) (level ${res.level}: ${res.levelName}) to: ${res.outputDir}`,
           ...res.files.map((f) => `- ${f.conversationId}: ${f.outputPath} (${f.exportedSteps} step(s), ${f.omittedSteps} omitted, ${f.lineCount} lines, ${f.bytesWritten} bytes)`)].join("\n"));
       }
+      if (!asJson) {
+        for (const f of res.files) if (f.cleanupWarning) console.error(`[WARN] ${f.cleanupWarning}`);
+        if (!opts.redact && res.files.some((f) => f.potentialSecretsDetected)) console.error("[WARN] Potential credentials or secrets detected in exported transcript; re-run with '--redact' before sharing.");
+      }
       return;
     }
 
@@ -997,6 +1012,7 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error("Flag '--include-thinking' on 'transcript export' is only supported with '--user-export [dir]' (sanitized exports omit thinking blocks).");
     }
     if (opts.level !== undefined) throw new Error("Flag '--level' on 'transcript export' is only supported with '--user-export [dir]'.");
+    if (opts.redact !== undefined || opts["redact-paths"] !== undefined) throw new Error("Flag '--redact'/'--redact-paths' on 'transcript export' is only supported with '--user-export [dir]'.");
     const { explicitFile, rawOut, safeOutPath, effectiveMaxChars } = parseOutputOptions(opts);
     pendingErrorGrantContext = null;
     const res = await exportSanitizedTranscript({

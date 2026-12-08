@@ -36,8 +36,8 @@ import {
   consumeTranscriptAccessGrant,
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
-import { computeUserExportRequestDigest, findGoverningPolicyForCaller, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
-import { expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, realOrNull, resolveUserExportOutDir, validateSafeExportOutDir, validateSafeExportOutPath } from "../lib/path-guards.mjs";
+import { computeUserExportRequestDigest, findGoverningPolicyForCaller, planUserExportFiles, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
+import { ensureFixedUserExportDir, expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, publishNewExportFile, realOrNull, resolveUserExportOutDir, validateSafeExportOutDir, validateSafeExportOutPath } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
 import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
@@ -5291,14 +5291,16 @@ try {
       assert.ok(!compactMd.includes("C".repeat(150)) && !compactMd.includes("x9QIDAQAB=="), "compact fallback must normalize before scrubbing base64");
       fs.rmSync(path.join(brainDir, uConvCompact), { recursive: true, force: true });
 
-      // Non-creation enforcement: missing directory must fail without calling mkdirSync
+      // Non-creation enforcement for custom dirs; auto-init for fixed ~/.gemini/transcripts (F-03)
       const uMissingDir = path.join(uTmp, "never-created-dir");
       const missingOutRes = runCli(["transcript", "export", uConvFull, "--user-export", uMissingDir]);
-      assert.notEqual(missingOutRes.status, 0, "missing --user-export dir must fail");
+      assert.notEqual(missingOutRes.status, 0, "missing custom --user-export dir must fail");
       assert.match(missingOutRes.stderr, /does not exist/i);
-      assert.equal(fs.existsSync(uMissingDir), false, "CLI must never create missing --user-export directory");
-      assert.notEqual(runCli(["transcript", "export", uConvFull, "--user-export"]).status, 0, "bare --user-export must fail before ~/.gemini/transcripts exists");
-      assert.equal(fs.existsSync(uFixedDir), false, "bare --user-export must not create ~/.gemini/transcripts");
+      assert.equal(fs.existsSync(uMissingDir), false, "CLI must never create missing custom --user-export directory");
+      assert.equal(resolveUserExportOutDir(undefined, { requireFixed: true, allowMissingFixed: true, profileHome: tempHome }), uFixedDir);
+      assert.equal(fs.existsSync(uFixedDir), false, "resolveUserExportOutDir(allowMissingFixed:true) must not create ~/.gemini/transcripts");
+      assert.notEqual(runCli(["transcript", "export", "nonexistent-conv-f03", "--user-export"]).status, 0, "invalid source must fail without creating ~/.gemini/transcripts");
+      assert.equal(fs.existsSync(uFixedDir), false, "failed export must leave ~/.gemini/transcripts absent");
 
       // Re-export via exact leading ~/ with spaces/Unicode (pre-created by user) and compact --json receipt
       const tildeUnicodeDir = path.join(tempHome, "My Transcripts", "日本語 café");
@@ -5310,8 +5312,12 @@ try {
       assert.equal(tildeJson.outputDir, tildeUnicodeDir);
       assert.ok(fs.existsSync(tildeJson.files[0].outputPath));
 
-      // Bare --user-export in standalone terminal succeeds once user creates ~/.gemini/transcripts
-      fs.mkdirSync(uFixedDir, { recursive: true });
+      // Bare --user-export in standalone terminal auto-creates ~/.gemini/transcripts (0700) on first use (F-03)
+      const bareStandalone = runCli(["transcript", "export", uConvFull, "--user-export", "--json"]);
+      assert.equal(bareStandalone.status, 0, bareStandalone.stderr);
+      assert.equal(JSON.parse(bareStandalone.stdout).outputDir, uFixedDir);
+      assert.ok(fs.existsSync(path.join(uFixedDir, `${uConvFull}.md`)));
+      if (process.platform !== "win32") assert.equal(fs.statSync(uFixedDir).mode & 0o777, 0o700, "auto-created ~/.gemini/transcripts must be 0700");
       // Intermediate symlink resolving to ~/.gemini/transcripts must return canonical fixed dir under requireFixed:true
       const symGemini = path.join(uTmp, "sym-gemini");
       fs.symlinkSync(path.join(tempHome, ".gemini"), symGemini, process.platform === "win32" ? "junction" : "dir");
@@ -5320,29 +5326,29 @@ try {
         uFixedDir,
         "resolveUserExportOutDir(requireFixed:true) must return canonical fixed dir instead of intermediate symlink"
       );
-      const bareStandalone = runCli(["transcript", "export", uConvFull, "--user-export", "--json"]);
-      assert.equal(bareStandalone.status, 0, bareStandalone.stderr);
-      assert.equal(JSON.parse(bareStandalone.stdout).outputDir, uFixedDir);
-      assert.ok(fs.existsSync(path.join(uFixedDir, `${uConvFull}.md`)));
 
-      // Re-export with --include-thinking and --json receipt atomically overwrites <convId>.md
+      // Re-export with --include-thinking and --json receipt creates non-destructive indexed <convId>-2.md (F-06)
+      const origSnapshotContent = fs.readFileSync(exportedFile, "utf8");
       const uRes2 = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--level", "3", "--include-thinking", "--json"]);
       assert.equal(uRes2.status, 0, uRes2.stderr);
       const uJson = JSON.parse(uRes2.stdout);
       assert.equal(uJson.userExport, true);
       assert.equal(uJson.includeThinking, true);
       assert.equal(uJson.exportedCount, 1);
-      assert.equal(uJson.files[0].outputPath, exportedFile);
+      const exportedFile2 = path.join(uOutDir, `${uConvFull}-2.md`);
+      assert.equal(uJson.files[0].outputPath, exportedFile2, "re-export must write indexed -2.md without overwriting");
+      assert.equal(fs.readFileSync(exportedFile, "utf8"), origSnapshotContent, "original snapshot must remain untouched");
       assert.equal(uJson.files[0].exportedSteps, 4);
       assert.equal(uJson.files[0].corruptLines, 2);
-      const exportedWithThinking = fs.readFileSync(exportedFile, "utf8");
+      const exportedWithThinking = fs.readFileSync(exportedFile2, "utf8");
       assert.ok(exportedWithThinking.includes("SECRET_INTERNAL_THINKING_MARKER"), "--include-thinking must include non-string thinking blocks");
       assert.ok(!exportedWithThinking.includes("C".repeat(150)), "non-string thinking blocks must have base64 scrubbed");
 
-      // --start / --end / --limit filtering
+      // --start / --end / --limit filtering writes -3.md
       const uResSlice = runCli(["transcript", "export", uConvFull, "--user-export", uOutDir, "--start", "0", "--end", "1", "--limit", "1", "--json"]);
       assert.equal(uResSlice.status, 0, uResSlice.stderr);
       const sliceJson = JSON.parse(uResSlice.stdout);
+      assert.equal(sliceJson.files[0].outputPath, path.join(uOutDir, `${uConvFull}-3.md`));
       assert.equal(sliceJson.files[0].matchingSteps, 2);
       assert.equal(sliceJson.files[0].exportedSteps, 1);
       assert.equal(sliceJson.files[0].truncatedSteps, true);
@@ -5723,9 +5729,9 @@ try {
         assert.equal(l1Json.files[0].levelName, "Conversation");
         assert.equal(l1Json.files[0].exportedSteps, 7, "L1 must retain steps 0,6,7,15,16,17,18");
         assert.equal(l1Json.files[0].omittedSteps, 12, "L1 must omit 12 steps (including empty stripped USER_INPUT, tool-only & thinking-only PLANNER_RESPONSE)");
-        const l1Md = fs.readFileSync(lvlFile, "utf8");
-        assert.ok(l1Md.includes("- Detail Level: 1 (Conversation)"));
-        assert.ok(l1Md.includes("- Include Thinking: no"));
+        const l1Md = fs.readFileSync(l1Json.files[0].outputPath, "utf8");
+        assert.ok(l1Md.includes("- **Detail Level:** 1 (Conversation)"));
+        assert.ok(l1Md.includes("- **Include Thinking:** no"));
         assert.ok(l1Md.includes("Hello world") && l1Md.includes("After fence"));
         assert.ok(l1Md.includes("<USER_REQUEST>KEEP_FENCED_TAG</USER_REQUEST>") && l1Md.includes("<ADDITIONAL_METADATA>KEEP_FENCED_META</ADDITIONAL_METADATA>"), "must preserve literal XML tags inside fenced code blocks");
         assert.ok(!l1Md.includes("tz: UTC") && !l1Md.includes("mode=fast") && !l1Md.includes("standalone setting"), "must strip outer XML metadata/settings wrappers");
@@ -5761,8 +5767,9 @@ try {
         // Level 1 WITH --include-thinking retains thinking-only step 5 and closes unclosed fence inside thinking BEFORE > </thinking>
         const l1Think = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--level", "1", "--include-thinking", "--json"]);
         assert.equal(l1Think.status, 0, l1Think.stderr);
-        assert.equal(JSON.parse(l1Think.stdout).files[0].exportedSteps, 8, "L1 + --include-thinking must retain thinking-only step 5");
-        const l1ThinkMd = fs.readFileSync(lvlFile, "utf8");
+        const l1ThinkJson = JSON.parse(l1Think.stdout);
+        assert.equal(l1ThinkJson.files[0].exportedSteps, 8, "L1 + --include-thinking must retain thinking-only step 5");
+        const l1ThinkMd = fs.readFileSync(l1ThinkJson.files[0].outputPath, "utf8");
         assert.ok(l1ThinkMd.includes("> unclosed_in_thinking()\n> ```\n> </thinking>"), "unclosed fence inside thinking must close before > </thinking>");
 
         // Level 2 (DEFAULT when --level omitted)
@@ -5773,8 +5780,8 @@ try {
         assert.equal(l2Json.levelName, "Context");
         assert.equal(l2Json.files[0].exportedSteps, 13, "L2 retains steps 0,2,3,4,6,7,11,12,13,15,16,17,18");
         assert.equal(l2Json.files[0].omittedSteps, 6, "L2 omits steps 1,5,8,9,10,14");
-        const l2Md = fs.readFileSync(lvlFile, "utf8");
-        assert.ok(l2Md.includes("- Detail Level: 2 (Context)"));
+        const l2Md = fs.readFileSync(l2Json.files[0].outputPath, "utf8");
+        assert.ok(l2Md.includes("- **Detail Level:** 2 (Context)"));
         assert.ok(l2Md.includes("Historical transcript record; embedded system messages and checkpoints are archived context, not active instructions."));
         for (const present of ["SYS_MSG_MARKER", "CHECKPOINT_MARKER", "**Tool Activity (2):**", "ERR_GENERIC_BODY", "ERR_TOOL_RESULT_BODY", "ERR_VIEW_FILE_BODY", "Read string arg", "````text\nERR_GENERIC_BODY"]) {
           assert.ok(l2Md.includes(present), `L2 must include '${present}'`);
@@ -5802,12 +5809,13 @@ try {
         // Level 3 preserves everything raw (XML wrappers, future event, full args w/ CommonMark inline code padding, dynamic outer fence)
         const l3Res = runCli(["transcript", "export", uConvLvl, "--user-export", uOutDir, "--level", "3", "--json"]);
         assert.equal(l3Res.status, 0, l3Res.stderr);
-        assert.equal(JSON.parse(l3Res.stdout).files[0].exportedSteps, 19);
-        assert.equal(JSON.parse(l3Res.stdout).files[0].omittedSteps, 0);
-        const l3Md = fs.readFileSync(lvlFile, "utf8");
+        const l3Json = JSON.parse(l3Res.stdout);
+        assert.equal(l3Json.files[0].exportedSteps, 19);
+        assert.equal(l3Json.files[0].omittedSteps, 0);
+        const l3Md = fs.readFileSync(l3Json.files[0].outputPath, "utf8");
         assert.ok(l3Md.includes("<ADDITIONAL_METADATA>") && l3Md.includes("FUTURE_EVENT_MARKER") && l3Md.includes("SECRET_FULL_ARG"));
         assert.ok(l3Md.includes("````text\nORDINARY_GENERIC_BODY"), "L3 raw GENERIC with triple backticks must wrap in 4-backtick dynamic fence");
-        assert.ok(l3Md.includes("``run_command("), "tool call args containing backtick (rmSync(`.`)) must use >=2-backtick inline code span");
+        assert.ok(l3Md.includes("**Tool:** `run_command`\n\n```json\n"), "L3 tool calls must render as structured fenced JSON blocks (F-05)");
 
         // CommonMark §6.1 inline code padding check via formatTranscriptItem
         const backtickFmt = formatTranscriptItem({ step_index: 0, type: "PLANNER_RESPONSE", tool_calls: [{ name: "fn", args: { a: "rmSync(`.`)" } }] });
@@ -5951,6 +5959,321 @@ try {
           assert.ok(Date.now() - tInline < 500 && bigSpan.includes("a".repeat(100)), `formatInlineCode must stay linear-time (took ${Date.now() - tInline}ms)`);
         } finally {
           fs.rmSync(path.join(brainDir, uConvEdge), { recursive: true, force: true });
+        }
+
+        // Batch 1 (F-03, F-06): helper, auto-init, permissions, non-overwrite, concurrent spawns, EEXIST retry
+        const b1Prof = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b1-prof-"));
+        const b1Fixed = path.join(b1Prof, ".gemini", "transcripts");
+        try {
+          // Missing .gemini parent fails closed without creating anything
+          assert.throws(() => resolveUserExportOutDir(undefined, { requireFixed: true, allowMissingFixed: true, profileHome: b1Prof }), /does not exist/);
+          assert.equal(fs.existsSync(path.join(b1Prof, ".gemini")), false);
+          fs.mkdirSync(path.join(b1Prof, ".gemini"), { recursive: true });
+          // ensureFixedUserExportDir creates 0700 leaf idempotently (bare and explicit ~/.gemini/transcripts)
+          assert.equal(ensureFixedUserExportDir(undefined, { requireFixed: true, profileHome: b1Prof }), b1Fixed);
+          assert.equal(ensureFixedUserExportDir(b1Fixed, { requireFixed: false, profileHome: b1Prof }), b1Fixed);
+          if (process.platform !== "win32") {
+            assert.equal(fs.statSync(b1Fixed).mode & 0o777, 0o700);
+            // World-writable (0o002) fixed dir fails closed with chmod 700 hint
+            fs.chmodSync(b1Fixed, 0o777);
+            try {
+              assert.throws(() => resolveUserExportOutDir(undefined, { requireFixed: true, profileHome: b1Prof }), /world-writable.*chmod 700/);
+            } finally { fs.chmodSync(b1Fixed, 0o700); }
+          }
+          // Standalone explicit ~/.gemini/transcripts auto-initializes when absent
+          fs.rmdirSync(b1Fixed);
+          assert.equal(ensureFixedUserExportDir(b1Fixed, { requireFixed: false, profileHome: b1Prof }), b1Fixed);
+          assert.equal(fs.existsSync(b1Fixed), true);
+          // Standalone missing custom dir fails without creation
+          const b1CustomMissing = path.join(b1Prof, "custom-absent");
+          assert.throws(() => ensureFixedUserExportDir(b1CustomMissing, { requireFixed: false, profileHome: b1Prof }), /does not exist/);
+          assert.equal(fs.existsSync(b1CustomMissing), false);
+
+          // planUserExportFiles indexing + symlink/dir rejection + publishNewExportFile EEXIST
+          const idxDir = path.join(b1Prof, "idx");
+          fs.mkdirSync(idxDir, { recursive: true });
+          const f1 = planUserExportFiles(["sess-1"], idxDir)[0];
+          assert.equal(f1, path.join(idxDir, "sess-1.md"));
+          const tmpA = path.join(idxDir, "a.tmp");
+          fs.writeFileSync(tmpA, "v1");
+          assert.equal(publishNewExportFile(tmpA, f1), null);
+          assert.equal(fs.existsSync(tmpA), false);
+          assert.equal(fs.readFileSync(f1, "utf8"), "v1");
+          const tmpB = path.join(idxDir, "b.tmp");
+          fs.writeFileSync(tmpB, "v2");
+          assert.throws(() => publishNewExportFile(tmpB, f1), (e) => e?.code === "EEXIST");
+          assert.equal(fs.readFileSync(f1, "utf8"), "v1", "publishNewExportFile EEXIST must not overwrite");
+          fs.unlinkSync(tmpB);
+          assert.equal(planUserExportFiles(["sess-1"], idxDir)[0], path.join(idxDir, "sess-1-2.md"));
+          fs.writeFileSync(path.join(idxDir, "sess-1-2.md"), "v2");
+          assert.equal(planUserExportFiles(["sess-1"], idxDir)[0], path.join(idxDir, "sess-1-3.md"));
+          fs.mkdirSync(path.join(idxDir, "sess-1-3.md"));
+          assert.throws(() => planUserExportFiles(["sess-1"], idxDir), /refusing symlink or non-regular file/);
+
+          // Distinct untouched files across L1 -> L3 -> L2, deterministic EEXIST retry, and concurrent CLI spawns
+          const seqDir = path.join(b1Prof, "seq");
+          fs.mkdirSync(seqDir, { recursive: true });
+          const seq1 = JSON.parse(runCli(["transcript", "export", uConvFull, "--user-export", seqDir, "--level", "1", "--json"]).stdout).files[0].outputPath;
+          const seq2 = JSON.parse(runCli(["transcript", "export", uConvFull, "--user-export", seqDir, "--level", "3", "--json"]).stdout).files[0].outputPath;
+          const seq3 = JSON.parse(runCli(["transcript", "export", uConvFull, "--user-export", seqDir, "--level", "2", "--json"]).stdout).files[0].outputPath;
+          assert.deepEqual([path.basename(seq1), path.basename(seq2), path.basename(seq3)], [`${uConvFull}.md`, `${uConvFull}-2.md`, `${uConvFull}-3.md`]);
+          assert.ok(fs.readFileSync(seq1, "utf8").includes("1 (Conversation)"));
+          assert.ok(fs.readFileSync(seq2, "utf8").includes("3 (Full)"));
+          assert.ok(fs.readFileSync(seq3, "utf8").includes("2 (Context)"));
+
+          const retryDir = path.join(b1Prof, "retry");
+          fs.mkdirSync(retryDir, { recursive: true });
+          let injectedRace = false;
+          const retryRes = await exportReadableTranscriptToDir({
+            conversationIds: [uConvFull], outDir: retryDir, level: 1,
+            _testHooks: {
+              beforePublish(targetPath, { attempt }) {
+                if (!injectedRace && attempt === 0) { injectedRace = true; fs.writeFileSync(targetPath, "raced-winner"); }
+              }
+            }
+          });
+          assert.ok(!retryRes.isError, retryRes.error);
+          assert.equal(retryRes.files[0].outputPath, path.join(retryDir, `${uConvFull}-2.md`), "EEXIST race must retry to -2.md");
+          assert.equal(fs.readFileSync(path.join(retryDir, `${uConvFull}.md`), "utf8"), "raced-winner");
+
+          const concDir = path.join(b1Prof, "conc");
+          fs.mkdirSync(concDir, { recursive: true });
+          const concOuts = await Promise.all([0, 1].map(() => new Promise((resolve, reject) => {
+            const c = spawn(process.execPath, [cliScript, "transcript", "export", uConvFull, "--user-export", concDir, "--level", "1", "--json"], { env: testEnv });
+            let out = "", err = "";
+            c.stdout?.on("data", (d) => { out += d; });
+            c.stderr?.on("data", (d) => { err += d; });
+            c.on("error", reject);
+            c.on("close", (code) => resolve({ code, out, err }));
+          })));
+          assert.deepEqual(concOuts.map((r) => r.code), [0, 0], `concurrent exports must both succeed: ${JSON.stringify(concOuts)}`);
+          const concPaths = concOuts.map((r) => path.basename(JSON.parse(r.out).files[0].outputPath)).sort();
+          assert.deepEqual(concPaths, [`${uConvFull}-2.md`, `${uConvFull}.md`], "concurrent exports must produce distinct indexed files");
+
+          // In-session auto-init strictly after grant consumption (ungranted leaves leaf absent; granted creates 0700 dir + 0600 file)
+          const b1InSessProf = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b1-insess-"));
+          try {
+            const b1InBrain = path.join(b1InSessProf, ".gemini", "antigravity", "brain");
+            const b1InFixed = path.join(b1InSessProf, ".gemini", "transcripts");
+            const b1Top = "conv-b1-top";
+            fs.mkdirSync(path.join(b1InBrain, b1Top, ".system_generated", "logs"), { recursive: true });
+            fs.writeFileSync(path.join(b1InBrain, b1Top, ".system_generated", "logs", "transcript_full.jsonl"),
+              JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "hi" }) + "\n");
+            const b1Env = { ...testEnv, HOME: b1InSessProf, USERPROFILE: b1InSessProf, AGY_TEST_PROFILE_DIR: b1InSessProf, AGY_BRAIN_DIR: b1InBrain, ANTIGRAVITY_CONVERSATION_ID: b1Top };
+            // Ungranted / declined leaves fixed dir absent
+            assert.notEqual(runCli(["transcript", "export", b1Top, "--user-export"], b1Env).status, 0);
+            assert.equal(fs.existsSync(b1InFixed), false, "ungranted in-session export must leave ~/.gemini/transcripts absent");
+            // Granted creates 0700 dir + 0600 file
+            const prevProf = process.env.AGY_TEST_PROFILE_DIR;
+            process.env.AGY_TEST_PROFILE_DIR = b1InSessProf;
+            try {
+              recordTranscriptHookGrant({ callerConvId: b1Top, subcommand: "user-export", targetConvId: b1Top, mode: "open", requestDigest: computeUserExportRequestDigest({ level: 2 }) });
+            } finally { process.env.AGY_TEST_PROFILE_DIR = prevProf; }
+            const grantedRes = runCli(["transcript", "export", b1Top, "--user-export", "--json"], b1Env);
+            assert.equal(grantedRes.status, 0, grantedRes.stderr);
+            assert.equal(fs.existsSync(b1InFixed), true);
+            const gOutPath = JSON.parse(grantedRes.stdout).files[0].outputPath;
+            if (process.platform !== "win32") {
+              assert.equal(fs.statSync(b1InFixed).mode & 0o777, 0o700);
+              assert.equal(fs.statSync(gOutPath).mode & 0o777, 0o600);
+            }
+          } finally { fs.rmSync(b1InSessProf, { recursive: true, force: true }); }
+        } finally {
+          fs.rmSync(b1Prof, { recursive: true, force: true });
+        }
+
+        // Batch 2 (F-01, F-02, F-04, F-05, F-08, F-09, F-10, F-12): fidelity, formatting, provenance, partial receipts
+        const b2Conv = "conv-b2-fidelity";
+        const b2Compact = "conv-b2-compact";
+        const b2Third = "conv-b2-third";
+        const b2Dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b2-out-"));
+        const b2FullPath = path.join(brainDir, b2Conv, ".system_generated", "logs", "transcript_full.jsonl");
+        writeU(b2Conv, "transcript_full.jsonl", [
+          { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\n  indented line 1\n\n\n\nkept 3+ blanks  \nwarning: LF will be replaced by CRLF in foo.txt\n{\"compact\":true,\"keep\":1}\n</USER_REQUEST>\n" },
+          { step_index: 1, type: "SYSTEM_MESSAGE", status: "DONE", content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T10:00:00Z sender=parent content=System payload A\n</SYSTEM_MESSAGE>\n" },
+          { step_index: 2, type: "SYSTEM_MESSAGE", status: "DONE", content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] truncated system body without closing tag" },
+          { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", thinking: "  indented thought\n\n\n\nend thought\n\n", content: "  indented answer\n\n\n\n{\"raw\":1}\n\n", tool_calls: [
+            { name: "read_file", args: { Path: "/repo/src/app.mjs", SecretArg: "NEVER_IN_L2" } },
+            { name: "update_focus", args: "{\"focus\":\"Checking auth flow\",\"CommandLine\":\"LEAK_CMD\"}" },
+            { name: "run_command", args: { toolSummary: "Run suite", CommandLine: "npm test", Code: "````md\ninner\n````" } },
+            { name: "invoke_subagent", args: { Role: "Auditor", Prompt: "SECRET_PROMPT" } },
+            { name: "opaque_tool", args: { Content: "BIG_CONTENT", CommandLine: "SECRET_CMD" } }
+          ] },
+          { step_index: 4, type: "GENERIC", status: "DONE", content: "Created At: 2026-12-08T10:00:01-05:00\nCompleted At: 2026-12-08T10:00:02-05:00\nOK\n" },
+          { step_index: 5, type: "GENERIC", status: "DONE", content: "A pre-tool hook changed the arguments of this tool call before it ran.\nCreated At: 2026-12-08T10:00:03-05:00\nCompleted At: 2026-12-08T10:00:04-05:00\nRewritten output" },
+          { step_index: 6, type: "GENERIC", status: "DONE", content: "Created At: 2026-12-08T10:00:05-05:00\nCompleted At: 2026-12-08T10:00:06-05:00\n" },
+          { step_index: 7, type: "GENERIC", status: "ERROR", content: "Created At: 2026-12-08T10:00:07-05:00\nCompleted At: 2026-12-08T10:00:08-05:00\nStderr detail\n", error: "Tool failed cleanly" },
+          { step_index: 8, type: "GENERIC", status: "ERROR", content: "   ", error: "Blank-content error only" }
+        ]);
+        writeU(b2Compact, "transcript.jsonl", [
+          { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Active Workspaces: /ws/from-head\nHello compact" }
+        ]);
+        writeU(b2Third, "transcript.jsonl", [
+          { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Third session" }
+        ]);
+        const b2StateFile = path.join(getStateDir(), `agy-session-${b2Conv}.json`);
+        fs.writeFileSync(b2StateFile, JSON.stringify({ conversationId: b2Conv, workspacePath: "/ws/from-session-state", lastSeenTime: Date.now() }));
+        try {
+          const b2L2 = JSON.parse(runCli(["transcript", "export", b2Conv, "--user-export", b2Dir, "--level", "2", "--include-thinking", "--json"]).stdout);
+          const b2L2Md = fs.readFileSync(b2L2.files[0].outputPath, "utf8");
+          // F-12 bolded header + full Source Log + Workspace from session state
+          assert.ok(b2L2Md.includes(`- **Source Log:** \`${b2FullPath}\``), "F-12(a): full Source Log filepath");
+          assert.ok(b2L2Md.includes("- **Workspace:** `/ws/from-session-state`"), "F-12(c): Workspace from session state");
+          assert.ok(b2L2Md.includes("- **Exported At:** ") && b2L2Md.includes("- **Detail Level:** 2 (Context)"));
+          assert.ok(!b2L2Md.includes("- **Warning:** compact source"), "full log must not emit compact warning");
+          // F-04 layout preservation without ragged trailing newlines
+          assert.ok(b2L2Md.includes("  indented line 1\n\n\n\nkept 3+ blanks  \nwarning: LF will be replaced by CRLF in foo.txt\n{\"compact\":true,\"keep\":1}"), "F-04: preserve indentation, 3+ blanks, hard break, CRLF warning, JSON line");
+          assert.ok(b2L2Md.includes(">   indented thought\n> \n> \n> \n> end thought\n> </thinking>"), "F-04: thinking layout preserved without ragged trailing blank");
+          assert.ok(!b2L2Md.includes("\n\n\n---"), "F-04: no ragged trailing newlines before step separator");
+          // F-09 L2 SYSTEM_MESSAGE preamble & XML tag stripping (complete + truncated)
+          assert.ok(!b2L2Md.includes("The following is a <SYSTEM_MESSAGE>") && !b2L2Md.includes("\n<SYSTEM_MESSAGE>") && !b2L2Md.includes("</SYSTEM_MESSAGE>"), "F-09: L2 must strip SYSTEM_MESSAGE preamble and outer tags");
+          assert.ok(b2L2Md.includes("[Message] timestamp=2026-12-08T10:00:00Z sender=parent content=System payload A") && b2L2Md.includes("[Message] truncated system body without closing tag"));
+          // F-10 L2 safe allowlisted Tool Activity fallback (no secret/arg leaks)
+          assert.ok(b2L2Md.includes("- `read_file` - app.mjs"), "F-10: Path basename fallback");
+          assert.ok(b2L2Md.includes("- `update_focus` - Checking auth flow"), "F-10: stringified args parsed + focus fallback");
+          assert.ok(b2L2Md.includes("- `run_command` - Run suite"), "F-10: toolSummary retains precedence");
+          assert.ok(b2L2Md.includes("- `invoke_subagent` - Auditor"), "F-10: Role fallback");
+          assert.ok(b2L2Md.includes("- `opaque_tool`\n") || b2L2Md.endsWith("- `opaque_tool`"), "F-10: unallowlisted args stay bare");
+          for (const leak of ["NEVER_IN_L2", "LEAK_CMD", "SECRET_PROMPT", "BIG_CONTENT", "SECRET_CMD"]) {
+            assert.ok(!b2L2Md.includes(leak), `F-10: L2 must never leak '${leak}'`);
+          }
+          // F-01 + F-02: timestamps stripped before fence, **Error:** strictly outside ```text fence
+          assert.ok(!b2L2Md.includes("Created At:") && !b2L2Md.includes("Completed At:"), "F-01: L2 GENERIC [ERROR] must strip host timestamps");
+          assert.ok(b2L2Md.includes("```text\nStderr detail\n```\n\n**Error:** Tool failed cleanly"), `F-02: **Error:** must render outside fence:\n${b2L2Md}`);
+          assert.ok(b2L2Md.includes("### [Step 8 | GENERIC] [ERROR]\n\n**Error:** Blank-content error only"), "F-02: blank-content error-only GENERIC renders bold error outside fence");
+
+          // L3 checks: F-01 (all GENERIC timestamps stripped including timestamp-only step 6), F-05 (structured JSON tool blocks w/ 5-backtick outer fence), F-09 (L3 keeps SYSTEM_MESSAGE raw)
+          const b2L3 = JSON.parse(runCli(["transcript", "export", b2Conv, "--user-export", b2Dir, "--level", "3", "--json"]).stdout);
+          const b2L3Md = fs.readFileSync(b2L3.files[0].outputPath, "utf8");
+          assert.ok(!b2L3Md.includes("Created At:") && !b2L3Md.includes("Completed At:"), "F-01: L3 must strip host timestamps on ALL GENERIC steps including timestamp-only step 6");
+          assert.ok(b2L3Md.includes("```text\nOK\n```") && b2L3Md.includes("```text\nA pre-tool hook changed the arguments of this tool call before it ran.\n\nRewritten output\n```"));
+          assert.ok(b2L3Md.includes("The following is a <SYSTEM_MESSAGE>") && b2L3Md.includes("<SYSTEM_MESSAGE>"), "F-09: L3 must preserve raw SYSTEM_MESSAGE");
+          assert.ok(b2L3Md.includes("**Tool Calls (5):**\n\n**Tool:** `read_file`\n\n```json\n"), "F-05: L3 tool calls separated by blank lines + fenced JSON");
+          assert.ok(b2L3Md.includes("`````json\n") && b2L3Md.includes("````md"), "F-05: 4-backtick tool arg uses 5-backtick outer json fence");
+
+          // F-08 compact warning + F-12 Workspace from head scan & unavailable
+          const b2Cmp = JSON.parse(runCli(["transcript", "export", b2Compact, "--user-export", b2Dir, "--json"]).stdout);
+          const b2CmpMd = fs.readFileSync(b2Cmp.files[0].outputPath, "utf8");
+          assert.ok(b2CmpMd.includes("- **Warning:** compact source selected; omitted native fields may be unrecoverable."), "F-08: compact source header warning");
+          assert.ok(b2CmpMd.includes("- **Workspace:** `/ws/from-head`"), "F-12(c): Workspace fallback from head scan");
+          const b2ThirdRes = JSON.parse(runCli(["transcript", "export", b2Third, "--user-export", b2Dir, "--json"]).stdout);
+          assert.ok(fs.readFileSync(b2ThirdRes.files[0].outputPath, "utf8").includes("- **Workspace:** unavailable"), "F-12(c): Workspace falls back to unavailable");
+
+          // F-08 deterministic partial-batch failure receipt (3-session batch failing on index 1)
+          const partialRes = await exportReadableTranscriptToDir({
+            conversationIds: [b2Conv, b2Compact, b2Third], outDir: b2Dir, level: 1,
+            _testHooks: { beforePublish(_p, { index }) { if (index === 1) throw new Error("simulated disk full"); } }
+          });
+          assert.equal(partialRes.isError, true);
+          assert.equal(partialRes.partial, true);
+          assert.equal(partialRes.exportedCount, 1);
+          assert.equal(partialRes.files.length, 1);
+          assert.equal(partialRes.files[0].conversationId, b2Conv);
+          assert.equal(partialRes.failedConversationId, b2Compact);
+          assert.deepEqual(partialRes.notAttemptedConversationIds, [b2Third]);
+        } finally {
+          try { fs.unlinkSync(b2StateFile); } catch {}
+          fs.rmSync(b2Dir, { recursive: true, force: true });
+          for (const c of [b2Conv, b2Compact, b2Third]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+        }
+
+        // Batch 3 (F-07, F-11): opt-in --redact / --redact-paths + stderr secret warning + multi-chunk brain log fallback
+        const b3SecConv = "conv-b3-secrets";
+        const b3CleanConv = "conv-b3-clean";
+        const b3ChunkConv = "conv-b3-chunks";
+        const b3ChunkChild = "conv-b3-chunk-child";
+        const b3ChunkCompact = "conv-b3-chunk-compact";
+        const b3ChunkSym = "conv-b3-chunk-sym";
+        const b3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b3-out-"));
+        const b3Ws = path.join(tempHome, "ws-project");
+        const fakePem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtokenpayloadline1\n-----END RSA PRIVATE KEY-----";
+        const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        const b3SecState = path.join(getStateDir(), `agy-session-${b3SecConv}.json`);
+        fs.writeFileSync(b3SecState, JSON.stringify({ conversationId: b3SecConv, workspacePath: b3Ws, lastSeenTime: Date.now() }));
+        writeU(b3SecConv, "transcript_full.jsonl", [
+          { step_index: 0, type: "USER_INPUT", status: "DONE", content: `Use Bearer tok_1234567890abcd and sk-1234567890abcdef1234 in ${b3Ws}/src/a.mjs and ${tempHome}/notes.txt` },
+          { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: `JWT=${fakeJwt}\nAPI_KEY=my_super_secret_value_12345`, tool_calls: [{ name: "run_command", args: { CommandLine: "export PASSWORD=supersecretpassword99 && echo AIzaSyA12345678901234567890" } }] },
+          { step_index: 2, type: "GENERIC", status: "ERROR", content: `ghp_123456789012345678901234567890123456\nAKIAIOSFODNN7EXAMPLE\n${fakePem}`, error: `auth failed at ${b3Ws}/err.log` }
+        ]);
+        writeU(b3CleanConv, "transcript_full.jsonl", [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Clean conversation without secrets" }]);
+        try {
+          // Default (no --redact): preserves secrets, emits non-JSON stderr warning & JSON potentialSecretsDetected:true; clean stays quiet
+          const unred = runCli(["transcript", "export", b3SecConv, "--user-export", b3Dir, "--level", "3"]);
+          assert.equal(unred.status, 0, unred.stderr);
+          assert.match(unred.stderr, /Potential credentials or secrets detected.*--redact/);
+          const unredJson = JSON.parse(runCli(["transcript", "export", b3SecConv, "--user-export", b3Dir, "--level", "3", "--json"]).stdout);
+          assert.equal(unredJson.files[0].potentialSecretsDetected, true);
+          const cleanRun = runCli(["transcript", "export", b3CleanConv, "--user-export", b3Dir]);
+          assert.equal(cleanRun.status, 0, cleanRun.stderr);
+          assert.doesNotMatch(cleanRun.stderr, /Potential credentials or secrets/);
+
+          // --redact + --redact-paths: redacts all secrets + workspace/home paths in BOTH header and body, no stderr warning
+          const redRun = runCli(["transcript", "export", b3SecConv, "--user-export", b3Dir, "--level", "3", "--redact", "--redact-paths"]);
+          assert.equal(redRun.status, 0, redRun.stderr);
+          assert.doesNotMatch(redRun.stderr, /Potential credentials or secrets/);
+          const redJson = JSON.parse(runCli(["transcript", "export", b3SecConv, "--user-export", b3Dir, "--level", "3", "--redact", "--redact-paths", "--json"]).stdout);
+          assert.equal(redJson.redact, true);
+          assert.equal(redJson.redactPaths, true);
+          const redMd = fs.readFileSync(redJson.files[0].outputPath, "utf8");
+          assert.ok(redMd.includes("- **Redaction:** secrets, paths"), "F-07: header discloses active redaction modes");
+          assert.ok(redMd.includes("- **Workspace:** `<workspace>`"), "F-07: --redact-paths redacts Workspace header");
+          assert.ok(redMd.includes("- **Source Log:** `<home>/"), "F-07: --redact-paths redacts Source Log header");
+          assert.ok(redMd.includes("<workspace>/src/a.mjs") && redMd.includes("<home>/notes.txt") && redMd.includes("<workspace>/err.log"), "F-07: workspace takes precedence over home");
+          for (const secret of ["tok_1234567890abcd", "sk-1234567890abcdef1234", "my_super_secret_value_12345", "supersecretpassword99", "AIzaSyA12345678901234567890", "ghp_123456789012345678901234567890123456", "AKIAIOSFODNN7EXAMPLE", "MIIEowIBAAKCAQEAtokenpayloadline1", fakeJwt, b3Ws, tempHome]) {
+            assert.ok(!redMd.includes(secret), `F-07: redacted export must not contain '${secret}'`);
+          }
+          // --redact/--redact-paths rejected without --user-export + grant digest mismatch rejects flipped --redact
+          assert.notEqual(runCli(["transcript", "export", b3CleanConv, "--sanitized", "--redact"]).status, 0);
+          assert.notEqual(runCli(["transcript", "export", b3CleanConv, "--sanitized", "--redact-paths"]).status, 0);
+          assert.notEqual(computeUserExportRequestDigest({ level: 2, redact: false }), computeUserExportRequestDigest({ level: 2, redact: true }));
+          assert.notEqual(computeUserExportRequestDigest({ level: 2, redactPaths: false }), computeUserExportRequestDigest({ level: 2, redactPaths: true }));
+
+          // F-11: chunk-only numeric sorting (0, 1, 2, 10), single-ID, multi-ID, --parent, compact chunks warning, symlink fail-closed
+          const chFullDir = path.join(brainDir, b3ChunkConv, ".system_generated", "logs", "chunks", "transcript_full");
+          fs.mkdirSync(chFullDir, { recursive: true });
+          fs.writeFileSync(path.join(chFullDir, "00000000.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "CHUNK_0" }) + "\n");
+          fs.writeFileSync(path.join(chFullDir, "00000001.jsonl"), JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "CHUNK_1" }) + "\n");
+          fs.writeFileSync(path.join(chFullDir, "00000002.jsonl"), JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", content: "CHUNK_2" }) + "\n");
+          fs.writeFileSync(path.join(chFullDir, "00000010.jsonl"), JSON.stringify({ step_index: 10, type: "PLANNER_RESPONSE", status: "DONE", content: "CHUNK_10" }) + "\n");
+
+          const chChildDir = path.join(brainDir, b3ChunkChild, ".system_generated", "logs", "chunks", "transcript_full");
+          fs.mkdirSync(chChildDir, { recursive: true });
+          fs.writeFileSync(path.join(chChildDir, "00000000.jsonl"), JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${b3ChunkConv} priority=MESSAGE_PRIORITY_HIGH content=@chunk-worker do work` }) + "\n");
+          fs.writeFileSync(path.join(chChildDir, "00000001.jsonl"), JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: "CHUNK_CHILD_REPLY" }) + "\n");
+
+          const chCmpDir = path.join(brainDir, b3ChunkCompact, ".system_generated", "logs", "chunks", "transcript");
+          fs.mkdirSync(chCmpDir, { recursive: true });
+          fs.writeFileSync(path.join(chCmpDir, "00000000.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "COMPACT_CHUNK_0" }) + "\n");
+
+          const chSingle = JSON.parse(runCli(["transcript", "export", b3ChunkConv, "--user-export", b3Dir, "--level", "2", "--json"]).stdout);
+          const chSingleMd = fs.readFileSync(chSingle.files[0].outputPath, "utf8");
+          assert.ok(chSingleMd.includes(`- **Source Log:** \`${chFullDir}\``), "F-11: Source Log reports chunk dir path");
+          assert.ok(!chSingleMd.includes("- **Warning:** compact source"), "F-11: transcript_full chunks must not emit compact warning");
+          const [i0, i1, i2, i10] = ["CHUNK_0", "CHUNK_1", "CHUNK_2", "CHUNK_10"].map((m) => chSingleMd.indexOf(m));
+          assert.ok(i0 > 0 && i0 < i1 && i1 < i2 && i2 < i10, `F-11: chunks must stream in numeric order (got ${[i0, i1, i2, i10]})`);
+
+          const chMulti = JSON.parse(runCli(["transcript", "export", "--id", `${b3ChunkConv},${b3ChunkCompact}`, "--user-export", b3Dir, "--json"]).stdout);
+          assert.equal(chMulti.exportedCount, 2, "F-11: multi-ID export supports chunk-only sessions");
+          const chCmpMd = fs.readFileSync(chMulti.files.find((f) => f.conversationId === b3ChunkCompact).outputPath, "utf8");
+          assert.ok(chCmpMd.includes("- **Warning:** compact source selected"), "F-11: chunks/transcript/ sets compact warning");
+
+          const chParent = JSON.parse(runCli(["transcript", "export", "--parent", b3ChunkConv, "--user-export", b3Dir, "--json"]).stdout);
+          assert.equal(chParent.exportedCount, 1, "F-11: --parent discovers chunk-only child sessions");
+          assert.ok(fs.readFileSync(chParent.files[0].outputPath, "utf8").includes("CHUNK_CHILD_REPLY"));
+
+          // Symlinked chunk file fails closed
+          const chSymDir = path.join(brainDir, b3ChunkSym, ".system_generated", "logs", "chunks", "transcript_full");
+          fs.mkdirSync(chSymDir, { recursive: true });
+          const chEsc = path.join(b3Dir, "outside-chunk.jsonl");
+          fs.writeFileSync(chEsc, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "ESCAPE" }) + "\n");
+          fs.symlinkSync(chEsc, path.join(chSymDir, "00000000.jsonl"));
+          const chSymRes = runCli(["transcript", "export", b3ChunkSym, "--user-export", b3Dir]);
+          assert.notEqual(chSymRes.status, 0, "F-11: symlinked chunk file must fail closed");
+          assert.match(chSymRes.stderr, /refusing symlink|containment/i);
+        } finally {
+          try { fs.unlinkSync(b3SecState); } catch {}
+          fs.rmSync(b3Dir, { recursive: true, force: true });
+          for (const c of [b3SecConv, b3CleanConv, b3ChunkConv, b3ChunkChild, b3ChunkCompact, b3ChunkSym]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
         }
       } finally {
         fs.rmSync(path.join(brainDir, uConvLvl), { recursive: true, force: true });

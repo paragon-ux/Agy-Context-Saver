@@ -217,9 +217,10 @@ export function getCallerLineage(convId, ctx = {}) {
   if (lineageMemo.has(key)) return lineageMemo.get(key);
   const session = convId && convId !== "global" ? getSessionState(convId) : null;
   const lineage = inspectConvLineageFromDisk(convId, getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }), session?.lineage);
+  const wsPath = [ctx.workspacePath, ctx.cwd].find((p) => typeof p === "string" && p && path.isAbsolute(p)) || "";
   if (session && ctx.toolName === "run_command" && ctx.convId === convId &&
-      (!isDeepStrictEqual(session.lineage, lineage) || Date.now() - session.lastSeenTime >= 240000)) {
-    updateSessionState(convId, (entry) => { entry.lineage = lineage; });
+      (!isDeepStrictEqual(session.lineage, lineage) || (wsPath && session.workspacePath !== wsPath) || Date.now() - session.lastSeenTime >= 240000)) {
+    updateSessionState(convId, (entry) => { entry.lineage = lineage; if (wsPath) entry.workspacePath = wsPath; });
   }
   lineageMemo.set(key, lineage);
   return lineage;

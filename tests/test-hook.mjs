@@ -6826,18 +6826,25 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
   const runAA = (cid, cmd) => runHook({ conversationId: cid, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }, aaEnv);
 
   try {
-    // 0. Before user creates ~/.gemini/transcripts: export denies (no auto-creation) AND agent cannot create/write it via file/shell/script tools
+    // 0. Before ~/.gemini/transcripts exists: export triggers force_ask (zero dir creation) while agent mkdir/write stay hard-denied (F-03)
     clearAAGrants();
-    for (const preCreateCmd of [
+    for (const preCreateExport of [
       `agy-context transcript export --user-export`,
-      `agy-context transcript export ${aaTarget} --user-export ~/.gemini/transcripts`,
+      `agy-context transcript export ${aaTarget} --user-export ~/.gemini/transcripts`
+    ]) {
+      const r = runAA(aaParent, preCreateExport);
+      assert.equal(r.decision, "force_ask", `pre-create export must force_ask: ${preCreateExport}`);
+      assert.match(r.reason || "", /created if absent/i);
+      clearAAGrants();
+    }
+    for (const preCreateCmd of [
       `mkdir -p "${aaOut}"`,
       `mkdir ~/.gemini/transcripts`,
       `node -e "require('fs').mkdirSync('${aaOut.replace(/\\/g, "/")}', {recursive: true})"`,
       `node -e "require('fs').mkdirSync(require('path').join(require('os').homedir(), '.gemini', 'transcripts'), {recursive: true})"`
     ]) {
       const r = runAA(aaParent, preCreateCmd);
-      assert.equal(r.decision, "deny", `pre-create export or agent mkdir must deny: ${preCreateCmd}`);
+      assert.equal(r.decision, "deny", `pre-create agent mkdir must deny: ${preCreateCmd}`);
     }
     assert.equal(
       runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "write_file", args: { Path: path.join(aaOut, "a.md"), Content: "x" } } }, aaEnv).decision,
@@ -7562,6 +7569,57 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
 
     // Benign read-only git --git-dir status stays allowed
     assert.equal(runAA(aaParent, `git --git-dir ~/.gemini/transcripts status`).decision, "allow");
+
+    // Batch 1 (F-03): absent ~/.gemini/transcripts still triggers force_ask (never creates dir) while mkdir/mutation stay hard-denied
+    const aaFreshProf = fs.mkdtempSync(path.join(os.tmpdir(), "agy-aa-f03-"));
+    try {
+      const aaFreshBrain = path.join(aaFreshProf, ".gemini", "antigravity", "brain");
+      const aaFreshOut = path.join(aaFreshProf, ".gemini", "transcripts");
+      fs.mkdirSync(path.join(aaFreshBrain, aaParent, ".system_generated", "logs"), { recursive: true });
+      fs.writeFileSync(path.join(aaFreshBrain, aaParent, ".system_generated", "logs", "transcript_full.jsonl"),
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "top" }) + "\n");
+      const aaFreshEnv = { HOME: aaFreshProf, USERPROFILE: aaFreshProf, AGY_TEST_PROFILE_DIR: aaFreshProf, AGY_BRAIN_DIR: aaFreshBrain, WSL_DISTRO_NAME: "Ubuntu" };
+      const absentAsk = runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript export current --user-export`, WaitMsBeforeAsync: 5000 } } }, aaFreshEnv);
+      assert.equal(absentAsk.decision, "force_ask", `absent ~/.gemini/transcripts must trigger force_ask: ${JSON.stringify(absentAsk)}`);
+      assert.match(absentAsk.reason || "", /created if absent/i);
+      assert.equal(fs.existsSync(aaFreshOut), false, "hook force_ask must NOT create ~/.gemini/transcripts");
+      for (const mkCmd of [`mkdir -p ~/.gemini/transcripts`, `New-Item -ItemType Directory ~/.gemini/transcripts`]) {
+        assert.equal(runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: mkCmd, WaitMsBeforeAsync: 5000 } } }, aaFreshEnv).decision, "deny", `mutation must remain hard-denied when leaf is absent: ${mkCmd}`);
+      }
+      assert.equal(fs.existsSync(aaFreshOut), false);
+      // Batch 2 (F-12): getCallerLineage persists workspacePath onto agy-session-<convId>.json
+      const wsRun = runHook({ conversationId: aaParent, cwd: aaWs, workspacePath: aaWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript export current --user-export`, WaitMsBeforeAsync: 5000 } } }, aaFreshEnv);
+      assert.equal(wsRun.decision, "force_ask");
+      const savedSessPath = path.join(aaFreshProf, ...(process.platform === "win32" ? ["AppData", "Local"] : [".local", "state"]), "agy-context-saver", `agy-session-${aaParent}.json`);
+      const savedSess = JSON.parse(fs.readFileSync(savedSessPath, "utf8"));
+      assert.equal(savedSess.workspacePath, aaWs, "F-12(c): hook must persist workspacePath onto agy-session-<convId>.json");
+
+      // Batch 3 (F-07, F-11): --redact/--redact-paths grant digest binding + non-user-export deny + chunk-only force_ask & symlink deny
+      const redAsk = runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript export current --user-export --redact --redact-paths`, WaitMsBeforeAsync: 5000 } } }, aaFreshEnv);
+      assert.equal(redAsk.decision, "force_ask", `F-07: --redact --redact-paths must force_ask: ${JSON.stringify(redAsk)}`);
+      assert.match(redAsk.reason || "", /redact: secrets\+paths/);
+      for (const badRed of [
+        `agy-context transcript export current --sanitized --redact`,
+        `agy-context transcript export current --sanitized --redact-paths`,
+        `agy-context transcript export current --user-export --redact=maybe`
+      ]) {
+        assert.equal(runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: badRed, WaitMsBeforeAsync: 5000 } } }, aaFreshEnv).decision, "deny", `F-07: invalid redaction flag must deny: ${badRed}`);
+      }
+      const aaChunkId = "aa-chunk-only-001";
+      const aaChunkDir = path.join(aaFreshBrain, aaChunkId, ".system_generated", "logs", "chunks", "transcript_full");
+      fs.mkdirSync(aaChunkDir, { recursive: true });
+      fs.writeFileSync(path.join(aaChunkDir, "00000000.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "chunked" }) + "\n");
+      const chAsk = runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript export ${aaChunkId} --user-export`, WaitMsBeforeAsync: 5000 } } }, aaFreshEnv);
+      assert.equal(chAsk.decision, "force_ask", `F-11: chunk-only session must trigger force_ask: ${JSON.stringify(chAsk)}`);
+      const aaChunkSymId = "aa-chunk-sym-001";
+      const aaChunkSymDir = path.join(aaFreshBrain, aaChunkSymId, ".system_generated", "logs", "chunks", "transcript_full");
+      fs.mkdirSync(aaChunkSymDir, { recursive: true });
+      fs.symlinkSync(path.join(aaChunkDir, "00000000.jsonl"), path.join(aaChunkSymDir, "00000000.jsonl"));
+      const chSymDeny = runHook({ conversationId: aaParent, cwd: aaWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript export ${aaChunkSymId} --user-export`, WaitMsBeforeAsync: 5000 } } }, aaFreshEnv);
+      assert.equal(chSymDeny.decision, "deny", `F-11: symlinked chunk file must deny before force_ask: ${JSON.stringify(chSymDeny)}`);
+    } finally {
+      fs.rmSync(aaFreshProf, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(aaTmp, { recursive: true, force: true });
   }

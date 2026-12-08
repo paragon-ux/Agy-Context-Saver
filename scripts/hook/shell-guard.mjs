@@ -26,6 +26,7 @@ import {
   isContainedInAnyBrainDir,
   isProtectedExportOutPath,
   isSafeSelfOnlyOutPath,
+  resolveBrainChunkLogs,
   resolveUserExportOutDir,
   openRegularFile,
   readBoundedFile
@@ -1366,7 +1367,7 @@ const TRANSCRIPT_VALUE_FLAGS = {
   list: new Set(["limit", "parent"]),
   export: new Set(["id", "parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file", "user-export"])
 };
-const USER_EXPORT_ALLOWED_FLAGS = wordSet("id parent start end limit file user-export level include-thinking json");
+const USER_EXPORT_ALLOWED_FLAGS = wordSet("id parent start end limit file user-export level include-thinking redact redact-paths json");
 const KNOWN_TRANSCRIPT_VALUE_FLAGS = new Set(Object.values(TRANSCRIPT_VALUE_FLAGS).flatMap((flags) => [...flags]));
 const TRANSCRIPT_VALUE_FAMILY = {
   grep: "query", search: "query", find: "query", tools: "query", outline: "query", summary: "query",
@@ -1403,7 +1404,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
   const opts = {}, idValues = [], outPaths = [], userExportEntries = [], currentSpans = [], positionals = [], seenFlags = new Set();
   const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
   const isCurrentTok = (v, multi = false) => { const p = (multi ? String(v).split(",") : [String(v)]).map((s) => s.trim()).filter(Boolean); return p.length > 0 && p.every((x) => x.toLowerCase() === "current"); };
-  let sanitized = false, includeThinking = false, badFlag = "", hasEmptyIdTok = false;
+  let sanitized = false, includeThinking = false, redact = false, redactPaths = false, badFlag = "", hasEmptyIdTok = false;
   for (let i = 0; i < restTokens.length; i++) {
     const tok = restTokens[i];
     if (tok === "--") { badFlag ||= tok; continue; }
@@ -1413,10 +1414,11 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     const eq = tok.indexOf("=");
     const key = eq === -1 ? tok.slice(2) : tok.slice(2, eq);
     seenFlags.add(key);
-    if (key === "sanitized" || key === "include-thinking") {
+    if (key === "sanitized" || key === "include-thinking" || key === "redact" || key === "redact-paths") {
       const iv = eq === -1 ? null : tok.slice(eq + 1);
       if (iv !== null && iv !== "true" && iv !== "false") badFlag ||= tok;
-      if (key === "sanitized") sanitized = iv === null ? true : iv === "true"; else includeThinking = iv === null ? true : iv === "true";
+      const b = iv === null ? true : iv === "true";
+      if (key === "sanitized") sanitized = b; else if (key === "include-thinking") includeThinking = b; else if (key === "redact") redact = b; else redactPaths = b;
       continue;
     }
     if (!valueFlags.has(key)) {
@@ -1486,7 +1488,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     targetId: isMultiCapable && uniqueIds.length === 1 ? uniqueIds[0] : (opts.id ? String(opts.id).trim() : null),
     targetIds: uniqueIds,
     targetParent: opts.parent !== undefined ? String(opts.parent).trim() : null,
-    outPaths, userExportEntries, seenFlags, currentSpans, opts, badFlag, hasEmptyIdTok, includeThinking,
+    outPaths, userExportEntries, seenFlags, currentSpans, opts, badFlag, hasEmptyIdTok, includeThinking, redact, redactPaths,
     explicitFile: opts.file ? String(opts.file).trim() : null,
     sanitized
   };
@@ -1706,7 +1708,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
         return fail(`Antigravity Execution Governance: Unquoted '--user-export' path '${entry.rawVal}' cannot contain shell escapes, globs, or brace expansions.`);
       }
       let validatedOutDir;
-      try { validatedOutDir = resolveUserExportOutDir(candidateDir, { cwd, requireFixed: true }); }
+      try { validatedOutDir = resolveUserExportOutDir(candidateDir, { cwd, requireFixed: true, allowMissingFixed: true }); }
       catch (err) { return fail(`Antigravity Execution Governance: ${err.message}`); }
       if (isProtectedInternalState(validatedOutDir) || isProtectedBenchmarkFilePath(validatedOutDir, cwd) || isProtectedGovernanceFileMutationPath(validatedOutDir, convId, ctx) || isProtectedGovernanceDirPath(validatedOutDir, cwd)) {
         return fail(`Antigravity Execution Governance: Refusing '--user-export' inside protected internal state, governance, brain, or benchmark directory: '${validatedOutDir}'.`);
@@ -1734,9 +1736,11 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
           let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
           for (const d of ents) {
             if (!d.isDirectory() || d.isSymbolicLink()) continue;
-            const cDir = path.join(dir, d.name), lDir = path.join(cDir, ".system_generated", "logs"), cf = path.join(lDir, "transcript.jsonl");
-            const lp = checkLog(fs.existsSync(cf) ? cf : path.join(lDir, "transcript_full.jsonl"), dir, cDir);
-            if (lp) try { const m = fs.statSync(lp).mtimeMs; if (!byId.has(d.name) || m > byId.get(d.name).m) byId.set(d.name, { id: d.name, lp, m }); } catch {}
+            const cDir = path.join(dir, d.name), lDir = path.join(cDir, ".system_generated", "logs"), cf = path.join(lDir, "transcript.jsonl"), ff = path.join(lDir, "transcript_full.jsonl");
+            const lp = checkLog(fs.existsSync(cf) ? cf : ff, dir, cDir);
+            const ch = (!lp && !fs.existsSync(cf) && !fs.existsSync(ff)) ? resolveBrainChunkLogs(lDir, dir, cDir, { preferFull: false }) : null;
+            const picked = lp || (ch && !ch.error ? ch.chunkFiles[0] : null);
+            if (picked) try { const m = lp ? fs.statSync(lp).mtimeMs : ch.mtimeMs; if (!byId.has(d.name) || m > byId.get(d.name).m) byId.set(d.name, { id: d.name, lp: picked, m }); } catch {}
           }
         }
         for (const it of [...byId.values()].sort((a, b) => b.m - a.m)) if (plannedIds.length < 500 && inspectTranscriptLineageFromFile(it.lp, { expectedPath: it.lp }).parentConvId === parentId) plannedIds.push(it.id);
@@ -1748,26 +1752,31 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
           if (!id || /[\0/\\]|\.\.|\.jsonl$/i.test(id)) return fail(`Antigravity Execution Governance: Invalid conversation ID '${id || ""}'.`);
           let found = false;
           for (const dir of brainDirs) {
-            const sDir = path.join(ids.length > 1 ? (realOrNull(dir) || path.resolve(dir)) : dir, id);
-            const [r1, r2] = names.map((fn) => checkLog(path.join(sDir, ".system_generated", "logs", fn), dir, sDir));
+            const sDir = path.join(ids.length > 1 ? (realOrNull(dir) || path.resolve(dir)) : dir, id), lDir = path.join(sDir, ".system_generated", "logs");
+            const [r1, r2] = names.map((fn) => checkLog(path.join(lDir, fn), dir, sDir));
             if (r1 === false || (!r1 && r2 === false)) return fail(`Antigravity Execution Governance: Invalid transcript path for '${id}': not a contained regular file.`);
-            if (r1 || r2) { found = true; if (ids.length === 1) break; }
+            if (r1 || r2) { found = true; if (ids.length === 1) break; continue; }
+            const ch = resolveBrainChunkLogs(lDir, dir, sDir, { preferFull: ids.length === 1 });
+            if (ch?.error) return fail(`Antigravity Execution Governance: ${ch.error}`);
+            if (ch) { found = true; if (ids.length === 1) break; }
           }
           if (!found) return fail(`Antigravity Execution Governance: Transcript not found for conversation '${id}'.`);
           plannedIds.push(id);
         }
       }
       try { planUserExportFiles(plannedIds, validatedOutDir); } catch (err) { return fail(`Antigravity Execution Governance: ${err.message}`); }
-      const requestDigest = computeUserExportRequestDigest({ level, includeThinking: Boolean(targetInfo.includeThinking), start: startVal, end: endVal, limit: limitVal });
+      const requestDigest = computeUserExportRequestDigest({ level, includeThinking: Boolean(targetInfo.includeThinking), redact: Boolean(targetInfo.redact), redactPaths: Boolean(targetInfo.redactPaths), start: startVal, end: endVal, limit: limitVal });
       const targetDesc = tRes.resolvedTarget || convId || "current session";
+      const redactDesc = [targetInfo.redact && "secrets", targetInfo.redactPaths && "paths"].filter(Boolean).join("+");
       return allowResult({
         subcommand: "user-export", forceAsk: true, requestDigest,
-        forceAskReason: `[USER TRANSCRIPT EXPORT] Export level ${level} (${["", "Conversation", "Context", "Full"][level]}, thinking: ${targetInfo.includeThinking ? "yes" : "no"}) readable Markdown transcript for '${targetDesc}' into '${validatedOutDir}'? Explicit user confirmation is required before writing conversation transcripts to disk.`,
+        forceAskReason: `[USER TRANSCRIPT EXPORT] Export level ${level} (${["", "Conversation", "Context", "Full"][level]}, thinking: ${targetInfo.includeThinking ? "yes" : "no"}${redactDesc ? `, redact: ${redactDesc}` : ""}) readable Markdown transcript for '${targetDesc}' into '${validatedOutDir}'? Explicit user confirmation is required before writing conversation transcripts to disk. The fixed export directory will be created if absent.`,
         targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId, injectParentId: tRes.injectParentId
       });
     }
-    if (isExport && (seenFlags.has("include-thinking") || seenFlags.has("level"))) {
-      return fail(`Antigravity Execution Governance: '${seenFlags.has("include-thinking") ? "--include-thinking" : "--level"}' on 'agy-context transcript export' is only supported with '--user-export [dir]'.`);
+    const badUFlag = ["include-thinking", "level", "redact", "redact-paths"].find((f) => seenFlags.has(f));
+    if (isExport && badUFlag) {
+      return fail(`Antigravity Execution Governance: '--${badUFlag}' on 'agy-context transcript export' is only supported with '--user-export [dir]'.`);
     }
     if (isExport && !targetInfo.sanitized) {
       return fail("Antigravity Execution Governance: Flag '--sanitized' is required for 'agy-context transcript export' to enforce transcript isolation (raw transcript export is prohibited).");
