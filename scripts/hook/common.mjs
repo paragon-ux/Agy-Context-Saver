@@ -827,7 +827,7 @@ export function getTaskState(match, convId, ctx = {}) {
   return "UNKNOWN";
 }
 
-export const TRANSCRIPT_OUT_HINT = "(no &&, ;, ||; pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out; slice with '| tail -n +A | head -n N' or 'step --field tool_args:<Key> --full --line-start N --line-end M')";
+export const TRANSCRIPT_OUT_HINT = "(no &&, ;, ||; analyze has no pipes/redirects; keep read-only filter pipes <10 KiB inline; inspect authorized 10-45 KiB spills with read_file; narrow fields/ranges before --full/--out; list/health have no --out)";
 
 function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matched = "") {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
@@ -843,13 +843,13 @@ function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matche
   if (accessEval.mode === "self-only") {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
-      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript': 'outline'/'query'/'read'/'step --id ${convId} --full' ${TRANSCRIPT_OUT_HINT} via run_command.\n` +
+      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). For your own session only: agy-context transcript analyze ${convId} --jq '<expr>' (or --jq64), query text, step known fields, or read recent turns. ${TRANSCRIPT_OUT_HINT}\n` +
       taskLine
     );
   }
   return (
     `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n` +
-    `- To inspect conversation transcripts: Run 'agy-context transcript' via run_command: 'list --parent <uuid>'/'health --parent <uuid> or --id u1,u2' with --json, then parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.\n` +
+    `- Inspect authorized transcripts with 'agy-context transcript': analyze <id> --jq '<expr>' for structured analysis, query for text, step for known fields, read recent turns; list/health only for discovery/metrics. ${TRANSCRIPT_OUT_HINT}\n` +
     taskLine
   );
 }

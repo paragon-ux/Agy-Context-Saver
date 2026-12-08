@@ -2,7 +2,7 @@
 
 Google Antigravity stores conversation history as raw JSON Lines files (`.system_generated/logs/transcript.jsonl` and `transcript_full.jsonl`) inside separate session folders for Antigravity Desktop, the `agy` CLI, and Antigravity IDE, without shipping a dedicated transcript tool. Inspecting those logs natively means locating a known session ID on disk, grepping `invoke_subagent` calls to trace child runs, and cross-referencing cut-off outputs between the compact and full log files by hand.
 
-`agy-context transcript` (`v2.2.3`) adds a structured, local-first CLI and `PreToolUse` governance layer on top of those same log files. It handles cross-session discovery, bounded Markdown and JSON summaries, single-pass full-step retrieval, session and team health checks, redacted exports, and parent-controlled child access with zero MCP tool schema overhead.
+`agy-context transcript` (`v2.3.0`) adds a structured, local-first CLI and `PreToolUse` governance layer on top of those same log files. It handles cross-session discovery, bounded Markdown and JSON summaries, single-pass full-step retrieval, session and team health checks, redacted exports, and parent-controlled child access with zero MCP tool schema overhead.
 
 ![Native Antigravity logs compared to the agy-context Transcript CLI](assets/transcript-cli-vs-native.svg)
 
@@ -148,29 +148,29 @@ Run each `agy-context transcript` command as its own call (or piped to a read-on
 
 ### Pick up where a previous session stopped
 
+If the session ID is already known, read the closing turns directly. Run `list` only when you need to discover an unknown session ID, and run `health` only when you need session metrics.
+
 ```bash
-# 1. Identify the latest top-level conversation
-agy-context transcript list --lineage --limit 10
-
-# 2. Check turn count and size
-agy-context transcript health <conv-id> --json
-
-# 3. Read the closing turns and scan earlier user prompts for full context
+# Read the closing turns directly when the session ID is known
 agy-context transcript read <conv-id> --last-turns 4
-agy-context transcript query --id <conv-id> --roles user --summary --full
+
+# Optional: discover unknown session IDs or inspect metrics when needed
+agy-context transcript list --lineage --limit 10
+agy-context transcript health <conv-id> --json
 ```
 
 ### Audit a multi-agent `/swarm` cohort
 
+Discover child sessions with `list --parent` only when worker IDs are unknown, then run bounded structured analysis or targeted step slices instead of dumping full outlines:
+
 ```bash
-# 1. Enumerate child workers and roster names
+# 1. Optional: enumerate child workers and roster names when IDs are unknown
 agy-context transcript list --parent <parent-uuid> --lineage
 
-# 2. Roll up turns, tool calls, and polling warnings across all children
-agy-context transcript health --parent <parent-uuid> --json
+# 2. Find error records with one bounded jq projection (or use query --roles error --summary if jq is unavailable)
+agy-context transcript analyze <worker-id> --jq '[.[] | select(.status=="ERROR" or .detectedError==true) | {fileOrdinal,step_index}]'
 
-# 3. Inspect errors or specific worker steps without overflowing stdout
-agy-context transcript outline <worker-id> --full | rg "ERROR|DENIED"
+# 3. Inspect only the specific failing step lines
 agy-context transcript step 12,18 --id <worker-id> --field content --head 40
 ```
 

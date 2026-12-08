@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver CLI (v2.2.3)
+ * Agy-Context-Saver CLI (v2.3.0)
  *
  * Local-first CLI for streaming transcript inspection, forensic querying,
  * context health diagnostics, and lifecycle management.
@@ -54,9 +54,9 @@ process.stdout.on("error", (err) => {
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    return pkg.version || "2.2.3";
+    return pkg.version || "2.3.0";
   } catch {
-    return "2.2.3";
+    return "2.3.0";
   }
 }
 
@@ -70,8 +70,8 @@ Usage:
 Transcript Commands:
   transcript read [id]         Stream recent turns in Markdown/JSON (--outline, --full)
   transcript query [pat] [id]  Search turns and tool calls (grep, search, find, tools)
-  transcript step <N|N..M>     Extract full fields for one step or range (--field, --tail)
-  transcript analyze <id>      Run a bounded jq query over one authorized transcript
+  transcript step <N|N..M>     Retrieve known fields or line slices for steps (--field, --tail)
+  transcript analyze <id>      Filter, project, count, or join one authorized transcript
   transcript health [id]       Audit turns, transcript size, RTK, and polling (stats, info)
   transcript list              List recent sessions with optional lineage (alias: ls)
   transcript export [id]       Export sanitized index (--sanitized) or readable .md (--user-export)
@@ -101,7 +101,8 @@ const COMMON_DEEP_OPTS = [
   "  --file <path>          Explicit transcript .jsonl path inside Antigravity brain roots",
   "  --json                 Emit structured JSON output (omit for compact Markdown)",
   "",
-  "Start with --summary to select step IDs, then fetch needed fields or line slices with 'step'.",
+  "Use query for text, step for known fields, and analyze --jq for bounded structured selection;",
+  "discover sessions with list/health only when needed.",
   "Antigravity can spill run_command stdout around 10 KiB, including --full output.",
   "Pipes see only emitted stdout, and '| rg' can hide clamp footers; verify counts and nextCursor",
   "bounds, and expand only missing ranges."
@@ -122,14 +123,14 @@ const SUBCOMMAND_HELP = {
     body: [
       "  read [id]            Stream recent conversation turns (--outline, --full, --out)",
       "  query [pat] [id]     Search turns and tool calls (grep, search, find, tools, outline)",
-      "  step <N|N..M> [id]   Extract untruncated fields for a step, list, or range",
-      "  analyze <id>         Run a bounded jq query over one authorized transcript",
+      "  step <N|N..M> [id]   Retrieve known fields or line slices for steps",
+      "  analyze <id>         Filter, project, count, or join one authorized transcript",
       "  health [id]          Check turn counts, byte size, RTK, and polling (stats, info)",
       "  list                 List recent conversations with optional lineage (alias: ls)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
     ],
-    examples: ["agy-context transcript health", "agy-context transcript read --last-turns 3"],
+    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript analyze current --jq 'length'"],
     footer: "Run 'agy-context transcript <subcommand> --help' for full options."
   },
   read: {
@@ -147,7 +148,7 @@ const SUBCOMMAND_HELP = {
       "  --include-thinking     Include model thinking blocks in targeted ranges",
       ...COMMON_DEEP_OPTS
     ],
-    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50 --full"],
+    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50"],
     footer: "Avoid full-session --outline --include-tools --full and --include-thinking on large transcripts."
   },
   query: {
@@ -190,20 +191,27 @@ const SUBCOMMAND_HELP = {
     ],
     examples: [
       "agy-context transcript step 42 --id <uuid> --field tool_args:Content --line-start 174 --line-end 230",
-      "agy-context transcript step 42 --id <uuid> --field content --full --out ./step-42.md"
+      "agy-context transcript step 42 --id <uuid> --field content --head 40"
     ],
     footer: "Recorded upstream Antigravity spillover previews add '[Upstream note: ...]' in Markdown and\nupstreamTruncated: true in JSON; re-fetching the same step cannot recover omitted source bytes."
   },
   analyze: {
     title: "transcript analyze",
-    usage: "agy-context transcript analyze <id> --jq '<expr>'",
+    usage: "agy-context transcript analyze <id|current> --jq '<expr>'",
     body: [
-      "  --jq <expr>    jq expression over the authorized record array",
+      "  --jq <expr>    jq filter over one authorized record array (in-session only)",
       "  --jq64 <expr>  Unpadded base64url UTF-8 alternative for shell quoting",
-      "  Optional jq 1.7/1.8; 16 MiB input, 9.2 KB result, 5 s timeout; no pipes or redirects."
+      "  Optional trusted jq 1.7/1.8; 16 MiB source/normalized input, 9,200-byte envelope, 5 s timeout.",
+      "  No external pipes, redirects, or --out. Results are not sanitized; top-level thinking is omitted.",
+      "  Records: fileOrdinal (0-based physical row), step_index (may repeat/be null), type, status,",
+      "    optional source, created_at, content, tool_calls, truncated_fields, upstreamTruncated, detectedError.",
+      "  JSON: {source, records, incompleteTrailingRecordOmitted, results}; results holds jq outputs."
     ],
-    examples: ["agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError==true) | .step_index]'"],
-    footer: "Use query --summary and step --field for selective retrieval. Analytical results are not sanitized."
+    examples: [
+      "agy-context transcript analyze current --jq 'length'",
+      "agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError)] | length'"
+    ],
+    footer: "Project only needed fields or return counts. Check source and incompleteTrailingRecordOmitted.\nUse query for text and step for known fields."
   },
   health: {
     title: "transcript health (aliases: stats, info)",
@@ -558,7 +566,7 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
     if (fitted) return fitted;
   }
 
-  throw new Error(`The ${maxBytes}-byte budget is too small for transcript JSON metadata. Increase --max-chars or narrow the selection.`);
+  throw new Error(`The ${maxBytes}-byte budget is too small for transcript JSON metadata. Narrow the selection or increase --max-chars.`);
 }
 
 function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
@@ -577,11 +585,11 @@ function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
   if (Buffer.byteLength(content, "utf8") <= maxBytes) return { content };
   const next = Object.entries(res.nextCursor ?? {}).map(([flag, value]) => `--${flag} ${value}`).join(" ");
   const nextHint = next ? `; next: ${next}` : "";
-  const notice = `\n\n[Output clamped at ${maxBytes} bytes${nextHint}; use a larger --max-chars or narrow the selection.]\n`;
+  const notice = `\n\n[Output clamped at ${maxBytes} bytes${nextHint}; narrow the selection or use a larger --max-chars.]\n`;
   const available = maxBytes - Buffer.byteLength(notice, "utf8");
   const heading = res.text.split("\n", 1)[0];
   if (available <= Buffer.byteLength(heading, "utf8")) {
-    throw new Error(`The ${maxBytes}-byte budget is too small for transcript Markdown metadata. Increase --max-chars or narrow the selection.`);
+    throw new Error(`The ${maxBytes}-byte budget is too small for transcript Markdown metadata. Narrow the selection or increase --max-chars.`);
   }
   return { content: utf8SliceToBytes(res.text, available).trimEnd() + notice };
 }
@@ -715,6 +723,15 @@ function parseOutputOptions(opts, { stepMode = false } = {}) {
 }
 
 const parseLastTurns = (opts) => parseNonNegInt(opts["last-turns"] ?? opts.last ?? opts.tail, "last-turns");
+
+const ANALYZE_ERROR_HINTS = new Map([
+  ["Analytical output exceeds 9,200-byte budget", "Project fewer fields or return counts; do not pipe analyze output."],
+  ["Analytical filter timeout after 5 seconds", "Simplify the filter."],
+  ["Analytical jq filter failed", "Check jq syntax and record schema; simplify the filter."],
+  ["Trusted jq 1.7/1.8 executable is not installed", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
+  ["Unsupported or unavailable jq version (requires 1.7.x or 1.8.x)", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
+  ["Normalized transcript exceeds 16 MiB cap", "If authorized, use bounded query ranges or projected step fields."]
+]);
 
 const ACCESS_POSITIONAL_FLAGS = {
   status: "status", off: "off", deny: "off", lock: "off",
@@ -871,12 +888,14 @@ const TRANSCRIPT_HANDLERS = {
 
   analyze(sub, rest) {
     pendingErrorGrantContext = null;
-    const failAnalyze = (reason) => { process.stderr.write(`[ACS_ANALYZE_ERROR] ${reason}; use query --summary / step --field or narrow expression\n`); process.exit(1); };
+    const failAnalyze = (reason, hint = "Stop and report the failure; do not bypass access or integrity checks.") => {
+      process.stderr.write(`[ACS_ANALYZE_ERROR] ${reason}; ${hint}\n`); process.exit(1);
+    };
     const parsed = parseAnalyzeArgs(rest);
     if (parsed.help) { printSubcommandHelp("analyze"); process.exit(0); }
-    if (parsed.error) failAnalyze(parsed.error);
+    if (parsed.error) failAnalyze(parsed.error, "Check analyze --help and correct the request; do not bypass expression restrictions.");
     const res = analyzeTranscript({ conversationId: parsed.target, expression: parsed.expression });
-    if (res.isError) failAnalyze(res.error);
+    if (res.isError) failAnalyze(res.error, ANALYZE_ERROR_HINTS.get(res.error));
     process.stdout.write(res.json);
   },
 

@@ -1,6 +1,6 @@
 # CLI & Hook Reference
 
-`Agy-Context-Saver` (`v2.2.3`) provides the `agy-context` CLI (`bin/agy-context.mjs`, installed to `~/.gemini/antigravity/bin/agy-context`) and the single global `agy-context-saver` `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), paired with **RTK (`>= 1.1.0`)** via the Narrow High-ROI Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`).
+`Agy-Context-Saver` (`v2.3.0`) provides the `agy-context` CLI (`bin/agy-context.mjs`, installed to `~/.gemini/antigravity/bin/agy-context`) and the single global `agy-context-saver` `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), paired with **RTK (`>= 1.1.0`)** via the Narrow High-ROI Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`).
 
 For a side-by-side comparison and workflow guide contrasting `agy-context transcript` with inspecting native Antigravity JSONL logs directly, see [Transcript CLI vs. Native Antigravity](transcript-cli.md).
 
@@ -152,6 +152,22 @@ agy-context transcript step 1139 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --field co
 agy-context transcript step 110..115 --field tool_args:CommandLine --tail 40
 agy-context transcript step 566 --field tool_args:CommandLine --line-start 1 --line-end 40
 agy-context transcript step --step 42 --full --out ./step-42.md
+```
+
+---
+
+## 4b. `agy-context transcript analyze`
+
+- **Usage:** `agy-context transcript analyze <id|current> (--jq '<expr>' | --jq64 <base64url>)`
+
+Runs a bounded `jq` filter locally over one authorized transcript record array when structured filtering, projection, counting, or cross-record joining is cheaper than fetching multiple steps. Requires an authorized in-session `PreToolUse` capability grant (no standalone ungranted invocation, no external pipes, redirects, or `--out`) and an optional trusted `jq` `1.7` or `1.8` installation (`--jq64` accepts an unpadded base64url-encoded UTF-8 expression for shell quoting).
+
+- **Limits & schema:** Source file and normalized record input are each capped at `16 MiB`; the complete output JSON envelope is capped at `9,200` bytes; filter execution times out after `5` seconds. Top-level thinking blocks are omitted, and output is not sanitized. Each normalized record includes `fileOrdinal` (zero-based physical row), `step_index` (may repeat or be `null`), `type`, `status`, and optional `source`, `created_at`, `content`, `tool_calls`, `truncated_fields`, `upstreamTruncated`, and `detectedError`. Success JSON returns `{ source, records, incompleteTrailingRecordOmitted, results }`. See `skills/context-governance/references/cli.md` for full guidance.
+- **Error handling:** Recoverable errors (9,200-byte output cap, invalid or timed-out filter, missing or unsupported `jq`, or 16 MiB normalized cap) suggest narrowing the filter or using bounded authorized `query`/`step` calls. Authorization denials, missing grants, and integrity failures stop without suggesting fallback reads.
+
+```bash
+agy-context transcript analyze current --jq 'length'
+agy-context transcript analyze 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --jq '[.[] | select(.status=="ERROR" or .detectedError==true) | {fileOrdinal,step_index}]'
 ```
 
 ---

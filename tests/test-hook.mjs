@@ -568,7 +568,7 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
       content: "[Message] sender=hint-parent priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nChild task"
     }) + "\n");
     const filters = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
-    const outputHint = "pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out";
+    const outputHint = "analyze has no pipes/redirects; keep read-only filter pipes <10 KiB inline; inspect authorized 10-45 KiB spills with read_file; narrow fields/ranges before --full/--out; list/health have no --out";
     for (const command of [
       "agy-context transcript list && echo done",
       `node -e "require('child_process').spawn('agy-context', ['transcript', 'health'])"`
@@ -3763,7 +3763,7 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
     ]) {
       const denied = replay(command);
       assert.equal(denied.decision, "deny", command);
-      for (const hint of ["no &&, ;, ||", "| tail -n +A | head -n N", "--field tool_args:<Key> --full --line-start N --line-end M"]) {
+      for (const hint of ["no &&, ;, ||", "analyze has no pipes/redirects", "narrow fields/ranges before --full/--out"]) {
         assert.ok(denied.reason.includes(hint), denied.reason);
       }
     }

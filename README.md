@@ -39,6 +39,14 @@ Google Antigravity stores conversation history as raw log files on disk without 
 For subcommand workflows, output budgets, and operational notes, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
 Step JSON line slicing supports content, thinking, and string-valued tool arguments selected by key.
 
+### Export a conversation
+
+Ask Antigravity to export the current conversation for review or handoff. `Agy-Context-Saver` saves an indexed local Markdown snapshot (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`) into `~/.gemini/transcripts` after user approval (creating that directory with mode `0700` on first approved use and never overwriting earlier snapshots) and returns the output path without loading the transcript body into model context. The default Context level (`--level 2`) includes dialogue, cleaned system messages, checkpoints, errors, and compact tool activity. Request conversation only (`--level 1`) or full recorded tool details (`--level 3`) when needed, and request recorded thinking (`--include-thinking`) separately. For external sharing, pass `--redact` and `--redact-paths` for best-effort secret and local-path redaction and review the exported file before sharing.
+
+```bash
+agy-context transcript export current --user-export --redact --redact-paths
+```
+
 ## Documentation
 
 Read the full documentation at [paragon-ux.github.io/Agy-Context-Saver](https://paragon-ux.github.io/Agy-Context-Saver/):

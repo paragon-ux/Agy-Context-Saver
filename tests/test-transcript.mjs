@@ -3146,6 +3146,7 @@ try {
       [["transcript", "query", "--help"], /--roles.*system.*generic/s, /--full-args/],
       [["transcript", "grep", "--help"], /--query/, /--include-tools/],
       [["transcript", "step", "--help"], /--line-start/, /--tail/],
+      [["transcript", "analyze", "--help"], /fileOrdinal/, /incompleteTrailingRecordOmitted/],
       [["transcript", "health", "--help"], /--json/, /agy-context transcript health/],
       [["transcript", "list", "--help"], /--lineage/, /--parent/],
       [["transcript", "export", "--help"], /--sanitized/, /--out/],
@@ -4850,6 +4851,8 @@ try {
         assert.equal(r.status, 1, `A01 invalid args must exit 1: ${bad.join(" ")}`);
         assert.equal(r.stdout, "");
         assert.match(r.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+        assert.match(r.stderr, /Check analyze --help/);
+        assert.doesNotMatch(r.stderr, /use query --summary/);
       }
       assert.equal(listGrants().length, 1, "Watchpoint 4: analyze parse errors must not touch sibling grants");
       assert.equal(runAnalyzeCli(["--help"], topEnv).status, 0);
@@ -4861,6 +4864,8 @@ try {
       assert.equal(noGrant.status, 1);
       assert.equal(noGrant.stdout, "");
       assert.match(noGrant.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+      assert.match(noGrant.stderr, /Stop and report the failure/);
+      assert.doesNotMatch(noGrant.stderr, /use query|projected step/);
       // Denial precedes source existence check
       const missingUnauth = runAnalyzeCli(["nonexistent-conv-xyz", "--jq", "length"], topEnv);
       assert.equal(missingUnauth.status, 1);
@@ -4950,6 +4955,8 @@ try {
           const r = runAnalyzeCli([aTarget, "--jq", badExpr], topEnv);
           assert.equal(r.status, 1, `A03 bad expr must reject: ${badExpr}`);
           assert.equal(r.stdout, "");
+          assert.match(r.stderr, /Check analyze --help/);
+          assert.doesNotMatch(r.stderr, /use query|projected step/);
         }
         // Child error after partial stdout must emit 0 stdout and never leak error string
         mintAnalyze(aTop, aTarget, '1, error("SECRET_ERR_TOKEN")');
@@ -4957,6 +4964,7 @@ try {
         assert.equal(partialErr.status, 1);
         assert.equal(partialErr.stdout, "");
         assert.doesNotMatch(partialErr.stderr, /SECRET_ERR_TOKEN/);
+        assert.match(partialErr.stderr, /Check jq syntax and record schema; simplify the filter\./);
 
         // A04: closed schema (no thinking/tokens/model), D1/D3, dup/null step_index, compact fallback, partial tail, capture integrity, 16 MiB+1
         mintAnalyze(aTop, aTarget, ".");
@@ -5010,6 +5018,8 @@ try {
           const r = runAnalyzeCli([cid, "--jq", "length"], topEnv);
           assert.equal(r.status, 1, `A04 invalid record fixture ${cid} must fail`);
           assert.equal(r.stdout, "");
+          assert.match(r.stderr, /Stop and report the failure/);
+          assert.doesNotMatch(r.stderr, /use query|projected step/);
           fs.rmSync(path.join(brainDir, cid), { recursive: true, force: true });
         }
 
@@ -5031,6 +5041,7 @@ try {
         const exactOver = runAnalyzeCli([aTarget, "--jq", overExpr], topEnv);
         assert.equal(exactOver.status, 1, "A05 9,201 B envelope must reject");
         assert.equal(exactOver.stdout, "");
+        assert.match(exactOver.stderr, /Project fewer fields or return counts; do not pipe analyze output\./);
         // Multi-value ordering + timeout enforcement
         mintAnalyze(aTop, aTarget, "1, 2, 3");
         const multiRes = runAnalyzeCli([aTarget, "--jq", "1, 2, 3"], topEnv);
