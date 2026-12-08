@@ -24,6 +24,7 @@ import {
   isProtectedBenchmarkPath,
   isProtectedBrainSubpath as isProtectedBrainSubpathShared,
   isProtectedGeminiConfigFile,
+  getUserExportFixedDir,
   releaseStateLocks,
   withStateLock,
   writeAtomicFile
@@ -168,11 +169,21 @@ export function resolveHookPath(p, cwd = "") {
 
 export const hasDotDotTraversal = (s) => Boolean(typeof s === "string" && /(?:^|[\/\\])\.\.(?:$|[\/\\])/.test(s));
 
+const IS_CI_FS = os.platform() === "win32" || os.platform() === "darwin";
+const normCi = (p) => (IS_CI_FS ? String(p || "").toLowerCase() : String(p || ""));
+const normSlashPath = (p) => normCi(p).replace(/\\/g, "/").replace(/\/+$/, "");
+
 export function expandLeadingTilde(p) {
   if (!p || typeof p !== "string") return "";
-  const t = p.trim();
-  if (t === "~") return getProfileHomeDir();
-  return /^~[/\\]/.test(t) ? path.join(getProfileHomeDir(), t.slice(2)) : t;
+  const t = p.trim(), home = getProfileHomeDir();
+  if (t === "~") return home;
+  if (/^~[/\\]/.test(t)) return path.join(home, t.slice(2));
+  const um = t.match(/^~([A-Za-z0-9._-]+)(?:[/\\](.*))?$/);
+  if (!um) return t;
+  let u = "";
+  try { u = os.userInfo().username || ""; } catch {}
+  const eq = (a, b) => Boolean(a && b) && normCi(a) === normCi(b);
+  return (eq(um[1], u) || eq(um[1], path.basename(home))) ? (um[2] ? path.join(home, um[2]) : home) : t;
 }
 
 export function cleanFileToken(p) {
@@ -206,9 +217,10 @@ export function getCallerLineage(convId, ctx = {}) {
   if (lineageMemo.has(key)) return lineageMemo.get(key);
   const session = convId && convId !== "global" ? getSessionState(convId) : null;
   const lineage = inspectConvLineageFromDisk(convId, getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }), session?.lineage);
+  const wsPath = [ctx.workspacePath, ctx.cwd].find((p) => typeof p === "string" && p && path.isAbsolute(p)) || "";
   if (session && ctx.toolName === "run_command" && ctx.convId === convId &&
-      (!isDeepStrictEqual(session.lineage, lineage) || Date.now() - session.lastSeenTime >= 240000)) {
-    updateSessionState(convId, (entry) => { entry.lineage = lineage; });
+      (!isDeepStrictEqual(session.lineage, lineage) || (wsPath && session.workspacePath !== wsPath) || Date.now() - session.lastSeenTime >= 240000)) {
+    updateSessionState(convId, (entry) => { entry.lineage = lineage; if (wsPath) entry.workspacePath = wsPath; });
   }
   lineageMemo.set(key, lineage);
   return lineage;
@@ -266,7 +278,7 @@ export function isProtectedInternalStatePath(rawPath, cwd = "") {
   return expandAndResolvePathVariants(rawPath, cwd).some(isProtectedInternalState);
 }
 
-export const CODE_FILE_ACCESS_RE = /\b(?:open|read|readFile|readFileSync|createReadStream|readdir|listdir|scandir|walk|glob|iglob|readlines|Path|subprocess|popen|system|exec|spawn|eval|require|import|from\s+\w+\s+import|__import__|fs\.|os\.|io\.|path\.)\b/i;
+export const CODE_FILE_ACCESS_RE = /\b(?:open|read|readFile|readFileSync|readTextFile|readTextFileSync|readDir|readDirSync|createReadStream|readdir|listdir|scandir|walk|glob|iglob|readlines|Path|subprocess|popen|system|exec|spawn|eval|require|import|from\s+\w+\s+import|__import__|fs\.|os\.|io\.|path\.|Bun\.file)\b/i;
 
 const AGY_GUARD_SOURCE_RE =
   /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:access-policy|path-guards|backoff)\.mjs)$/i;
@@ -362,6 +374,81 @@ export function isProtectedGovernanceDirPath(rawPath, cwd = "") {
   ));
 }
 
+export function expandLeadingHomePrefix(p) {
+  if (!p || typeof p !== "string") return "";
+  const t = expandLeadingTilde(p), m = t.match(/^(?:\$(?:HOME|\{HOME\})|\$env:(?:USERPROFILE|HOME)|%USERPROFILE%)(?:[/\\](.*))?$/i);
+  return m ? (m[1] ? path.join(getProfileHomeDir(), m[1]) : getProfileHomeDir()) : t;
+}
+
+function expandSimpleBraces(p) {
+  let list = [p];
+  for (let pass = 0; pass < 2 && list.length < 32; pass++) {
+    const next = [];
+    for (const s of list) {
+      const m = s.match(/\{([^{}]*,[^{}]*)\}/);
+      if (!m) { next.push(s); continue; }
+      for (const alt of m[1].split(",")) if (next.length < 32) next.push(s.slice(0, m.index) + alt + s.slice(m.index + m[0].length));
+    }
+    if (next.length === list.length && next.every((v, i) => v === list[i])) break;
+    list = next;
+  }
+  return list;
+}
+
+function globMatchesLiteral(pattern, literal) {
+  if (!/[*?[\]]/.test(pattern) || (literal.startsWith(".") && pattern[0] === "*")) return false;
+  try { return new RegExp(`^${pattern.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\[!/g, "[^").replace(/\*+/g, ".*").replace(/\?/g, ".")}$`, IS_CI_FS ? "i" : "").test(literal); }
+  catch { return false; }
+}
+
+export function isProtectedUserExportDirPath(rawPath, cwd = "", { includeAncestors = false } = {}) {
+  if (!rawPath || typeof rawPath !== "string") return false;
+  const fixed = getUserExportFixedDir(), roots = [...new Set([fixed, resolveRealOrAncestorPath(fixed)].filter(Boolean))];
+  return expandSimpleBraces(cleanFileToken(rawPath)).some((cand) =>
+    expandAndResolvePathVariants(expandLeadingHomePrefix(cand), cwd).some((v) =>
+      roots.some((r) => {
+        if (isContainedInDir(v, r) || (includeAncestors && isContainedInDir(r, v))) return true;
+        const base = path.dirname(path.dirname(r)), lit0 = path.basename(path.dirname(r)), lit1 = path.basename(r);
+        const rel = lit0 && lit1 && path.relative(normCi(base), normCi(v));
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+        const segs = rel.split(/[\\/]/).filter(Boolean);
+        const m0 = segs[0] && (normCi(segs[0]) === normCi(lit0) || globMatchesLiteral(segs[0], lit0));
+        return Boolean(m0 && ((segs.length === 1 && includeAncestors) || (segs.length >= 2 && (normCi(segs[1]) === normCi(lit1) || globMatchesLiteral(segs[1], lit1)))));
+      })
+    )
+  );
+}
+
+const CODE_USER_EXPORT_MUTATION_RE =
+  /\b(?:write|writeSync|writeFile|writeFileSync|writeTextFile|writeTextFileSync|write_text|write_bytes|writealltext|writeallbytes|writealllines|appendalltext|appendFile|appendFileSync|createWriteStream|openSync|unlink|unlinkSync|rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|mkdir|mkdirSync|mkdir_p|makedirs|rename|renameSync|renames|chmod|chmodSync|chown|chownSync|copyFile|copyFileSync|cp|cp_r|cpSync|symlink|symlinkSync|symlink_to|link|linkSync|hardlink_to|truncate|truncateSync|rmtree|remove|removeSync|removedirs|remove_tree|delete|shutil|set-content|add-content|out-file|clear-content|file_put_contents|new-item|remove-item|move-item|copy-item|rename-item|move|utime|utimes|utimesSync|touch|exec|execSync|spawn|spawnSync|subprocess|popen|system|eval|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|exportReadableTranscriptToDir)\b|\bos\.replace\b|\bf?open\s*\([^,)]+,(?:\s*mode\s*=\s*)?\s*['"][rbUt]*[wa+x]|\bf?open\s*\([^,)]+,\s*['"][><+]|\bmode\s*=\s*['"][rbUt]*[wa+x]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbUt]*[wa+x]|\.replace\s*\(\s*[^,)]+\s*\)/i;
+const CODE_DESTRUCTIVE_ANCESTOR_RE = /\b(?:rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|rmtree|unlink|unlinkSync|rename|renameSync|renames|move|remove|removeSync|removedirs|remove_tree|delete|remove-item|move-item|rename-item|del)\b|\bos\.replace\b/i;
+
+export function mentionsProtectedUserExportDir(text) {
+  if (!text || typeof text !== "string") return false;
+  const fixed = getUserExportFixedDir(), hay = normSlashPath(text);
+  return [fixed, resolveRealOrAncestorPath(fixed), "~/.gemini/transcripts", "/.gemini/transcripts"].filter(Boolean).some((n) => hay.includes(normSlashPath(n))) ||
+    (/\.gemini\b/i.test(text) && /\btranscripts\b/i.test(text));
+}
+
+export function hasCodeInterpreterUserExportMutation(text, cwd = "", { includeReads = false } = {}) {
+  if (!text || typeof text !== "string") return false;
+  const geminiDir = path.dirname(getUserExportFixedDir()), geminiReal = normSlashPath(resolveRealOrAncestorPath(geminiDir));
+  const cwdReal = cwd ? normSlashPath(resolveRealOrAncestorPath(cwd)) : "";
+  const inGemini = Boolean(cwdReal && (cwdReal === geminiReal || (isContainedInDir(cwd, geminiDir) && hasDotDotTraversal(text))));
+  const targetsExport = mentionsProtectedUserExportDir(text) || Boolean(cwd && isProtectedUserExportDirPath(cwd)) ||
+    (inGemini && /\btranscripts\b/i.test(text)) || /\bexportReadableTranscriptToDir\b/.test(text);
+  if (targetsExport && (CODE_USER_EXPORT_MUTATION_RE.test(text) || (includeReads && CODE_FILE_ACCESS_RE.test(text)))) return true;
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const targetsDotGemini = [...text.matchAll(/['"`]\.gemini\/?['"`]/g)].some((m) => {
+    const after = text.slice(m.index + m[0].length), before = text.slice(Math.max(0, m.index - 80), m.index);
+    return !/^\s*[+/]\s*['"`]/.test(after) && !(/^\s*,\s*['"`]/.test(after) && /\b(?:join|resolve)\s*\((?:[^()]|\([^()]*\))*$/i.test(before));
+  });
+  const targetsGeminiAnc = targetsDotGemini || new RegExp(`(?:${[geminiReal, normSlashPath(geminiDir), "~/.gemini", "/.gemini"].filter(Boolean).map(esc).join("|")})/?(?:['"\`\\s,)}\\]$]|$)`, IS_CI_FS ? "i" : "").test(normSlashPath(text));
+  const targetsCwdGemini = Boolean(cwdReal && ((cwdReal === geminiReal && /(?:['"`]\.\/?['"`]|\(\s*(?:process\.cwd|os\.getcwd|Deno\.cwd)\s*\(\s*\)\s*[,)])/.test(text)) || (path.posix.dirname(cwdReal) === geminiReal && /['"`]\.\.\/?['"`]/.test(text))));
+  if ((targetsGeminiAnc || targetsCwdGemini) && CODE_DESTRUCTIVE_ANCESTOR_RE.test(text)) return true;
+  return Boolean(includeReads && (targetsGeminiAnc || targetsCwdGemini || (cwdReal && cwdReal === geminiReal)) && /\b(?:walk|rglob|glob|iglob|readdir|readdirSync|readDir|readDirSync|listdir|scandir|opendir|recursive|Get-ChildItem)\b/i.test(text));
+}
+
 export function isProtectedBenchmarkFilePath(rawPath, cwd = "") {
   return expandAndResolvePathVariants(rawPath, cwd).some(isProtectedBenchmarkPath);
 }
@@ -454,12 +541,12 @@ function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
     const validRawRoots = getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }).filter((r) => {
       try { return fs.lstatSync(r).isDirectory(); } catch { return false; }
     });
+    const canonRoots = new Set(validRawRoots.map(realOrNull).filter(Boolean));
     const expected = path.join(convId, ownRelativePath);
     const normEff = path.normalize(effective);
-    const opRoot = [...validRawRoots, ...validRawRoots.map(realOrNull).filter(Boolean)]
-      .map((r) => path.normalize(r))
-      .find((r) => path.relative(r, normEff) === expected);
-    if (!opRoot || fs.lstatSync(opRoot).isSymbolicLink()) return {};
+    const suffix = path.sep + expected;
+    const opRoot = normEff.endsWith(suffix) ? normEff.slice(0, -suffix.length) : "";
+    if (!opRoot || !fs.lstatSync(opRoot).isDirectory() || !canonRoots.has(realOrNull(opRoot))) return {};
     const parts = expected.split(path.sep).filter(Boolean);
     let cur = opRoot;
     let st = null;
@@ -469,7 +556,6 @@ function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
       if (st.isSymbolicLink() || (i === parts.length - 1 ? !st.isFile() : !st.isDirectory())) return {};
     }
     const canonical = realOrNull(normEff);
-    const canonRoots = new Set(validRawRoots.map(realOrNull).filter(Boolean));
     const matches = canonical ? [...canonRoots].filter((root) => path.relative(root, canonical) === expected) : [];
     if (matches.length !== 1) return {};
     return st.nlink === 1 ? { validatedPath: canonical } : { multiplyLinked: true };

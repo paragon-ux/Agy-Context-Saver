@@ -115,7 +115,8 @@ On disk, native transcript logs are plain files readable by any subagent or `/sw
 `Agy-Context-Saver` pairs `PreToolUse` with two CLI subcommands to close that gap at the application layer:
 
 - **`access` (alias `policy`) and launch directives:** Parent sessions set cohort defaults (`open`, `allowlist`, `self-only`, `deny`), apply `--allow` / `--deny` rules with conversation UUIDs or `@roster*` prefix globs (such as `@reviewer-*`), or pin individual workers with a first-line `[agy-transcript-access: deny|self-only|allow]` directive in their launch brief. Rules resolve through a strict 5-tier precedence order (`1. Policy Owner`, `2. Explicit CLI --deny`, `3. Explicit CLI --allow`, `4. First-Line Launch Directive`, `5. Cohort Default Mode`). Parent policies expire automatically after a 1-hour default TTL, top-level `USER_INPUT` sessions bypass foreign child locks, and authorized restricted reads are verified via 10-second single-use capability grant files under `<stateDir>/grants/`.
-- **`export --sanitized` (alias `dump`):** Produces a Markdown or bounded JSON summary index for one session, a list of IDs, or a `--parent` cohort. The `--sanitized` flag is mandatory: exports omit raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded base64 media and token strings.
+- **`export --sanitized` (alias `dump`):** Produces a Markdown or bounded JSON summary index for one session, a list of IDs, or a `--parent` cohort. `--sanitized` omits raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded base64 media and token strings.
+- **`export --user-export [dir]` (user-only readable export):** Streams unclamped, human-readable Markdown (`<convId>.md` per session, mode `0600` on POSIX) into an already-existing user-created directory (never creating directories automatically), printing only a compact receipt to stdout (`level`, `levelName`, `exportedSteps`, `omittedSteps`, line count, and byte count) so exported logs never enter model context. Choose detail with `--level 1|2|3` (default `2`): Level `1` (`Conversation`) keeps dialogue turns and strips `USER_INPUT` XML boilerplate outside fenced code blocks (omitting `SYSTEM_MESSAGE`, so subagent transcripts drop their initial task brief); Level `2` (`Context`, default) adds system messages, checkpoints, error steps, and compact tool activity (`name` plus scrubbed `toolSummary`, no full arguments); Level `3` (`Full`) preserves every step type, raw `USER_INPUT` XML wrappers, full tool arguments, and tool outputs wrapped in dynamic outer code fences. `--include-thinking` toggles model thinking blocks independently across all three levels. The exporter balances CommonMark code fences and HTML comments per step (and inside thinking blocks) and encodes inline code spans using CommonMark delimiter padding so truncated diffs or backticks never swallow later headings. Inside Antigravity chat, `PreToolUse` pre-validates flags and targets before requiring `force_ask` user approval for verified top-level sessions, locks exports (bare `--user-export` or explicit path) to `<profileHome>/.gemini/transcripts`, binds effective export options to the single-use grant via `requestDigest`, enforces `<brainDir>` containment on `--file`, hard-denies child, subagent, swarm, and unverified sessions, hard-denies direct agent mutations against `<profileHome>/.gemini/transcripts`, and blocks restricted child sessions (`deny` and `self-only`) from reading `<profileHome>/.gemini/transcripts`. Standalone terminal runs write directly when no restrictive parent transcript policy or active launch-restricted child session is active (accepting bare `--user-export` for existing `~/.gemini/transcripts` or any safe existing directory via exact leading `~/`, local paths, or WSL UNC). `--out` continues to require literal paths without `~/` expansion and refuses `<profileHome>/.gemini/transcripts`.
 
 ```bash
 # Restrict workers to their own logs while allowing reviewer roles across the cohort
@@ -126,7 +127,16 @@ agy-context transcript access --status
 
 # Export a redacted summary index for an entire swarm cohort
 agy-context transcript export --parent <parent-uuid> --sanitized --out ./scratch/cohort-index.md
+
+# Export a readable Markdown snapshot (auto-creates ~/.gemini/transcripts on first approved export, never overwrites existing snapshots)
+agy-context transcript export current --user-export
+
+# Export full tool details with thinking, or redact secrets and local paths for sharing
+agy-context transcript export current --user-export --level 3 --include-thinking
+agy-context transcript export current --user-export --redact --redact-paths
 ```
+
+Each readable snapshot writes an indexed file (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`) with bolded header metadata (including the full `Source Log` path, resolved `Workspace` path, and compact-source warning when `transcript_full.jsonl` is absent), streams contained multi-chunk brain logs (`logs/chunks/`) when primary files are missing, warns on stderr if potential secrets appear when `--redact` is off, and lists any already-written files if a multi-session export fails mid-batch.
 
 See [Lifecycle governance](governance.md#parent-transcript-access-control) for the 5-tier precedence diagram and full access control rules.
 
