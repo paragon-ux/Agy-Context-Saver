@@ -6117,7 +6117,8 @@ try {
           const b2L2 = JSON.parse(runCli(["transcript", "export", b2Conv, "--user-export", b2Dir, "--level", "2", "--include-thinking", "--json"]).stdout);
           const b2L2Md = fs.readFileSync(b2L2.files[0].outputPath, "utf8");
           // F-12 bolded header + full Source Log + Workspace from session state
-          assert.ok(b2L2Md.includes(`- **Source Log:** \`${b2FullPath}\``), "F-12(a): full Source Log filepath");
+          const b2FullReal = realOrNull(b2FullPath) || b2FullPath;
+          assert.ok(b2L2Md.includes(`- **Source Log:** \`${b2FullReal}\``), "F-12(a): full Source Log filepath");
           assert.ok(b2L2Md.includes("- **Workspace:** `/ws/from-session-state`"), "F-12(c): Workspace from session state");
           assert.ok(b2L2Md.includes("- **Exported At:** ") && b2L2Md.includes("- **Detail Level:** 2 (Context)"));
           assert.ok(!b2L2Md.includes("- **Warning:** compact source"), "full log must not emit compact warning");
@@ -6217,9 +6218,9 @@ try {
           const redMd = fs.readFileSync(redJson.files[0].outputPath, "utf8");
           assert.ok(redMd.includes("- **Redaction:** secrets, paths"), "F-07: header discloses active redaction modes");
           assert.ok(redMd.includes("- **Workspace:** `<workspace>`"), "F-07: --redact-paths redacts Workspace header");
-          assert.ok(redMd.includes("- **Source Log:** `<home>/"), "F-07: --redact-paths redacts Source Log header");
+          assert.ok(redMd.includes(`- **Source Log:** \`<home>${path.sep}`), "F-07: --redact-paths redacts Source Log header");
           assert.ok(redMd.includes("<workspace>/src/a.mjs") && redMd.includes("<home>/notes.txt") && redMd.includes("<workspace>/err.log"), "F-07: workspace takes precedence over home");
-          for (const secret of ["tok_1234567890abcd", "sk-1234567890abcdef1234", "my_super_secret_value_12345", "supersecretpassword99", "AIzaSyA12345678901234567890", "ghp_123456789012345678901234567890123456", "AKIAIOSFODNN7EXAMPLE", "MIIEowIBAAKCAQEAtokenpayloadline1", fakeJwt, b3Ws, tempHome]) {
+          for (const secret of ["tok_1234567890abcd", "sk-1234567890abcdef1234", "my_super_secret_value_12345", "supersecretpassword99", "AIzaSyA12345678901234567890", "ghp_123456789012345678901234567890123456", "AKIAIOSFODNN7EXAMPLE", "MIIEowIBAAKCAQEAtokenpayloadline1", fakeJwt, b3Ws, tempHome, realOrNull(b3Ws), realOrNull(tempHome)].filter(Boolean)) {
             assert.ok(!redMd.includes(secret), `F-07: redacted export must not contain '${secret}'`);
           }
           // --redact/--redact-paths rejected without --user-export + grant digest mismatch rejects flipped --redact
@@ -6247,7 +6248,8 @@ try {
 
           const chSingle = JSON.parse(runCli(["transcript", "export", b3ChunkConv, "--user-export", b3Dir, "--level", "2", "--json"]).stdout);
           const chSingleMd = fs.readFileSync(chSingle.files[0].outputPath, "utf8");
-          assert.ok(chSingleMd.includes(`- **Source Log:** \`${chFullDir}\``), "F-11: Source Log reports chunk dir path");
+          const chFullReal = realOrNull(chFullDir) || chFullDir;
+          assert.ok(chSingleMd.includes(`- **Source Log:** \`${chFullReal}\``), "F-11: Source Log reports chunk dir path");
           assert.ok(!chSingleMd.includes("- **Warning:** compact source"), "F-11: transcript_full chunks must not emit compact warning");
           const [i0, i1, i2, i10] = ["CHUNK_0", "CHUNK_1", "CHUNK_2", "CHUNK_10"].map((m) => chSingleMd.indexOf(m));
           assert.ok(i0 > 0 && i0 < i1 && i1 < i2 && i2 < i10, `F-11: chunks must stream in numeric order (got ${[i0, i1, i2, i10]})`);
