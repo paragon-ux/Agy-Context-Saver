@@ -200,18 +200,20 @@ const SUBCOMMAND_HELP = {
     usage: "agy-context transcript analyze <id|current> --jq '<expr>'",
     body: [
       "  --jq <expr>    jq filter over one authorized record array (in-session only)",
-      "  --jq64 <expr>  Unpadded base64url UTF-8 alternative for shell quoting",
-      "  Optional trusted jq 1.7/1.8; 16 MiB source/normalized input, 9,200-byte envelope, 5 s timeout.",
-      "  No external pipes, redirects, or --out. Results are not sanitized; top-level thinking is omitted.",
-      "  Records: fileOrdinal (0-based physical row), step_index (may repeat/be null), type, status,",
-      "    optional source, created_at, content, tool_calls, truncated_fields, upstreamTruncated, detectedError.",
+      "  --jq64 <expr>  Unpadded base64url UTF-8 alternative (use for single quotes/complex escapes)",
+      "  Optional trusted jq 1.7/1.8; 16 MiB source/normalized input, 5 s timeout.",
+      "  Hard 9,200-byte output error (no truncation); omit raw content/tool_calls (use step for full text).",
+      "  No external pipes, redirects, --out, or \\(...) interpolation (use +/tostring); thinking omitted.",
+      "  Records: fileOrdinal (0-based row), step_index (may repeat/be null), type, status; optional fields",
+      "    (source, created_at, content, tool_calls, truncated_fields, upstreamTruncated, detectedError)",
+      "    may be absent/null (guard with // [] or // \"\" or ?). Results are not sanitized.",
       "  JSON: {source, records, incompleteTrailingRecordOmitted, results}; results holds jq outputs."
     ],
     examples: [
       "agy-context transcript analyze current --jq 'length'",
       "agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError)] | length'"
     ],
-    footer: "Project only needed fields or return counts. Check source and incompleteTrailingRecordOmitted.\nUse query for text and step for known fields."
+    footer: "Project only needed fields or return counts. Check source and incompleteTrailingRecordOmitted.\nUse query for text and step for full content/tool_calls."
   },
   health: {
     title: "transcript health (aliases: stats, info)",
@@ -725,12 +727,12 @@ function parseOutputOptions(opts, { stepMode = false } = {}) {
 const parseLastTurns = (opts) => parseNonNegInt(opts["last-turns"] ?? opts.last ?? opts.tail, "last-turns");
 
 const ANALYZE_ERROR_HINTS = new Map([
-  ["Analytical output exceeds 9,200-byte budget", "Project fewer fields or return counts; do not pipe analyze output."],
-  ["Analytical filter timeout after 5 seconds", "Simplify the filter."],
-  ["Analytical jq filter failed", "Check jq syntax and record schema; simplify the filter."],
-  ["Trusted jq 1.7/1.8 executable is not installed", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
-  ["Unsupported or unavailable jq version (requires 1.7.x or 1.8.x)", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
-  ["Normalized transcript exceeds 16 MiB cap", "If authorized, use bounded query ranges or projected step fields."]
+  ["BUDGET_EXCEEDED", "Project fewer fields or return counts; do not pipe analyze output."],
+  ["TIMEOUT", "Simplify the filter."],
+  ["JQ_FAILED", "Check jq syntax and record schema; simplify the filter."],
+  ["JQ_MISSING", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
+  ["JQ_UNSUPPORTED", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
+  ["SOURCE_CAP", "If authorized, use bounded query ranges or projected step fields."]
 ]);
 
 const ACCESS_POSITIONAL_FLAGS = {
@@ -895,7 +897,7 @@ const TRANSCRIPT_HANDLERS = {
     if (parsed.help) { printSubcommandHelp("analyze"); process.exit(0); }
     if (parsed.error) failAnalyze(parsed.error, "Check analyze --help and correct the request; do not bypass expression restrictions.");
     const res = analyzeTranscript({ conversationId: parsed.target, expression: parsed.expression });
-    if (res.isError) failAnalyze(res.error, ANALYZE_ERROR_HINTS.get(res.error));
+    if (res.isError) failAnalyze(res.error, ANALYZE_ERROR_HINTS.get(res.errorCode));
     process.stdout.write(res.json);
   },
 

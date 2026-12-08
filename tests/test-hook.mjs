@@ -6738,10 +6738,23 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     assert.equal(listZGrants()[0]?.targetConvId, zSelf);
     clearZGrants();
 
-    // Watchpoint 2: jq recursive descent '..' must NOT be blocked as path traversal
+    // Watchpoint 2: jq recursive descent '..' and safe quoted string literals (\\(, #, keywords) must allow
     const dotDotRes = runZ(zParent, `agy-context transcript analyze ${zTarget} --jq '[.. | numbers]'`);
     assert.equal(dotDotRes.decision, "allow", `Watchpoint 2: jq '..' must allow: ${dotDotRes.reason}`);
     clearZGrants();
+
+    for (const okCmd of [
+      `agy-context transcript analyze ${zTarget} --jq '[.[] | select((.content // "") | test("Traceback \\\\(most recent"; "i"))]'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\\\\\\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '[.[] | select((.content // "") | test("# Evidence Report|import|env|stderr|debug"))]'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\"env"'`,
+      `agy-context transcript analyze ${zTarget} --jq '[.[] | select((.content // "") | contains("$ENV"))]'`
+    ]) {
+      const okLit = runZ(zParent, okCmd);
+      assert.equal(okLit.decision, "allow", `A03 safe quoted literal must allow: ${okCmd} -> ${okLit.reason}`);
+      assert.equal(listZGrants().length, 1, `A03 safe quoted literal must mint 1 grant: ${okCmd}`);
+      clearZGrants();
+    }
 
     // A01/A03 negative grammar, pipes, redirects (including 2>/dev/null), wrappers, stream/stage, bad quoting, bad jq exprs -> ALL deny with 0 grants
     const badCmds = [
@@ -6767,6 +6780,12 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       `agy-context transcript analyze ${zTarget} --jq 'env'`,
       `agy-context transcript analyze ${zTarget} --jq '$ENV'`,
       `agy-context transcript analyze ${zTarget} --jq '"\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\\\\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '@uri "\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\"" + env'`,
+      `agy-context transcript analyze ${zTarget} --jq '"a"env"b"'`,
+      `agy-context transcript analyze ${zTarget} --jq '. # "ok"'`,
+      `agy-context transcript analyze ${zTarget} --jq '"unterminated'`,
       `agy-context transcript analyze ${zTarget} --jq 'import "m" as m; .'`,
       `agy-context transcript analyze ${zTarget} --jq '. # comment'`,
       `agy-context transcript analyze ${zTarget} --jq 'debug'`,

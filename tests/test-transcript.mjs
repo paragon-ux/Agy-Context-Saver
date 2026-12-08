@@ -3146,7 +3146,7 @@ try {
       [["transcript", "query", "--help"], /--roles.*system.*generic/s, /--full-args/],
       [["transcript", "grep", "--help"], /--query/, /--include-tools/],
       [["transcript", "step", "--help"], /--line-start/, /--tail/],
-      [["transcript", "analyze", "--help"], /fileOrdinal/, /incompleteTrailingRecordOmitted/],
+      [["transcript", "analyze", "--help"], /Hard 9,200-byte output error.*\\\(\.\.\.\).*\/\/ \[\]/s, /incompleteTrailingRecordOmitted/],
       [["transcript", "health", "--help"], /--json/, /agy-context transcript health/],
       [["transcript", "list", "--help"], /--lineage/, /--parent/],
       [["transcript", "export", "--help"], /--sanitized/, /--out/],
@@ -4951,12 +4951,24 @@ try {
         assert.equal(noHomeJq.status, 1, "A03 hostile HOME/.jq must not load");
         assert.equal(noHomeJq.stdout, "");
         assert.doesNotMatch(noHomeJq.stderr, /synth_home_leak|LEAKED|TOPSECRET/);
-        for (const badExpr of ["env", "$ENV", '"\\(env)"', 'import "x" as x; .', "import #c", '"x" | modulemeta', 'include "x"; .', "debug", "stderr", "halt_error(1)", "input_filename"]) {
+        for (const badExpr of ["env", "$ENV", '"\\(env)"', '"\\\\\\(env)"', '@uri "\\(env)"', '"\\"" + env', '"a"env"b"', '. # "ok"', '"unterminated', 'import "x" as x; .', "import #c", '"x" | modulemeta', 'include "x"; .', "debug", "stderr", "halt_error(1)", "input_filename"]) {
           const r = runAnalyzeCli([aTarget, "--jq", badExpr], topEnv);
           assert.equal(r.status, 1, `A03 bad expr must reject: ${badExpr}`);
           assert.equal(r.stdout, "");
           assert.match(r.stderr, /Check analyze --help/);
           assert.doesNotMatch(r.stderr, /use query|projected step/);
+        }
+        // Quoted search literals containing regex \\(, #, or disallowed keywords must be allowed
+        for (const safeLitExpr of [
+          '[.[] | select((.content // "") | test("Traceback \\\\(most recent"; "i"))] | length',
+          '"\\\\\\\\(env)"',
+          '[.[] | select((.content // "") | test("# Evidence Report|import|env|stderr|debug"))] | length',
+          '"\\"env"',
+          '[.[] | select((.content // "") | contains("$ENV"))] | length'
+        ]) {
+          mintAnalyze(aTop, aTarget, safeLitExpr);
+          const okLit = runAnalyzeCli([aTarget, "--jq", safeLitExpr], topEnv);
+          assert.equal(okLit.status, 0, `A03 safe quoted literal must allow (${safeLitExpr}): ${okLit.stderr}`);
         }
         // Child error after partial stdout must emit 0 stdout and never leak error string
         mintAnalyze(aTop, aTarget, '1, error("SECRET_ERR_TOKEN")');
@@ -4965,6 +4977,27 @@ try {
         assert.equal(partialErr.stdout, "");
         assert.doesNotMatch(partialErr.stderr, /SECRET_ERR_TOKEN/);
         assert.match(partialErr.stderr, /Check jq syntax and record schema; simplify the filter\./);
+        // Zero-leak safe classification of jq compile escape, null-field, string-split, and huge-stderr ENOBUFS errors
+        for (const [errExpr, expectRe] of [
+          ['"\\x27"', /invalid string escape; use --jq64/i],
+          ["null | to_entries[]", /runtime null error: guard optional fields/i],
+          ['null | test("a")', /runtime null error: guard optional fields/i],
+          ['null | split("\\n")', /runtime string error: guard optional text fields/i]
+        ]) {
+          mintAnalyze(aTop, aTarget, errExpr);
+          const er = runAnalyzeCli([aTarget, "--jq", errExpr], topEnv);
+          assert.equal(er.status, 1, `Expected jq failure for: ${errExpr}`);
+          assert.equal(er.stdout, "");
+          assert.match(er.stderr, expectRe, `Unexpected stderr for ${errExpr}: ${er.stderr}`);
+          assert.match(er.stderr, /Check jq syntax and record schema; simplify the filter\./);
+        }
+        const hugeErrExpr = 'error("SECRET_" + ("X" * 70000))';
+        mintAnalyze(aTop, aTarget, hugeErrExpr);
+        const hugeErr = runAnalyzeCli([aTarget, "--jq", hugeErrExpr], topEnv);
+        assert.equal(hugeErr.status, 1, "Huge jq stderr must fail as JQ_FAILED");
+        assert.equal(hugeErr.stdout, "");
+        assert.match(hugeErr.stderr, /Check jq syntax and record schema; simplify the filter\./);
+        assert.doesNotMatch(hugeErr.stderr, /hard limit|exceeds 65,536|SECRET_|XXXX/i);
 
         // A04: closed schema (no thinking/tokens/model), D1/D3, dup/null step_index, compact fallback, partial tail, capture integrity, 16 MiB+1
         mintAnalyze(aTop, aTarget, ".");
@@ -5041,7 +5074,15 @@ try {
         const exactOver = runAnalyzeCli([aTarget, "--jq", overExpr], topEnv);
         assert.equal(exactOver.status, 1, "A05 9,201 B envelope must reject");
         assert.equal(exactOver.stdout, "");
+        assert.match(exactOver.stderr, /Analytical output is 9,201 bytes \(hard limit 9,200 bytes\)/);
         assert.match(exactOver.stderr, /Project fewer fields or return counts; do not pipe analyze output\./);
+        const giantOutExpr = '"x" * 70000';
+        mintAnalyze(aTop, aTarget, giantOutExpr);
+        const giantOut = runAnalyzeCli([aTarget, "--jq", giantOutExpr], topEnv);
+        assert.equal(giantOut.status, 1, "A05 >64 KiB stdout must reject as BUDGET_EXCEEDED");
+        assert.equal(giantOut.stdout, "");
+        assert.match(giantOut.stderr, /Analytical output exceeds 65,536 bytes \(hard limit 9,200 bytes\)/);
+        assert.match(giantOut.stderr, /Project fewer fields or return counts; do not pipe analyze output\./);
         // Multi-value ordering + timeout enforcement
         mintAnalyze(aTop, aTarget, "1, 2, 3");
         const multiRes = runAnalyzeCli([aTarget, "--jq", "1, 2, 3"], topEnv);
