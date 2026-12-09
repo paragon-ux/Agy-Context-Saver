@@ -66,6 +66,14 @@ function runCli(args, env = testEnv) {
   });
 }
 
+function createPortableCohortBrain() {
+  const cohortHome = fs.mkdtempSync(path.join(os.tmpdir(), "acs-"));
+  // Keep the fixture representative even when the host uses a long temp path.
+  const standardBrain = path.join(realOrNull(cohortHome), ".gemini", "antigravity", "brain");
+  const cohortBrain = Buffer.byteLength(JSON.stringify(standardBrain)) <= 60 ? standardBrain : path.join(cohortHome, "brain");
+  return { cohortHome, cohortBrain, cohortEnv: { ...testEnv, AGY_BRAIN_DIR: cohortBrain } };
+}
+
 console.log("Running Agy-Context-Saver v2.0.0 Transcript Engine & CLI Tests...\n");
 
 try {
@@ -3732,11 +3740,7 @@ try {
     {
       const idFor = (index) => `a5ad4f36-b365-43fa-af25-${index.toString(16).padStart(12, "0")}`;
       const parentId = idFor(0);
-      const cohortHome = fs.mkdtempSync(path.join(os.tmpdir(), "acs-"));
-      // Keep the fixture representative even when the host uses a long temp path.
-      const standardBrain = path.join(realOrNull(cohortHome), ".gemini", "antigravity", "brain");
-      const cohortBrain = Buffer.byteLength(JSON.stringify(standardBrain)) <= 60 ? standardBrain : path.join(cohortHome, "brain");
-      const cohortEnv = { ...testEnv, AGY_BRAIN_DIR: cohortBrain };
+      const { cohortHome, cohortBrain, cohortEnv } = createPortableCohortBrain();
       const fixtures = new Map();
       const previousBrain = process.env.AGY_BRAIN_DIR;
       process.env.AGY_BRAIN_DIR = cohortBrain;
@@ -6513,8 +6517,8 @@ try {
   // 21. Benchmark-Mined CLI Upgrades & Cumulative Adversarial Edge Cases
   // ==========================================================================
   console.log("\n--- 21. Benchmark-Mined CLI Upgrades & Adversarial Regressions ---");
-  const writeSessionLogs = (id, compact, full = compact) => {
-    const dir = path.join(brainDir, id, ".system_generated", "logs");
+  const writeSessionLogs = (id, compact, full = compact, rootBrain = brainDir) => {
+    const dir = path.join(rootBrain, id, ".system_generated", "logs");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "transcript.jsonl"), compact.map((r) => (typeof r === "string" ? r : JSON.stringify(r))).join("\n") + "\n");
     if (full) fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), full.map((r) => (typeof r === "string" ? r : JSON.stringify(r))).join("\n") + "\n");
@@ -7064,39 +7068,48 @@ try {
         }
 
         // 22.7 25-child cohort scale safety + T-08 (D-09 clamp ceiling, D-10 --parent caveats, D-24 --kind all parity)
-        writeSessionLogs(s22CohortParent, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Cohort scale parent" }]);
-        for (const [ci, cid] of s22Children.entries()) {
-          const recs = [{ step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${s22CohortParent} priority=HIGH content=Child task brief for ${cid}` }];
-          if (ci < 5) {
-            recs.push({ step_index: 1, type: "CHECKPOINT", status: "DONE", content: "cp1" }, { step_index: 2, type: "CHECKPOINT", status: "DONE", content: "cp2" });
-            for (let e = 0; e < 10; e++) recs.push({ step_index: 3 + e, type: "GENERIC", status: "ERROR", content: `err${e}` });
+        const { cohortHome: s22CohortHome, cohortBrain: s22CohortBrain, cohortEnv: s22CohortEnv } = createPortableCohortBrain();
+        try {
+          writeSessionLogs(s22CohortParent, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Cohort scale parent" }], undefined, s22CohortBrain);
+          for (const [ci, cid] of s22Children.entries()) {
+            const recs = [{ step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${s22CohortParent} priority=HIGH content=Child task brief for ${cid}` }];
+            if (ci < 5) {
+              recs.push({ step_index: 1, type: "CHECKPOINT", status: "DONE", content: "cp1" }, { step_index: 2, type: "CHECKPOINT", status: "DONE", content: "cp2" });
+              for (let e = 0; e < 10; e++) recs.push({ step_index: 3 + e, type: "GENERIC", status: "ERROR", content: `err${e}` });
+            }
+            writeSessionLogs(cid, recs, undefined, s22CohortBrain);
           }
-          writeSessionLogs(cid, recs);
+          const scaleHealthJson = runCli(["transcript", "health", "--parent", s22CohortParent, "--json"], s22CohortEnv);
+          assert.equal(scaleHealthJson.status, 0, scaleHealthJson.stderr);
+          const scaleHealthBytes = Buffer.byteLength(scaleHealthJson.stdout, "utf8");
+          assert.ok(scaleHealthBytes < 10240, `25-child cohort health JSON must stay < 10,240 B inline (got ${scaleHealthBytes} B)`);
+          const shj = JSON.parse(scaleHealthJson.stdout);
+          assert.equal(shj.totals.errorCount, 50);
+          assert.equal(shj.totals.checkpointCount, 10);
+          const errSession = shj.sessions.find((s) => s.metrics.errorCount === 10);
+          assert.ok(errSession && !("errorSteps" in errSession.metrics) && !("checkpointSteps" in errSession.metrics));
+          const scaleHealthMd = runCli(["transcript", "health", "--parent", s22CohortParent], s22CohortEnv);
+          assert.equal(scaleHealthMd.status, 0, scaleHealthMd.stderr);
+          assert.match(scaleHealthMd.stdout, /\| Session \| Status \| Steps \| User \| Asst \| Tools \| Errors \| Violations \| Size \(KB\) \|/);
+          // D-10: verify --parent surfaces non-zero caveats in both Markdown and JSON
+          writeSessionLogs(s22BadLine0, ["{corrupt_line_0_not_json"], null, s22CohortBrain);
+          const parentListMd = runCli(["transcript", "list", "--parent", s22CohortParent, "--lineage"], s22CohortEnv);
+          assert.equal(parentListMd.status, 0, parentListMd.stderr);
+          assert.match(parentListMd.stdout, /prompt: Child task brief for/);
+          assert.match(parentListMd.stdout, /caveats:.*malformed/, "T-08 (D-10): --parent Markdown must surface non-zero caveats");
+          const parentListJson = JSON.parse(runCli(["transcript", "list", "--parent", s22CohortParent, "--json"], s22CohortEnv).stdout);
+          assert.equal(parentListJson.malformedSessionCount, 1, "T-08 (D-10): --parent JSON must surface non-zero malformedSessionCount");
+        } finally {
+          fs.rmSync(s22CohortHome, { recursive: true, force: true });
         }
-        const scaleHealthJson = runCli(["transcript", "health", "--parent", s22CohortParent, "--json"]);
-        assert.equal(scaleHealthJson.status, 0, scaleHealthJson.stderr);
-        assert.ok(Buffer.byteLength(scaleHealthJson.stdout, "utf8") < 10240);
-        const shj = JSON.parse(scaleHealthJson.stdout);
-        assert.equal(shj.totals.errorCount, 50);
-        assert.equal(shj.totals.checkpointCount, 10);
-        const errSession = shj.sessions.find((s) => s.metrics.errorCount === 10);
-        assert.ok(errSession && !("errorSteps" in errSession.metrics) && !("checkpointSteps" in errSession.metrics));
-        const scaleHealthMd = runCli(["transcript", "health", "--parent", s22CohortParent]);
-        assert.equal(scaleHealthMd.status, 0, scaleHealthMd.stderr);
-        assert.match(scaleHealthMd.stdout, /\| Session \| Status \| Steps \| User \| Asst \| Tools \| Errors \| Violations \| Size \(KB\) \|/);
-        const parentListMd = runCli(["transcript", "list", "--parent", s22CohortParent, "--lineage"]);
-        assert.equal(parentListMd.status, 0, parentListMd.stderr);
-        assert.match(parentListMd.stdout, /prompt: Child task brief for/);
-        assert.match(parentListMd.stdout, /caveats:.*malformed/, "T-08 (D-10): --parent Markdown must surface non-zero caveats");
-        const parentListJson = JSON.parse(runCli(["transcript", "list", "--parent", s22CohortParent, "--json"]).stdout);
-        assert.ok(parentListJson.malformedSessionCount >= 1, "T-08 (D-10): --parent JSON must surface non-zero malformedSessionCount");
         const listAllMd = runCli(["transcript", "list", "--kind", "all"]);
         const listAllJson = JSON.parse(runCli(["transcript", "list", "--kind", "all", "--json"]).stdout);
         assert.equal(listAllMd.stdout.includes("kind:"), false, "T-08 (D-24): --kind all Markdown must match JSON (no lineage)");
         assert.equal(listAllJson.includeLineage, undefined, "T-08 (D-24): --kind all JSON must omit includeLineage");
         const longQueryMd = runCli(["transcript", "list", "🚀".repeat(60), "--top-level", "--limit", "70"]);
         assert.equal(longQueryMd.status, 0, longQueryMd.stderr);
-        assert.ok(Buffer.byteLength(longQueryMd.stdout, "utf8") <= 9200, "T-08 (D-09): long-query list Markdown must stay <= 9,200 B");
+        const longQueryBytes = Buffer.byteLength(longQueryMd.stdout, "utf8");
+        assert.ok(longQueryBytes <= 9200, `T-08 (D-09): long-query list Markdown must stay <= 9,200 B (got ${longQueryBytes} B)`);
       } finally {
         fs.rmSync(s22UnclosedExportDir, { recursive: true, force: true });
         for (const c of [s22Comp55, s22XmlWrap, s22FullOnly, s22ProseTf, s22NullLine, s22EnvCross, s22ToolSec, s22KeyOrd, s22Unidx]) {
@@ -7105,7 +7118,7 @@ try {
       }
     } finally {
       if (canTestChmod000) { try { fs.chmodSync(unreadableFile, 0o600); } catch {} }
-      for (const c of [s22Caller, s22Trunc, s22Unknown, s22BodyTrunc, s22BadLine0, s22Edge, s22Secret, s22Skew, s22Unreadable, s22CohortParent, ...s22Children]) {
+      for (const c of [s22Caller, s22Trunc, s22Unknown, s22BodyTrunc, s22BadLine0, s22Edge, s22Secret, s22Skew, s22Unreadable]) {
         fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
       }
     }
