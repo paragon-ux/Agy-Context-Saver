@@ -77,7 +77,7 @@ In native Antigravity logs, `transcript.jsonl` cuts off oversized payloads and m
 
 ```bash
 # Scan every user prompt across a long session
-agy-context transcript query --id <conv-id> --roles user --summary --full
+agy-context transcript query --id <conv-id> --roles user --summary
 
 # Pull exact shell commands executed in a session
 agy-context transcript tools "run_command" <conv-id> --field tool_args:CommandLine --full-args
@@ -180,6 +180,23 @@ agy-context transcript step 12,18 --id <worker-id> --field content --head 40
 - **`step_index` vs. total log entries after compaction or forks:** `health` and `read` report the total number of logged entries in `transcript.jsonl`, whereas `--start` and `--end` filter by `step_index`. After a `/compact` or a forked conversation, `step_index` values can have gaps or start above zero. Use `--offset` and `--limit` to paginate by log ordinal, and check `outline` or `read --last-turns` to confirm active `step_index` bounds before slicing by range.
 - **Inline-safe pagination on large and batched `step` calls:** Because `step` defaults to the `9,200`-byte inline ceiling, single oversized steps stop on a line boundary with `next: --step <N> --field <F> --line-start <M>`, and multi-step batches pack whole steps up to `9.2 KB` and emit `next: --step <rest>` without triggering Antigravity's `~10 KiB` stdout spillover. When you need a full dump larger than `9.2 KB`, pass `--max-chars <N>`, `--full` with a read-only pipe (`| rg` / `| head`), or `--out <path>` (up to `512 KB`).
 - **Automatic `--id` binding inside vs. outside Antigravity:** Inside an Antigravity session, `PreToolUse` fills in `--id <callerConvId>` for session-specific reads in open and self-only modes when the target is omitted or `current`. In a standalone external terminal (outside `PreToolUse`), pass an explicit conversation UUID whenever two or more sessions were active within the last five minutes and both `ANTIGRAVITY_CONVERSATION_ID` and `GEMINI_CONVERSATION_ID` are unset (`agy-context` checks `ANTIGRAVITY_CONVERSATION_ID` first, falls back to `GEMINI_CONVERSATION_ID`, and fails closed if they conflict).
+
+---
+
+## Architecture Invariants and Module Boundary
+
+The Transcript CLI enforces eight design invariants across every subcommand (verified by `tests/test-transcript-architecture.mjs`):
+
+1. **Universal `9,200`-byte inline ceiling:** `read`, `query`, `query --summary`, `step` (single and batch, Markdown and JSON), `analyze`, and `export --sanitized` stay at or below `9,200` UTF-8 bytes by default so stdout stays beneath Antigravity's `~10 KiB` spillover cutoff. Deep opt-in (`--full`, `--max-chars`, or `--out`) expands up to `512 KB`.
+2. **Zero bare `--full` advertising:** CLI help and generated clamp or truncation footers direct callers to inline cursors (`--line-start`, `--step`, `--start`/`--end`, `--offset`), `--out <path>`, or piped `--full | rg/head/tail` rather than bare `--full`.
+3. **Uniform thinking exclusion by default:** `read`, `query` (both rendered output and pattern matching), `step --field all`, `analyze`, and `export --sanitized` omit model thinking blocks unless `--include-thinking` or `--field thinking` is passed.
+4. **Match-centered `query "<pattern>" --summary` with 1-to-1 `[L#]` parity:** Pattern summaries show the first matching line with its exact `step --field content` line number and `(+K more)` count, hydrate `truncated_fields` automatically in `auto` mode, and pack plain timeline summaries tightly (`80` content chars and `130` tool chars, fitting 60+ steps per `9.2 KB` page).
+5. **Line-aware `step` continuation and greedy batch packing:** Oversized multi-line fields stop on newline boundaries with `baseStart`-anchored `next: --step <N> --field <F> --line-start <M>` cursors (falling back to byte clamping without bogus `--line-start` hints on oversized single lines), batches pack whole steps greedily with `next: --step <rest>`, and recorded upstream spillover previews prepend `[Upstream note: ...]` above Markdown content.
+6. **Fail-closed `analyze` diagnostics:** `analyze --help` lists raw record types (`USER_INPUT|PLANNER_RESPONSE|GENERIC|SYSTEM_MESSAGE`) and regex performance guidance; disallowed interpolation, unterminated strings, and `#` comments return explicit errors; oversized output reports exact byte counts past `9,200` bytes; and timeouts suggest pre-filtering or `query`.
+7. **Self-sufficient help and strict CLI parsing:** All help topics fit within `105` columns, `transcript --help` exposes key `query`/`step`/`analyze` flags, `step --start <N> --end <M> <uuid>` binds the trailing UUID to `--id`, and `read --start`/`--end` fails closed unless `--outline` or `--summary` is set.
+8. **Clean module boundary for future extraction:** Transcript CLI code (`bin/agy-context.mjs` transcript subcommands plus `lib/transcript-core.mjs`, `lib/access-policy.mjs`, `lib/path-guards.mjs`, and `lib/backoff.mjs`) stays isolated from hook and installer modules (`scripts/hook/*` and `scripts/install-register.mjs`), importing only Node built-ins, sibling `lib/` helpers, and shared path/RTK helpers (`scripts/state-dir.mjs` and `scripts/provision-rtk.mjs`).
+
+Before cutting a release, verify live end-to-end transcript audits maintain zero stdout spills, zero bare `--full` invocations, zero hook denials, and compact inline byte delivery.
 
 ---
 
