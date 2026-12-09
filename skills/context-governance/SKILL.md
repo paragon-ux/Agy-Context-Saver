@@ -11,7 +11,7 @@ description: >-
 
 # Context Governance (`Agy-Context-Saver` + `RTK`)
 
-Follow the always-loaded `rules/AGENTS.md` for routine read choices, batched edits, Pure Yield, and transcript queries. Use this skill for the on-demand workflows below. Consult the linked references for flag details, hook exceptions, or worked examples.
+Follow always-loaded `rules/AGENTS.md` for routine reads, batched edits, Pure Yield, and transcript queries. Use this skill for the on-demand workflows below; see linked references for full flags and examples.
 
 ## Quick Reference (On-Demand Workflows)
 
@@ -26,7 +26,7 @@ Follow the always-loaded `rules/AGENTS.md` for routine read choices, batched edi
 
 ## Choosing a `--user-export` Detail Level
 
-Pick `--level` from what the user asks for (combine `--include-thinking` independently when the user asks for reasoning):
+Pick `--level` from the user's request (add `--include-thinking` when reasoning is requested):
 
 | User request | Flag | Contents |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ Pick `--level` from what the user asks for (combine `--include-thinking` indepen
 | "Export this session" / handoff | `--level 2` *(default)* | Dialogue plus cleaned system messages, checkpoints, error steps, and compact tool activity (`name` plus summary or safe metadata hint) |
 | "Export everything, including tool results" | `--level 3` | Full raw transcript with structured JSON tool blocks, fenced tool outputs, and intact `USER_INPUT` XML wrappers |
 
-Pass `--redact` and `--redact-paths` when the user asks to share an export externally (best-effort redaction; review before sharing). Note: Level 1 omits `SYSTEM_MESSAGE`, so subagent transcripts drop their initial task brief at Level 1. Use the default Level 2 to keep subagent task briefs.
+Pass `--redact` and `--redact-paths` before sharing externally (best-effort; review output). Level 1 omits `SYSTEM_MESSAGE` (dropping subagent task briefs); keep default Level 2 for subagents.
 
 ## Detailed References (Read Only If Needed)
 
