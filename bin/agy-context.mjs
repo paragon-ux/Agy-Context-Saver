@@ -69,10 +69,10 @@ Usage:
 Transcript Commands:
   transcript read [id]         Stream recent turns in Markdown/JSON (--last-turns, --offset)
   transcript query [pat] [id]  Search turns and tool calls (grep, search, find, tools)
-  transcript step <N|N..M>     Retrieve known fields or line slices for steps (--field, --tail)
+  transcript step <N|N..M>     Retrieve full-log fields/slices (--field, --head <N>, --tail <N>)
   transcript analyze <id>      Filter, project, count, or join one authorized transcript
-  transcript health [id]       Audit turns, transcript size, RTK, and polling (stats, info)
-  transcript list              List recent sessions with optional lineage (alias: ls)
+  transcript health [id]       Audit turns, step range, checkpoints, errors, RTK, polling (stats, info)
+  transcript list [pat]        Discover/search sessions (--top-level, --query, --lineage; alias: ls)
   transcript export [id]       Export sanitized index (--sanitized) or readable .md (--user-export)
   transcript access            Manage child transcript access policy (alias: policy)
 
@@ -121,10 +121,10 @@ const SUBCOMMAND_HELP = {
     body: [
       "  read [id]            Recent turns (--last-turns, --offset, --limit; 9.2 KB inline default)",
       "  query [pat] [id]     Search/timeline (--summary gives [L#] matches, --roles, --start/--end)",
-      "  step <N|N..M> [id]   9.2 KB inline step/slice (--field content|tool_calls|tool_args:<Key>, --tail)",
+      "  step <N|N..M> [id]   9.2 KB inline step (full log; --field, --tail <N>; omit bare --full)",
       "  analyze <id>         Local jq counts/joins (--jq/--jq64; 9.2 KB hard cap, no pipes)",
-      "  health [id]          Check turn counts, byte size, RTK, and polling (stats, info)",
-      "  list                 List recent conversations with optional lineage (alias: ls)",
+      "  health [id]          Turns, step range, checkpoints, errors, size, RTK, polling (stats, info)",
+      "  list [pat]           Search/list sessions (--top-level, --query, --has-children, --lineage)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
     ],
@@ -159,7 +159,7 @@ const SUBCOMMAND_HELP = {
     body: [
       "  --query <regex>        Case-insensitive regex or substring pattern (or positional #1)",
       "  --id <uuid>            Conversation UUID (or positional #2)",
-      "  --roles <csv>          Filter roles: user,assistant,subagent,tool,system,generic,error,all",
+      "  --roles <csv>          Filter: user,assistant,subagent,tool,system,generic,checkpoint,error,all",
       "  --mode <mode>          auto (default), compact, or full",
       "  --start <N> / --end <N> Inclusive step_index bounds",
       "  --last-turns <N>       Restrict search to last N turns (aliases: --last, --tail)",
@@ -175,7 +175,7 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript query --id <uuid> --roles error --summary",
       'agy-context transcript tools "run_command" --id <uuid> --field tool_args:CommandLine'
     ],
-    footer: "Note: --roles error matches ERROR status and non-zero exit headers (sets detectedError: true in JSON;\ncommands masked by '2>&1 || true' exit 0). Avoid full-session --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
+    footer: "Note: --roles error matches ERROR status, nonzero exits, and failed background task notices\n(sets detectedError: true in JSON; '2>&1 || true' exits 0). Avoid full-session --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
@@ -196,7 +196,7 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript step 42 --id <uuid> --field tool_args:Content --line-start 174 --line-end 230",
       "agy-context transcript step 42 --id <uuid> --field content --head 40"
     ],
-    footer: "Default 9.2 KB inline with line-aware next cursors; omit bare --full (use --out <path> or pipe --full).\nRecorded upstream spillover previews print '[Upstream note: ...]' above content (unrecoverable)."
+    footer: "Reads full transcript_full.jsonl (9.2 KB inline + line-aware next cursors); omit bare --full.\nPipe --full or use --out <path> for >10 KiB; upstream spillovers print '[Upstream note: ...]'."
   },
   analyze: {
     title: "transcript analyze",
@@ -237,15 +237,25 @@ const SUBCOMMAND_HELP = {
   },
   list: {
     title: "transcript list (alias: ls)",
-    usage: "agy-context transcript list [options]",
+    usage: "agy-context transcript list [<pattern>] [options]",
     body: [
-      "  --limit <N>            Maximum conversations to show (default: 10, or 50 w/ --parent)",
+      "  --query <regex>        Search conversations by phrase/regex (or pass as positional #1)",
+      "  --opening              With --query, match only each session's opening prompt/task brief",
+      "  --kind <kind>          Filter session kind: top-level | subagent | swarm | all",
+      "  --top-level            Shorthand for --kind top-level (top-level user sessions only)",
+      "  --has-children         Filter to sessions that spawned at least one child session",
       "  --parent <uuid>        Filter strictly to child sessions of a parent conversation",
-      "  --lineage              Include sessionKind, stepCount, parentConvId, and @rosterName",
+      "  --lineage              Include sessionKind, stepCount, firstStepIndex, parent, @roster, prompt",
+      "  --preview              Include openingPrompt snippet in --json output",
+      "  --limit <N>            Maximum conversations to show (default: 10, or 50 w/ --parent)",
       "  --json                 Emit structured JSON output"
     ],
-    examples: ["agy-context transcript list --limit 5", "agy-context transcript ls --parent current --lineage --json"],
-    footer: "For large cohorts, pipe --json to jq to select fields, filter sessions, or slice the conversations array."
+    examples: [
+      'agy-context transcript list "suggested fixes" --top-level --opening',
+      "agy-context transcript list --top-level --has-children --limit 10",
+      "agy-context transcript ls --parent current --lineage --json"
+    ],
+    footer: "Searches newest-first across all brain roots (opening prompt checked regardless of step_index)."
   },
   export: {
     title: "transcript export (alias: dump)",
@@ -390,7 +400,12 @@ function parseFlags(argv, spec) {
       let val = inlineVal;
       if (val === null) {
         if (isOpt) val = (i + 1 < argv.length && !argv[i + 1].startsWith("-")) ? argv[++i] : null;
-        else if (i + 1 >= argv.length) throw new Error(`Missing value for flag '--${key}'.`);
+        else if (i + 1 >= argv.length) {
+          const hint = (key === "tail" || key === "head" || key === "tail-lines" || key === "head-lines")
+            ? ` (pass a line count, e.g. '--${key} 40')`
+            : "";
+          throw new Error(`Missing value for flag '--${key}'${hint}.`);
+        }
         else val = argv[++i];
       }
       if (multiValues.has(key) || isOpt) (opts[key] ||= []).push(val);
@@ -945,31 +960,103 @@ const TRANSCRIPT_HANDLERS = {
   },
 
   async list(sub, rest) {
-    const { opts, positional } = parseTranscriptSubcommand(sub, rest, { booleans: ["json", "lineage"], values: ["limit", "parent"] });
+    const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
+      booleans: ["json", "lineage", "top-level", "has-children", "opening", "preview"],
+      values: ["limit", "parent", "query", "kind"]
+    });
+    if (opts.query === undefined && positional.length >= 1) opts.query = positional.shift();
     assertNoExtraPositionals(sub, positional);
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
+    if (opts["top-level"] && opts.kind && String(opts.kind).trim().toLowerCase() !== "top-level") {
+      throw new Error(`Conflicting flags: '--top-level' cannot be combined with '--kind ${opts.kind}'.`);
+    }
+    if (opts.opening && (opts.query === undefined || !String(opts.query).trim())) {
+      throw new Error("Flag '--opening' requires '--query <pattern>' (or a positional search pattern).");
+    }
+    const kind = opts["top-level"] ? "top-level" : opts.kind;
     const limit = parsePositiveInt(opts.limit, "limit") ?? (opts.parent !== undefined ? 50 : 10);
     pendingErrorGrantContext = null;
-    const listed = listTranscriptConversations({ limit, parentId: opts.parent, includeLineage: Boolean(opts.lineage) });
+    const listed = listTranscriptConversations({
+      limit,
+      parentId: opts.parent,
+      includeLineage: Boolean(opts.lineage),
+      query: opts.query,
+      kind,
+      hasChildren: Boolean(opts["has-children"]),
+      openingOnly: Boolean(opts.opening),
+      includePreview: Boolean(opts.preview)
+    });
     if (listed.isError) emitError(listed.text || listed.error, Boolean(opts.json));
+    const hasExtendedFilter = Boolean(listed.query || listed.kindFilter || listed.hasChildrenFilter);
     if (opts.json) {
       console.log(JSON.stringify({
         total: listed.total,
+        ...(hasExtendedFilter ? {
+          totalDiscovered: listed.totalDiscovered,
+          candidateCount: listed.candidateCount,
+          scannedCount: listed.scannedCount,
+          stoppedEarly: listed.stoppedEarly
+        } : {}),
         ...(listed.parentFilter ? { parentFilter: listed.parentFilter } : {}),
+        ...(listed.kindFilter ? { kindFilter: listed.kindFilter } : {}),
+        ...(listed.hasChildrenFilter ? { hasChildrenFilter: true } : {}),
+        ...(listed.query ? { query: listed.query, openingOnly: Boolean(listed.openingOnly) } : {}),
         ...(listed.includeLineage ? { includeLineage: true } : {}),
         conversations: listed.conversations
       }));
       return;
     }
     const dirLabel = listed.brainDirs.length === 1 ? listed.brainDirs[0] : listed.brainDirs.join(", ");
-    const parentLabel = listed.parentFilter ? ` [parent: ${listed.parentFilter}]` : "";
-    const lines = [`Recent Conversations (${listed.conversations.length} of ${listed.total} in ${dirLabel})${parentLabel}:`];
+    const filters = [];
+    if (listed.parentFilter) filters.push(`parent: ${listed.parentFilter}`);
+    if (listed.kindFilter) filters.push(`kind: ${listed.kindFilter}`);
+    if (listed.hasChildrenFilter) filters.push("has-children");
+    if (listed.query) filters.push(`query: "${listed.query}"${listed.openingOnly ? " (opening)" : ""}`);
+    const filterLabel = filters.length ? ` [${filters.join(", ")}]` : "";
+    const scanNote = hasExtendedFilter
+      ? (listed.stoppedEarly
+        ? ` (scanned ${listed.scannedCount} of ${listed.candidateCount} matching candidates, newest first; pass --limit N for more)`
+        : ` (scanned all ${listed.scannedCount} of ${listed.candidateCount} candidates across ${listed.totalDiscovered} sessions)`)
+      : "";
+    const lines = [`Recent Conversations (${listed.conversations.length} of ${listed.total} in ${dirLabel})${filterLabel}${scanNote}:`];
+    const maxBytes = INLINE_SAFE_CHARS - 120;
+    let usedBytes = Buffer.byteLength(lines[0], "utf8");
+    let shown = 0;
     for (const item of listed.conversations) {
-      lines.push(listed.includeLineage
-        ? `- ${item.conversationId} | kind: ${item.sessionKind} | steps: ${item.stepCount} | parent: ${item.parentConvId || "none"} | roster: ${item.rosterName ? `@${item.rosterName}` : "none"} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`
-        : `- ${item.conversationId} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`);
+      let line;
+      if (listed.includeLineage) {
+        const metaParts = [
+          `kind: ${item.sessionKind}`,
+          `steps: ${item.stepCount}${item.firstStepIndex > 0 ? ` (from #${item.firstStepIndex})` : ""}`,
+          ...(item.childCount ? [`children: ${item.childCount}`] : []),
+          ...(item.parentConvId || listed.parentFilter || opts.lineage ? [`parent: ${item.parentConvId || "none"}`] : []),
+          ...(item.rosterName || opts.lineage ? [`roster: ${item.rosterName ? `@${item.rosterName}` : "none"}`] : []),
+          `updated: ${item.updatedAt}`,
+          `${(item.bytes / 1024).toFixed(1)} KB`
+        ];
+        line = `- ${item.conversationId} | ${metaParts.join(" | ")}`;
+        if (item.matchPreview) {
+          const scopeTag = item.matchedIn === "opening" ? "opening" : `Step ${item.matchStep}`;
+          line += `\n  match [${scopeTag} | ${item.matchRole}]: ${item.matchPreview}`;
+        } else if (item.openingPrompt) {
+          line += `\n  prompt: ${item.openingPrompt}`;
+        }
+      } else {
+        line = `- ${item.conversationId} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`;
+      }
+      const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+      if (shown > 0 && usedBytes + lineBytes > maxBytes) {
+        lines.push(`... [Clamped at ~9 KB inline ceiling (showed ${shown} of ${listed.conversations.length}); narrow with --top-level / --query / --limit, or pipe --json to jq] ...`);
+        break;
+      }
+      lines.push(line);
+      usedBytes += lineBytes;
+      shown++;
+    }
+    if (listed.conversations.length === 0 && hasExtendedFilter) {
+      lines.push("No matching conversations found.");
     }
     console.log(lines.join("\n"));
   },

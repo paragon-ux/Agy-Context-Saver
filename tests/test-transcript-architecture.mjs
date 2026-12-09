@@ -63,7 +63,7 @@ try {
   const mintAnalyze = (expr) => assert.equal(policy.recordTranscriptHookGrant({ callerConvId: callerId, subcommand: "analyze", targetConvId: convId, mode: "open", requestDigest: policy.computeAnalyzeRequestDigest(expr) }), true);
   mintAnalyze('[.[] | select(.step_index == 4)]');
   mintAnalyze(".");
-  const helpSpecs = [["transcript", "--help"], ["transcript", "read", "--help"], ["transcript", "query", "--help"], ["transcript", "step", "--help"], ["transcript", "analyze", "--help"]];
+  const helpSpecs = [["transcript", "--help"], ["transcript", "read", "--help"], ["transcript", "query", "--help"], ["transcript", "step", "--help"], ["transcript", "analyze", "--help"], ["transcript", "list", "--help"]];
   const [readDef, qDef, qSumDef, stepSingle, stepBatch, expDef, stepDeep, stepJsonCli, stepOutCli, stepStartId, badReadStart, anSmall, anOver, ...helpRes] = await Promise.all([
     core.readTranscript({ conversationId: convId, lastTurns: 5 }),
     core.queryTranscript({ conversationId: convId, query: "big1_" }),

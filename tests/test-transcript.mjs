@@ -6491,6 +6491,167 @@ try {
     }
     console.log("✓ Section 20 (User-only full human-readable --user-export) verified");
   }
+
+  // ==========================================================================
+  // 21. Benchmark-Mined CLI Upgrades (list search/filter, range diagnostics,
+  //     SYSTEM_MESSAGE error detection, caller pointers, checkpoint role,
+  //     health structural bounds, duplicate step disclosure, PKCS#8 redaction)
+  // ==========================================================================
+  console.log("\n--- 21. Benchmark-Mined CLI Upgrades ---");
+  {
+    const mParent = "mine-parent-b05-0001";
+    const mChild = "mine-child-b05-0002";
+    const mOtherTop = "mine-other-top-0003";
+    const mAudit = "mine-audit-b03-0004";
+    const mExportDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mine-export-"));
+    try {
+      // Sparse/branched parent starting at step_index 31 with duplicate USER_INPUT at step_index 40
+      const pDir = path.join(brainDir, mParent, ".system_generated", "logs");
+      fs.mkdirSync(pDir, { recursive: true });
+      const pSteps = [
+        { step_index: 31, type: "USER_INPUT", status: "DONE", created_at: "2026-12-04T06:15:26Z", content: "<USER_REQUEST>\nreview your suggested fixes, and determine if it actually resolves the root cause.\n</USER_REQUEST>" },
+        { step_index: 32, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-04T06:15:30Z", content: "Checking the CLI." },
+        { step_index: 40, type: "USER_INPUT", status: "DONE", created_at: "2026-12-04T06:16:00Z", content: "First duplicate step 40" },
+        { step_index: 40, type: "USER_INPUT", status: "DONE", created_at: "2026-12-04T06:16:01Z", content: "Second duplicate step 40" }
+      ];
+      fs.writeFileSync(path.join(pDir, "transcript.jsonl"), pSteps.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      fs.writeFileSync(path.join(pDir, "transcript_full.jsonl"), pSteps.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+      const cDir = path.join(brainDir, mChild, ".system_generated", "logs");
+      fs.mkdirSync(cDir, { recursive: true });
+      const cSteps = [
+        { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T06:17:00Z sender=${mParent} priority=MESSAGE_PRIORITY_HIGH content=Audit child task brief\n</SYSTEM_MESSAGE>` },
+        { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "Completed child audit." }
+      ];
+      fs.writeFileSync(path.join(cDir, "transcript.jsonl"), cSteps.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+      const oDir = path.join(brainDir, mOtherTop, ".system_generated", "logs");
+      fs.mkdirSync(oDir, { recursive: true });
+      const oSteps = [
+        { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Unrelated top-level session" },
+        { step_index: 1, type: "GENERIC", status: "DONE", content: "Mentions review your suggested fixes only in body" }
+      ];
+      fs.writeFileSync(path.join(oDir, "transcript.jsonl"), oSteps.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+      // Audit transcript with checkpoint, parallel tool calls, GENERIC error, spilled non-zero exit, and SYSTEM_MESSAGE failed task + PKCS#8 key
+      const aDir = path.join(brainDir, mAudit, ".system_generated", "logs");
+      fs.mkdirSync(aDir, { recursive: true });
+      const pkcs8Key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDummyKeyBody==\n-----END PRIVATE KEY-----";
+      const aSteps = [
+        { step_index: 10, type: "USER_INPUT", status: "DONE", content: `Audit PKCS#8 secret:\n${pkcs8Key}` },
+        { step_index: 11, type: "CHECKPOINT", status: "DONE", content: "# Resuming from a compaction" },
+        {
+          step_index: 12,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "read_file", args: { Path: "a.js" } },
+            { name: "run_command", args: { CommandLine: "rg missing" } }
+          ]
+        },
+        { step_index: 13, type: "GENERIC", status: "DONE", content: "Showing lines 1-10 of 10" },
+        { step_index: 14, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nNo output from the command." },
+        { step_index: 15, type: "GENERIC", status: "DONE", content: "The tool's output was truncated due to being too long. You can find the full output at file:///tmp/out.txt\nHere is a preview:\nCommand exited with code 2.\n\nCommand output:\nfatal boom" },
+        { step_index: 16, type: "SYSTEM_MESSAGE", status: "DONE", content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T03:14:36Z sender=${mAudit}/task-9 priority=MESSAGE_PRIORITY_HIGH content=Task id "${mAudit}/task-9" finished with result:\nCommand exited with code 1.\n\nCommand output:\nAssertionError\n</SYSTEM_MESSAGE>` },
+        { step_index: 17, type: "SYSTEM_MESSAGE", status: "DONE", content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T03:15:00Z sender=${mAudit}/task-10 priority=MESSAGE_PRIORITY_HIGH content=Task id "${mAudit}/task-10" finished with result:\nCommand exited with code 0.\n\nCommand output:\nAll passed\n</SYSTEM_MESSAGE>` }
+      ];
+      fs.writeFileSync(path.join(aDir, "transcript.jsonl"), aSteps.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      fs.writeFileSync(path.join(aDir, "transcript_full.jsonl"), aSteps.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+      // 21.1 list cross-session opening search (--top-level --opening) finds sparse step_index 31 session and skips body-only matches
+      const listOpen = runCli(["transcript", "list", "review your suggested fixes", "--top-level", "--opening", "--json"]);
+      assert.equal(listOpen.status, 0, listOpen.stderr);
+      const listOpenJson = JSON.parse(listOpen.stdout);
+      assert.equal(listOpenJson.total, 1, `Expected only opening match (got ${JSON.stringify(listOpenJson)})`);
+      assert.equal(listOpenJson.conversations[0].conversationId, mParent);
+      assert.equal(listOpenJson.conversations[0].firstStepIndex, 31);
+      assert.equal(listOpenJson.conversations[0].childCount, 1);
+      assert.equal(listOpenJson.conversations[0].matchedIn, "opening");
+      assert.equal(listOpenJson.stoppedEarly, false);
+
+      // Body search (without --opening) finds both mParent (opening) and mOtherTop (body)
+      const listBody = runCli(["transcript", "list", "--query", "review your suggested fixes", "--top-level", "--json"]);
+      assert.equal(listBody.status, 0, listBody.stderr);
+      const listBodyIds = JSON.parse(listBody.stdout).conversations.map((c) => c.conversationId);
+      assert.ok(listBodyIds.includes(mParent) && listBodyIds.includes(mOtherTop), "Full list --query must find both opening and body matches");
+
+      // --has-children finds mParent and excludes childless mOtherTop
+      const listHasKids = runCli(["transcript", "list", "--top-level", "--has-children", "--json"]);
+      assert.equal(listHasKids.status, 0, listHasKids.stderr);
+      const kidsIds = JSON.parse(listHasKids.stdout).conversations.map((c) => c.conversationId);
+      assert.ok(kidsIds.includes(mParent) && !kidsIds.includes(mOtherTop), "--has-children must filter strictly to parents with children");
+
+      // Invalid list flag combinations fail closed
+      assert.notEqual(runCli(["transcript", "list", "--opening"]).status, 0, "--opening without query must fail");
+      assert.notEqual(runCli(["transcript", "list", "--top-level", "--kind", "subagent"]).status, 0, "conflicting --top-level and --kind must fail");
+      assert.notEqual(runCli(["transcript", "list", "--kind", "bogus"]).status, 0, "invalid --kind must fail");
+
+      // 21.2 Out-of-range query & missing step diagnostics on sparse transcript
+      const emptyRange = runCli(["transcript", "query", "review your suggested fixes", "--id", mParent, "--roles", "user", "--start", "0", "--end", "3", "--summary"]);
+      assert.equal(emptyRange.status, 0, emptyRange.stderr);
+      assert.match(emptyRange.stdout, /range: 0\.\.3/, "Empty range query must state requested range");
+      assert.match(emptyRange.stdout, /transcript spans step_index 31\.\.40 \(4 records; 0 records in requested range\)/);
+      const missingOut = runCli(["transcript", "step", "0", mParent]);
+      assert.notEqual(missingOut.status, 0);
+      assert.match(missingOut.stderr, /available step_index range: 31\.\.40, 4 records/);
+      const missingGap = runCli(["transcript", "step", "35", mParent]);
+      assert.notEqual(missingGap.status, 0);
+      assert.match(missingGap.stderr, /step gap within available range 31\.\.40, 4 records/);
+
+      // 21.3 Duplicate step_index disclosure in query header & JSON without breaking dedup matchedCount
+      const dupDisc = runCli(["transcript", "query", "", "--id", mParent, "--roles", "user", "--summary"]);
+      assert.equal(dupDisc.status, 0, dupDisc.stderr);
+      assert.match(dupDisc.stdout, /Matched Steps: 2 \(showing 2 in compact summary mode; 1 duplicate step_index collapsed: \[40\]\)/);
+
+      // 21.4 SYSTEM_MESSAGE failed task + spilled non-zero exit + caller pointer + checkpoint role + enriched health
+      const errSummary = runCli(["transcript", "query", "--id", mAudit, "--roles", "error", "--summary"]);
+      assert.equal(errSummary.status, 0, errSummary.stderr);
+      assert.match(errSummary.stdout, /Matched Steps: 3\b/);
+      assert.match(errSummary.stdout, /Step 14 \| GENERIC\]\*\* \[ERROR\] \[caller: Step 12 \(2 calls\)\]/);
+      assert.match(errSummary.stdout, /Step 15 \| GENERIC\]\*\* \[ERROR\] \[caller: Step 12 \(2 calls\)\]/);
+      assert.match(errSummary.stdout, /Step 16 \| SYSTEM_MESSAGE\]\*\* \[ERROR\]/);
+      assert.equal(errSummary.stdout.includes("Step 17"), false, "Passing SYSTEM_MESSAGE task (exit 0) must not match --roles error");
+
+      const cpSummary = runCli(["transcript", "query", "--id", mAudit, "--roles", "checkpoint", "--summary"]);
+      assert.equal(cpSummary.status, 0, cpSummary.stderr);
+      assert.match(cpSummary.stdout, /Matched Steps: 1\b[\s\S]*Step 11 \| CHECKPOINT/);
+
+      const stepCaller = runCli(["transcript", "step", "14", mAudit]);
+      assert.equal(stepCaller.status, 0, stepCaller.stderr);
+      assert.match(stepCaller.stdout, /\[Preceding tool turn: Step 12 \(2 tool calls\)\]/);
+      const stepCallerJson = JSON.parse(runCli(["transcript", "step", "14", mAudit, "--json"]).stdout);
+      assert.equal(stepCallerJson.precedingToolStep, 12);
+      assert.equal(stepCallerJson.precedingToolCount, 2);
+
+      const hAudit = await checkContextHealth({ conversationId: mAudit });
+      assert.equal(hAudit.metrics.firstStepIndex, 10);
+      assert.equal(hAudit.metrics.lastStepIndex, 17);
+      assert.equal(hAudit.metrics.checkpointCount, 1);
+      assert.deepEqual(hAudit.metrics.checkpointSteps, [11]);
+      assert.equal(hAudit.metrics.errorCount, 3);
+      assert.deepEqual(hAudit.metrics.errorSteps, [14, 15, 16]);
+      assert.match(hAudit.reportText, /Step Index Range: 10\.\.17 \(Checkpoints: 1 \[11\]; Errors: 3 \[14, 15, 16\]\)/);
+
+      // 21.5 QUAL-F01: Unprefixed PKCS#8 BEGIN PRIVATE KEY detected & redacted by --user-export
+      const warnExp = runCli(["transcript", "export", mAudit, "--user-export", mExportDir, "--level", "1"]);
+      assert.equal(warnExp.status, 0, warnExp.stderr);
+      assert.match(warnExp.stderr, /\[WARN\].*Potential credentials or secrets/i, "Unredacted PKCS#8 private key must emit secret warning");
+      const redExp = runCli(["transcript", "export", mAudit, "--user-export", mExportDir, "--level", "1", "--redact", "--json"]);
+      assert.equal(redExp.status, 0, redExp.stderr);
+      const redMd = fs.readFileSync(JSON.parse(redExp.stdout).files[0].outputPath, "utf8");
+      assert.equal(redMd.includes("DummyKeyBody"), false, "QUAL-F01: --redact must redact unprefixed PKCS#8 BEGIN PRIVATE KEY");
+      assert.match(redMd, /\[REDACTED\]/);
+
+      // 21.6 Missing value for --tail includes line-count hint
+      const badTail = runCli(["transcript", "step", "14", mAudit, "--tail"]);
+      assert.notEqual(badTail.status, 0);
+      assert.match(badTail.stderr, /Missing value for flag '--tail' \(pass a line count, e\.g\. '--tail 40'\)/);
+    } finally {
+      fs.rmSync(mExportDir, { recursive: true, force: true });
+      for (const c of [mParent, mChild, mOtherTop, mAudit]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+    }
+    console.log("✓ Section 21 (Benchmark-mined list search, range diagnostics, error parity, callers, health bounds & PKCS#8 redaction) verified");
+  }
 } finally {
   fs.rmSync(tempHome, { recursive: true, force: true });
 }

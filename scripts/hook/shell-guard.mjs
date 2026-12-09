@@ -1364,7 +1364,7 @@ const TRANSCRIPT_VALUE_FLAGS = {
   query: new Set(["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"]),
   step: new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]),
   health: new Set(["id", "parent", "file"]),
-  list: new Set(["limit", "parent"]),
+  list: new Set(["limit", "parent", "query", "kind"]),
   export: new Set(["id", "parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file", "user-export"])
 };
 const USER_EXPORT_ALLOWED_FLAGS = wordSet("id parent start end limit file user-export level include-thinking redact redact-paths json");
@@ -1473,6 +1473,8 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
   } else if (sub === "step") {
     if (opts.step === undefined && opts.start === undefined && opts.end === undefined && pos.length) opts.step = pos.shift().value;
     if (opts.id === undefined && pos.length) idValues.push(takePosId());
+  } else if (sub === "list" || sub === "ls") {
+    if (opts.query === undefined && pos.length) opts.query = pos.shift().value;
   } else if (["read", "outline", "summary", "health", "stats", "info", "export", "dump"].includes(sub)) {
     const canTakeId = !isMultiCapable || (opts.parent === undefined && opts.file === undefined);
     if (opts.id === undefined && canTakeId && pos.length) {

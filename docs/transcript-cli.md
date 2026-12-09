@@ -29,16 +29,20 @@ Google Antigravity stores conversation history as raw JSON Lines files (`.system
 
 Antigravity stores transcripts across separate brain roots depending on whether a session ran in Antigravity Desktop (`~/.gemini/antigravity/brain`), the Antigravity CLI (`~/.gemini/antigravity-cli/brain`), or Antigravity IDE (`~/.gemini/antigravity-ide/brain`). Locating a prior conversation or tracing a 12-worker `/swarm` cohort by hand means checking each directory and grepping for spawned conversation IDs.
 
-`agy-context transcript list` (alias `ls`) scans all available brain roots, sorts sessions by modification time, and adds lineage metadata with `--lineage`:
+`agy-context transcript list` (alias `ls`) scans all available brain roots newest-first, supports cross-session search and filtering, and adds lineage metadata with `--lineage`:
 
-- `sessionKind`: distinguishes `top-level` user sessions from spawned `swarm` or subagent workers.
-- `stepCount`: reports logged steps alongside file size and last-modified timestamp.
-- `parentConvId` and `@rosterName`: links each child session back to its coordinator and roster label.
+- `<pattern>` or `--query <regex>`: searches across conversations using ACS's linear-time matcher, checking each session's opening prompt regardless of `step_index` (pass `--opening` to restrict matching strictly to opening requests or task briefs).
+- `--kind <top-level|subagent|swarm|all>` and `--top-level`: filters by session kind without dumping and post-filtering hundreds of records.
+- `--has-children` and `childCount`: identifies parent sessions that spawned child workers and reports how many children each session owns.
+- `sessionKind`, `stepCount`, `firstStepIndex`, `parentConvId`, `@rosterName`, and `openingPrompt`: exposes session structure and opening prompt previews in one call.
 - `--parent <uuid>`: restricts results strictly to the children of a given parent session (up to 50 entries by default instead of 10).
 
 ```bash
-# Find recent top-level sessions and their spawned workers
-agy-context transcript list --lineage --limit 15
+# Find the recent top-level session whose opening prompt matches a phrase
+agy-context transcript list "suggested fixes" --top-level --opening
+
+# Find recent top-level sessions that spawned child workers
+agy-context transcript list --top-level --has-children --limit 10
 
 # List every worker belonging to one coordinator session as JSON
 agy-context transcript ls --parent <parent-uuid> --lineage --json
@@ -74,8 +78,8 @@ In native Antigravity logs, `transcript.jsonl` cuts off oversized payloads and m
 `query` (aliases: `grep`, `search`, `find`, `tools`, `outline`, `summary`) and `step` handle both files automatically:
 
 - **Single-pass full retrieval (`query --mode auto`):** `query` streams `transcript.jsonl` through a fixed-size ring buffer, tracks matched cut-off step indices, and makes one streaming pass over `transcript_full.jsonl` to pull full records. When you pass a `<pattern>` with `--summary`, each matched bullet shows the first matching line alongside its exact `[L#]` `step --field content` line number and `(+K more)` count, centering long lines and matching `[tools: ...]` arguments. Plain timeline `--summary` calls pack tightly (`80` content characters and `130` tool characters) so 60+ steps fit in one `9.2 KB` page.
-- **Role and range filtering:** Narrow matches with `--roles` (`user`, `assistant`, `subagent`, `tool`, `system`, `generic`, `error`, `all`), `--start` / `--end` `step_index` bounds, `--last-turns <N>`, and `--include-tools` / `--include-thinking` (thinking blocks are excluded from both output and pattern matching unless `--include-thinking` is passed).
-- **Batch step extraction (`step`):** Pass a single index (`42`), a comma-separated list (`10,12,15`), a range (`110..115` or `110-115`), or `--start <N> --end <M> <conv-id>` to read untruncated data from `transcript_full.jsonl` within the `9,200`-byte inline ceiling. Select only the field you need with `--field` (`content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`, which omits thinking unless `--include-thinking` is set) and slice long payloads with `--head`, `--tail`, or `--line-start` / `--line-end`. Oversized multi-line fields stop on a line boundary with `next: --step <N> --field <F> --line-start <M>`, batches pack whole steps greedily with `next: --step <rest>`, and recorded Antigravity spillover previews prepend an `[Upstream note: ...]` banner so callers do not re-fetch historical truncations. In `--json` mode, selected fields emit only `data` (`steps[].data` in batch mode) without duplicating full raw step objects.
+- **Role and range filtering:** Narrow matches with `--roles` (`user`, `assistant`, `subagent`, `tool`, `system`, `generic`, `checkpoint`, `error`, `all`), `--start` / `--end` `step_index` bounds, `--last-turns <N>`, and `--include-tools` / `--include-thinking` (thinking blocks are excluded from both output and pattern matching unless `--include-thinking` is passed). `--roles error` covers `status: "ERROR"`, nonzero command exits (including spilled previews and failed background-task `SYSTEM_MESSAGE` completions), and step/tool execution errors, annotating `GENERIC` error summaries with `[caller: Step P ...]` so you can jump directly to the triggering assistant turn. Empty range-bounded queries report the transcript's actual available `step_index` span, and collapsed duplicate `step_index` records are disclosed in the query header.
+- **Batch step extraction (`step`):** Pass a single index (`42`), a comma-separated list (`10,12,15`), a range (`110..115` or `110-115`), or `--start <N> --end <M> <conv-id>` to read untruncated data from `transcript_full.jsonl` within the `9,200`-byte inline ceiling (no `--full` required to access `transcript_full.jsonl`). Select only the field you need with `--field` (`content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`, which omits thinking unless `--include-thinking` is set and includes `[Preceding tool turn: Step P ...]` on `GENERIC` steps) and slice long payloads with `--head <N>`, `--tail <N>`, or `--line-start <N>` / `--line-end <N>`. Missing-step errors report the transcript's available `step_index` range (distinguishing out-of-range indices from interior step gaps). Oversized multi-line fields stop on a line boundary with `next: --step <N> --field <F> --line-start <M>`, batches pack whole steps greedily with `next: --step <rest>`, and recorded Antigravity spillover previews prepend an `[Upstream note: ...]` banner so callers do not re-fetch historical truncations. In `--json` mode, selected fields emit only `data` (`steps[].data` in batch mode) without duplicating full raw step objects.
 
 ```bash
 # Find matching lines with exact step --field content line numbers
@@ -111,7 +115,7 @@ Native Antigravity logs store raw events without summarizing session health. Che
 
 `agy-context transcript health` (aliases: `stats`, `info`) streams one or more transcripts and reports:
 
-- Step count, user turns, model turns, tool call count, total bytes, and corrupt JSONL line count.
+- Step count, user turns, model turns, tool call count, total bytes, corrupt JSONL line count, `step_index` range (`firstStepIndex..lastStepIndex`), compaction checkpoints (`checkpointCount` and `checkpointSteps`), and detected error steps (`errorCount` and `errorSteps`).
 - Detected host RTK binary path and version.
 - Backoff-aware polling violations across background tasks and direct subagents, rolled up into `HEALTHY`, `WARNING` (more than 40 user turns or 1 to 3 polling violations), or `CRITICAL` (more than 3 polling violations).
 

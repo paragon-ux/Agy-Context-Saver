@@ -7659,6 +7659,46 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
   console.log("✓ Group AA: User-only full readable --user-export hook governance verified");
 }
 
+// ============================================================================
+// Group AB: Benchmark-Mined list Search/Filter Flag & Positional Governance
+// ============================================================================
+{
+  const abParent = "conv-ab-parent-001";
+  const abChild = "conv-ab-child-002";
+  const abBrain = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain");
+  const writeAb = (id, lines) => {
+    const dir = path.join(abBrain, id, ".system_generated", "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "transcript.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  };
+  writeAb(abParent, [{ step_index: 0, type: "USER_INPUT", content: "Top-level list search test" }]);
+  writeAb(abChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-09T00:00:00Z sender=${abParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nRestricted worker` }]);
+  try {
+    for (const okCmd of [
+      `agy-context transcript list "suggested fixes" --top-level --opening`,
+      `agy-context transcript list --query "suggested fixes" --kind top-level --has-children --preview --json`,
+      `agy-context transcript ls "root cause" --top-level --limit 5 | head -n 20`
+    ]) {
+      const res = runHook({ conversationId: abParent, toolCall: { name: "run_command", args: { CommandLine: okCmd, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(res.decision, "allow", `Top-level session must allow new list search flags: ${okCmd} -> ${JSON.stringify(res)}`);
+    }
+    for (const badCmd of [
+      `agy-context transcript list "a" "b" --top-level`,
+      `agy-context transcript list --level 2`,
+      `agy-context transcript step 0 ${abParent} --kind top-level`
+    ]) {
+      const res = runHook({ conversationId: abParent, toolCall: { name: "run_command", args: { CommandLine: badCmd, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(res.decision, "deny", `Unsupported list/kind flag or extra positional must deny: ${badCmd}`);
+    }
+    const childDeny = runHook({ conversationId: abChild, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript list "suggested fixes" --top-level --opening`, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(childDeny.decision, "deny", "self-only child must remain denied on list search commands");
+  } finally {
+    fs.rmSync(path.join(abBrain, abParent), { recursive: true, force: true });
+    fs.rmSync(path.join(abBrain, abChild), { recursive: true, force: true });
+  }
+  console.log("✓ Group AB: Benchmark-mined list search/filter hook governance verified");
+}
+
 hermetic.cleanup();
 console.log("\n=================================================");
 console.log("ALL 2.0 PRETOOLUSE HOOK GOVERNANCE TESTS PASSED!");
