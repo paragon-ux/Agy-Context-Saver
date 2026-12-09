@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `agy-context transcript analyze` runs bounded local `jq` expressions over authorized transcript records for cross-record counts, joins, and aggregations, returning compact validated JSON without raw streams or persistent copies; `--help` explains flags and exit behavior.
 - `agy-context transcript export --user-export` writes readable level 1 (Conversation), level 2 (Context), or level 3 (Full) Markdown transcripts to `~/.gemini/transcripts` after explicit `PreToolUse` confirmation, creating the `0700` directory automatically on first approved export, writing `0600` files, indexing repeat exports (`-2.md`, `-3.md`) so prior files are not overwritten, and adding `--redact` and `--redact-paths` privacy options with a receipt warning when unredacted secrets appear.
-- `agy-context transcript` reads `logs/chunks/` automatically when a session has chunked logs without a consolidated `transcript_full.jsonl` or `transcript.jsonl`, and `npm test` runs `scripts/check-syntax.mjs` before the test suites.
+- `agy-context transcript export --user-export` reads contained `logs/chunks/` logs automatically when a session has chunked logs without a consolidated `transcript_full.jsonl` or `transcript.jsonl`, and `npm test` runs `scripts/check-syntax.mjs` before the test suites.
 
 ### Changed
 
