@@ -58,13 +58,16 @@ try {
   const compactRecs = fullRecs.map((r) => (r.step_index === 8 ? { ...r, content: "Created At: 2026-12-08T00:00:01Z\nARCH_HYDRATE first", truncated_fields: ["content"] } : r));
   writeLogs(callerId, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Top-level caller" }]);
   writeLogs(convId, compactRecs, fullRecs);
+  for (let i = 0; i < 65; i++) {
+    writeLogs(`33333333-3333-4333-8333-${String(i).padStart(12, "0")}`, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: `List ceiling probe session #${i} `.repeat(3) }]);
+  }
 
   const outPath = path.join(tmpRoot, "deep-step.md");
   const mintAnalyze = (expr) => assert.equal(policy.recordTranscriptHookGrant({ callerConvId: callerId, subcommand: "analyze", targetConvId: convId, mode: "open", requestDigest: policy.computeAnalyzeRequestDigest(expr) }), true);
   mintAnalyze('[.[] | select(.step_index == 4)]');
   mintAnalyze(".");
   const helpSpecs = [["transcript", "--help"], ["transcript", "read", "--help"], ["transcript", "query", "--help"], ["transcript", "step", "--help"], ["transcript", "analyze", "--help"], ["transcript", "list", "--help"]];
-  const [readDef, qDef, qSumDef, stepSingle, stepBatch, expDef, stepDeep, stepJsonCli, stepOutCli, stepStartId, badReadStart, anSmall, anOver, ...helpRes] = await Promise.all([
+  const [readDef, qDef, qSumDef, stepSingle, stepBatch, expDef, stepDeep, stepJsonCli, stepOutCli, stepStartId, badReadStart, anSmall, anOver, listFloodCli, ...helpRes] = await Promise.all([
     core.readTranscript({ conversationId: convId, lastTurns: 5 }),
     core.queryTranscript({ conversationId: convId, query: "big1_" }),
     core.queryTranscript({ conversationId: convId, summaryOnly: true }),
@@ -78,6 +81,7 @@ try {
     runCli(["transcript", "read", convId, "--start", "1", "--end", "3"]),
     runCli(["transcript", "analyze", convId, "--jq", '[.[] | select(.step_index == 4)]'], { ANTIGRAVITY_CONVERSATION_ID: callerId }),
     runCli(["transcript", "analyze", convId, "--jq", "."], { ANTIGRAVITY_CONVERSATION_ID: callerId }),
+    runCli(["transcript", "list", "--top-level", "--limit", "70"]),
     ...helpSpecs.map((a) => runCli(a))
   ]);
 
@@ -86,6 +90,8 @@ try {
     assert.ok(utf8Len(txt + "\n") <= 9200, `Invariant 1: ${k} exceeded 9200 B`);
     assertNoBareFull(k, txt);
   }
+  assert.ok(listFloodCli.status === 0 && utf8Len(listFloodCli.stdout) <= 9200 && listFloodCli.stdout.includes("Clamped at ~9 KB"), `Invariant 1: list exceeded 9200 B (${utf8Len(listFloodCli.stdout)} B)`);
+  assertNoBareFull("list", listFloodCli.stdout);
   assert.ok(stepJsonCli.status === 0 && utf8Len(stepJsonCli.stdout) <= 9200);
   assert.ok(utf8Len(stepDeep.text) > 20000 && utf8Len(stepDeep.text) <= core.MAX_DEEP_OUTPUT_CHARS && core.MAX_DEEP_OUTPUT_CHARS === 512 * 1024);
   assert.ok(stepOutCli.status === 0 && fs.statSync(outPath).size > 20000);

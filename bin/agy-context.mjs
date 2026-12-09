@@ -28,6 +28,7 @@ import {
   exportSanitizedTranscript,
   exportReadableTranscriptToDir,
   INLINE_SAFE_CHARS,
+  ANALYZE_RECORD_KEYS,
   MAX_BOUNDED_READ_STEPS,
   MAX_DEEP_OUTPUT_CHARS,
   utf8SliceToBytes
@@ -401,9 +402,7 @@ function parseFlags(argv, spec) {
       if (val === null) {
         if (isOpt) val = (i + 1 < argv.length && !argv[i + 1].startsWith("-")) ? argv[++i] : null;
         else if (i + 1 >= argv.length) {
-          const hint = (key === "tail" || key === "head" || key === "tail-lines" || key === "head-lines")
-            ? ` (pass a line count, e.g. '--${key} 40')`
-            : "";
+          const hint = ["tail", "head", "tail-lines", "head-lines"].includes(key) ? ` (pass a count, e.g. '--${key} 40')` : "";
           throw new Error(`Missing value for flag '--${key}'${hint}.`);
         }
         else val = argv[++i];
@@ -686,7 +685,7 @@ function inferPreParseTarget(sub, rest, hasUserExport = false) {
   const cur = (v) => { if (v.toLowerCase() !== "current") return v; try { return resolveCallerEnvId() || "current"; } catch { return ""; } };
   if (parent !== null) { const p = cur(parent); return p ? `parent:${p}` : ""; }
   if (hasFile) return extractConvId(fileArg, { strictBrainContainment: true }) || null;
-  if (sub === "list" || sub === "ls") return "";
+  if (sub === "list" || sub === "ls") return null;
   const uniq = [...new Set(ids.map((v) => (v.toLowerCase() === "current" ? "current" : v)))];
   if (uniq.length === 1) return cur(uniq[0]);
   if (uniq.length > 1 && isMulti && !uniq.some((v) => v.toLowerCase() === "current")) return `multi:${uniq.sort().join(",")}`;
@@ -703,7 +702,7 @@ function parseTranscriptSubcommand(sub, rest, spec) {
     const parent = String(opts.parent ?? "").trim();
     let resolved = parent;
     if (parent.toLowerCase() === "current") {
-      try { resolved = resolveCallerEnvId() || ""; } catch { resolved = ""; }
+      try { resolved = resolveCallerEnvId() || "current"; } catch { resolved = "current"; }
     }
     pendingErrorGrantContext.targetConvId = resolved ? `parent:${resolved}` : opts.parent === undefined ? null : "";
   }
@@ -748,11 +747,43 @@ const parseLastTurns = (opts) => parseNonNegInt(opts["last-turns"] ?? opts.last 
 const ANALYZE_ERROR_HINTS = new Map([
   ["BUDGET_EXCEEDED", "Project fewer fields or return counts (or use inline query --summary / step --field); do not pipe analyze output."],
   ["TIMEOUT", "Simplify the filter; pre-filter records with select(test(...)) before split(\"\\n\")[] | test(...), or use query."],
-  ["JQ_FAILED", "Check jq syntax and record schema; simplify the filter."],
+  ["JQ_FAILED", `Check jq syntax and record schema; simplify the filter. Record keys: ${ANALYZE_RECORD_KEYS.join(", ")}.`],
   ["JQ_MISSING", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
   ["JQ_UNSUPPORTED", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
   ["SOURCE_CAP", "If authorized, use bounded query ranges or projected step fields."]
 ]);
+
+const LIST_CAVEAT_SPECS = [
+  ["unreadableDirCount", (n) => `${n} unreadable brain dir${n === 1 ? "" : "s"}`],
+  ["unreadableCount", (n) => `${n} unreadable`],
+  ["unclassifiedCount", (n) => `${n} unknown-kind skipped`],
+  ["malformedSessionCount", (n) => `${n} malformed`],
+  ["compactTruncatedSkippedCount", (n) => `${n} compact truncated tails not hydrated`]
+];
+const collectListScanCaveats = (listed) => LIST_CAVEAT_SPECS.filter(([k]) => listed[k]).map(([k, fmt]) => fmt(listed[k]));
+
+function formatListMarkdownRow(item, listed, showAllLineage) {
+  if (!listed.includeLineage) {
+    return `- ${item.conversationId} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`;
+  }
+  const metaParts = [
+    `kind: ${item.sessionKind}`,
+    `steps: ${item.stepCount}${item.firstStepIndex > 0 ? ` (from #${item.firstStepIndex})` : ""}`,
+    ...(item.childCount ? [`children: ${item.childCount}`] : []),
+    ...(item.parentConvId || listed.parentFilter || showAllLineage ? [`parent: ${item.parentConvId || "none"}`] : []),
+    ...(item.rosterName || showAllLineage ? [`roster: ${item.rosterName ? `@${item.rosterName}` : "none"}`] : []),
+    `updated: ${item.updatedAt}`,
+    `${(item.bytes / 1024).toFixed(1)} KB`
+  ];
+  let line = `- ${item.conversationId} | ${metaParts.join(" | ")}`;
+  if (item.matchPreview) {
+    const scopeTag = item.matchedIn === "opening" ? "opening" : `Step ${item.matchStep}`;
+    line += `\n  match [${scopeTag} | ${item.matchRole}]: ${item.matchPreview}`;
+  } else if (item.openingPrompt) {
+    line += `\n  prompt: ${item.openingPrompt}`;
+  }
+  return line;
+}
 
 const ACCESS_POSITIONAL_FLAGS = {
   status: "status", off: "off", deny: "off", lock: "off",
@@ -976,8 +1007,11 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error("Flag '--opening' requires '--query <pattern>' (or a positional search pattern).");
     }
     const kind = opts["top-level"] ? "top-level" : opts.kind;
+    const effectiveKind = kind && String(kind).trim().toLowerCase() !== "all" ? kind : undefined;
     const limit = parsePositiveInt(opts.limit, "limit") ?? (opts.parent !== undefined ? 50 : 10);
     pendingErrorGrantContext = null;
+    const wantJsonPreview = Boolean(opts.preview);
+    const wantMarkdownPreview = Boolean(opts.preview || opts.lineage || opts.parent || opts.query || effectiveKind || opts["has-children"]);
     const listed = listTranscriptConversations({
       limit,
       parentId: opts.parent,
@@ -986,73 +1020,56 @@ const TRANSCRIPT_HANDLERS = {
       kind,
       hasChildren: Boolean(opts["has-children"]),
       openingOnly: Boolean(opts.opening),
-      includePreview: Boolean(opts.preview)
+      includePreview: opts.json ? wantJsonPreview : wantMarkdownPreview
     });
     if (listed.isError) emitError(listed.text || listed.error, Boolean(opts.json));
-    const hasExtendedFilter = Boolean(listed.query || listed.kindFilter || listed.hasChildrenFilter);
     if (opts.json) {
-      console.log(JSON.stringify({
-        total: listed.total,
-        ...(hasExtendedFilter ? {
-          totalDiscovered: listed.totalDiscovered,
-          candidateCount: listed.candidateCount,
-          scannedCount: listed.scannedCount,
-          stoppedEarly: listed.stoppedEarly
-        } : {}),
-        ...(listed.parentFilter ? { parentFilter: listed.parentFilter } : {}),
-        ...(listed.kindFilter ? { kindFilter: listed.kindFilter } : {}),
-        ...(listed.hasChildrenFilter ? { hasChildrenFilter: true } : {}),
-        ...(listed.query ? { query: listed.query, openingOnly: Boolean(listed.openingOnly) } : {}),
-        ...(listed.includeLineage ? { includeLineage: true } : {}),
-        conversations: listed.conversations
-      }));
+      const { brainDirs, ...payload } = listed;
+      console.log(JSON.stringify(payload));
       return;
     }
+    const hasExtendedFilter = Boolean(listed.query || listed.kindFilter || listed.hasChildrenFilter);
+    const scanCaveats = collectListScanCaveats(listed);
     const dirLabel = listed.brainDirs.length === 1 ? listed.brainDirs[0] : listed.brainDirs.join(", ");
-    const filters = [];
-    if (listed.parentFilter) filters.push(`parent: ${listed.parentFilter}`);
-    if (listed.kindFilter) filters.push(`kind: ${listed.kindFilter}`);
-    if (listed.hasChildrenFilter) filters.push("has-children");
-    if (listed.query) filters.push(`query: "${listed.query}"${listed.openingOnly ? " (opening)" : ""}`);
+    const queryLabel = listed.query && Buffer.byteLength(listed.query, "utf8") > 80
+      ? `${utf8SliceToBytes(listed.query, 77)}...`
+      : listed.query;
+    const filters = [
+      listed.parentFilter && `parent: ${listed.parentFilter}`,
+      listed.kindFilter && `kind: ${listed.kindFilter}`,
+      listed.hasChildrenFilter && "has-children",
+      queryLabel && `query: "${queryLabel}"${listed.openingOnly ? " (opening)" : ""}`
+    ].filter(Boolean);
     const filterLabel = filters.length ? ` [${filters.join(", ")}]` : "";
+    const caveatSuffix = scanCaveats.length ? `; caveats: ${scanCaveats.join(", ")}` : "";
     const scanNote = hasExtendedFilter
       ? (listed.stoppedEarly
-        ? ` (scanned ${listed.scannedCount} of ${listed.candidateCount} matching candidates, newest first; pass --limit N for more)`
-        : ` (scanned all ${listed.scannedCount} of ${listed.candidateCount} candidates across ${listed.totalDiscovered} sessions)`)
-      : "";
-    const lines = [`Recent Conversations (${listed.conversations.length} of ${listed.total} in ${dirLabel})${filterLabel}${scanNote}:`];
-    const maxBytes = INLINE_SAFE_CHARS - 120;
-    let usedBytes = Buffer.byteLength(lines[0], "utf8");
+        ? ` (scanned ${listed.scannedCount} of ${listed.candidateCount} matching candidates, newest first; pass --limit N for more${caveatSuffix})`
+        : ` (scanned ${scanCaveats.length ? "" : "all "}${listed.scannedCount} of ${listed.candidateCount} candidates across ${listed.totalDiscovered} sessions${caveatSuffix})`)
+      : (scanCaveats.length ? ` (caveats: ${scanCaveats.join(", ")})` : "");
+    const rawHeader = `Recent Conversations (${listed.conversations.length} of ${listed.total} in ${dirLabel})${filterLabel}${scanNote}:`;
+    const header = Buffer.byteLength(rawHeader, "utf8") > 1024 ? `${utf8SliceToBytes(rawHeader, 1021)}...` : rawHeader;
+    const lines = [header];
+    const makeClampFooter = (count) =>
+      `... [Clamped at ~9 KB inline ceiling (showed ${count} of ${listed.conversations.length}); narrow with --top-level / --query / --limit, or pipe --json to jq] ...`;
+    const maxTotalBytes = INLINE_SAFE_CHARS - 1;
+    let usedBytes = Buffer.byteLength(header, "utf8");
     let shown = 0;
     for (const item of listed.conversations) {
-      let line;
-      if (listed.includeLineage) {
-        const metaParts = [
-          `kind: ${item.sessionKind}`,
-          `steps: ${item.stepCount}${item.firstStepIndex > 0 ? ` (from #${item.firstStepIndex})` : ""}`,
-          ...(item.childCount ? [`children: ${item.childCount}`] : []),
-          ...(item.parentConvId || listed.parentFilter || opts.lineage ? [`parent: ${item.parentConvId || "none"}`] : []),
-          ...(item.rosterName || opts.lineage ? [`roster: ${item.rosterName ? `@${item.rosterName}` : "none"}`] : []),
-          `updated: ${item.updatedAt}`,
-          `${(item.bytes / 1024).toFixed(1)} KB`
-        ];
-        line = `- ${item.conversationId} | ${metaParts.join(" | ")}`;
-        if (item.matchPreview) {
-          const scopeTag = item.matchedIn === "opening" ? "opening" : `Step ${item.matchStep}`;
-          line += `\n  match [${scopeTag} | ${item.matchRole}]: ${item.matchPreview}`;
-        } else if (item.openingPrompt) {
-          line += `\n  prompt: ${item.openingPrompt}`;
+      const row = formatListMarkdownRow(item, listed, Boolean(opts.lineage));
+      const rowBytes = Buffer.byteLength(row, "utf8") + 1;
+      const isLast = shown + 1 === listed.conversations.length;
+      const footerBytes = isLast ? 0 : Buffer.byteLength(makeClampFooter(shown + 1), "utf8") + 1;
+      if (usedBytes + rowBytes + footerBytes > maxTotalBytes) {
+        if (shown === 0) {
+          const avail = maxTotalBytes - usedBytes - 1 - (listed.conversations.length > 1 ? Buffer.byteLength(makeClampFooter(1), "utf8") + 1 : 0);
+          if (avail > 20) { lines.push(utf8SliceToBytes(row, avail).trimEnd()); shown = 1; }
         }
-      } else {
-        line = `- ${item.conversationId} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`;
-      }
-      const lineBytes = Buffer.byteLength(line, "utf8") + 1;
-      if (shown > 0 && usedBytes + lineBytes > maxBytes) {
-        lines.push(`... [Clamped at ~9 KB inline ceiling (showed ${shown} of ${listed.conversations.length}); narrow with --top-level / --query / --limit, or pipe --json to jq] ...`);
+        if (shown < listed.conversations.length) lines.push(makeClampFooter(shown));
         break;
       }
-      lines.push(line);
-      usedBytes += lineBytes;
+      lines.push(row);
+      usedBytes += rowBytes;
       shown++;
     }
     if (listed.conversations.length === 0 && hasExtendedFilter) {
