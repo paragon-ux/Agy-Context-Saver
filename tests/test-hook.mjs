@@ -3748,6 +3748,8 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
       `query ${uuid} --id current`, "query current", `tools ${uuid}`, `outline ${uuid}`,
       `outline ${uuid} --roles error --mode full`, `read ${uuid} --offset 10`,
       `step 134 ${uuid} --field tool_args:Content --full | tail -n +174 | head -n 57`,
+      `step --start 1 --end 3 ${uuid}`,
+      `step 42 ${uuid} --include-thinking`,
       `outline ${uuid} | wc -l -c`
     ]) {
       const allowed = replay(command);
@@ -6794,6 +6796,18 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     for (const cmd of badCmds) {
       const r = runZ(zParent, cmd);
       assert.equal(r.decision, "deny", `A01/A03 must deny: ${cmd}`);
+    }
+    for (const [cmd, reasonRe] of [
+      [`agy-context transcript analyze ${zTarget} --jq '"\\(env)"'`, /String interpolation \\\(\.\.\.\) is disallowed/],
+      [`agy-context transcript analyze ${zTarget} --jq '"\\\\\\(env)"'`, /String interpolation \\\(\.\.\.\) is disallowed/],
+      [`agy-context transcript analyze ${zTarget} --jq '@uri "\\(env)"'`, /String interpolation \\\(\.\.\.\) is disallowed/],
+      [`agy-context transcript analyze ${zTarget} --jq '"unterminated'`, /Unterminated string literal/],
+      [`agy-context transcript analyze ${zTarget} --jq '. # "unterminated'`, /Disallowed jq expression construct/],
+      [`agy-context transcript analyze ${zTarget} --jq '. # "\\(env)"'`, /Disallowed jq expression construct/]
+    ]) {
+      const r = runZ(zParent, cmd);
+      assert.equal(r.decision, "deny", `A03 diagnostic test must deny: ${cmd}`);
+      assert.match(r.reason, reasonRe, `Unexpected hook denial reason for ${cmd}: ${r.reason}`);
     }
     assert.equal(listZGrants().length, 0, "Denied analyze commands must mint 0 grants");
 

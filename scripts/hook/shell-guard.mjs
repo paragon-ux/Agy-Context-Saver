@@ -1471,7 +1471,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     if (opts.query === undefined && pos.length) opts.query = pos.shift().value;
     if (opts.id === undefined && pos.length) idValues.push(takePosId());
   } else if (sub === "step") {
-    if (opts.step === undefined && pos.length) opts.step = pos.shift().value;
+    if (opts.step === undefined && opts.start === undefined && opts.end === undefined && pos.length) opts.step = pos.shift().value;
     if (opts.id === undefined && pos.length) idValues.push(takePosId());
   } else if (["read", "outline", "summary", "health", "stats", "info", "export", "dump"].includes(sub)) {
     const canTakeId = !isMultiCapable || (opts.parent === undefined && opts.file === undefined);
