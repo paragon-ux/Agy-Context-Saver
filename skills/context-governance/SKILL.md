@@ -11,13 +11,14 @@ description: >-
 
 # Context Governance (`Agy-Context-Saver` + `RTK`)
 
-Follow the always-loaded `rules/AGENTS.md` for routine read choices, batched edits, Pure Yield, and transcript queries. Use this skill for the on-demand workflows below. Consult the linked references for flag details, hook exceptions, or worked examples.
+Follow always-loaded `rules/AGENTS.md` for routine reads, batched edits, Pure Yield, and transcript queries. Use this skill for the on-demand workflows below; see linked references for full flags and examples.
 
 ## Quick Reference (On-Demand Workflows)
 
 | Workflow | Command / Rule |
 | --- | --- |
-| **Transcript `export`** | Sanitized index: `agy-context transcript export [--id <u1,u2> \| --parent <id>] --sanitized [--full \| --out <path>] [--json]`; readable Markdown (user-requested only; default `--level 2`, auto-creates `~/.gemini/transcripts` `0700` on approval, non-overwrite `<id>[-N].md`, `force_ask`, denied for children/direct mutations): `agy-context transcript export [<id> \| --parent <id>] --user-export [dir] [--level 1\|2\|3] [--include-thinking] [--redact] [--redact-paths]` |
+| **Sanitized handoff (`--sanitized`)** | Agent-safe redacted index (no `force_ask`, subagent-safe, workspace `--out` ok): `agy-context transcript export [--id <u1,u2> \| --parent <id>] --sanitized [--full \| --out <path>] [--json]` |
+| **Readable archive (`--user-export`)** | User-requested only (top-level `force_ask`, `~/.gemini/transcripts` `0700`, `<id>[-N].md`, child-denied): `agy-context transcript export [<id> \| --parent <id>] --user-export [dir] [--level 1\|2\|3] [--include-thinking] [--redact] [--redact-paths]` |
 | **Transcript `access`** | `agy-context transcript access [status\|off\|on\|reset\|self-only] [--mode open\|allowlist\|self-only\|deny] [--allow <id,@roster*>] [--deny <...>] [--ttl <sec>]`; or first-line launch directive `[agy-transcript-access: deny\|self-only\|allow]` |
 | **Opt-in watchdogs & remote CI** | Default local tasks use Pure Yield (no `schedule`). For unattended `/goal` or hang-prone jobs, bind `TimerCondition="<convId>/task-X"` (`45-60s` quick/hang-risk, `120-180s` test suites/builds, `300-600s` E2E/Docker; hard floor `30s -> 75s -> 188s -> 469s -> 600s`). Direct subagents: `TimerCondition="<subagentConvId>"` (`180s -> 450s -> 600s`). Remote CI (`gh pr checks`/`gh run list`): `schedule >= 30s` (no `--watch`). |
 | **RTK & config flags** | `AGY_RTK_MODE=pregate\|off` (default `pregate`; explicit `rtk <cmd>` always works; precision tools & `--json`/`--porcelain` pass through). `AGY_DISABLE_BENCHMARK_GUARD=1` opts top-level sessions out of `benchmarks/`/`evaluation/` `force_ask`. |
@@ -25,7 +26,7 @@ Follow the always-loaded `rules/AGENTS.md` for routine read choices, batched edi
 
 ## Choosing a `--user-export` Detail Level
 
-Pick `--level` from what the user asks for (combine `--include-thinking` independently when the user asks for reasoning):
+Pick `--level` from the user's request (add `--include-thinking` when reasoning is requested):
 
 | User request | Flag | Contents |
 | --- | --- | --- |
@@ -33,7 +34,7 @@ Pick `--level` from what the user asks for (combine `--include-thinking` indepen
 | "Export this session" / handoff | `--level 2` *(default)* | Dialogue plus cleaned system messages, checkpoints, error steps, and compact tool activity (`name` plus summary or safe metadata hint) |
 | "Export everything, including tool results" | `--level 3` | Full raw transcript with structured JSON tool blocks, fenced tool outputs, and intact `USER_INPUT` XML wrappers |
 
-Pass `--redact` and `--redact-paths` when the user asks to share an export externally (best-effort redaction; review before sharing). Note: Level 1 omits `SYSTEM_MESSAGE`, so subagent transcripts drop their initial task brief at Level 1. Use the default Level 2 to keep subagent task briefs.
+Pass `--redact` and `--redact-paths` before sharing externally (best-effort; review output). Level 1 omits `SYSTEM_MESSAGE` (dropping subagent task briefs); keep default Level 2 for subagents.
 
 ## Detailed References (Read Only If Needed)
 

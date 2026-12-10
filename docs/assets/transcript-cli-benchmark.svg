@@ -1,0 +1,359 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 596" width="920" height="596" style="max-width:100%;height:auto" role="img" aria-labelledby="tx-bench-title tx-bench-desc">
+  <title id="tx-bench-title">Agy-Context-Saver Transcript CLI Benchmark: v2.3.0 vs. Native Antigravity</title>
+  <desc id="tx-bench-desc">Adaptive light and dark benchmark dashboard comparing Agy-Context-Saver v2.3.0 against Native Antigravity on a matched 214-step forensic audit: 127 s vs. 332 s execution time (2.61x faster), 15 vs. 47 turns (-68.1%), 320.5 KB vs. 372.9 KB delivered bytes (-14.1%), and 0 vs. 25 output spillovers, alongside a six-iteration latency progression bar chart and key metrics.</desc>
+  <defs>
+    <linearGradient id="acsShieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="50%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="acsCoreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="acsBestBarGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="var(--purple-grad-top)"/>
+      <stop offset="100%" stop-color="var(--purple-grad-bot)"/>
+    </linearGradient>
+  </defs>
+  <style>
+    :root {
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --bg: #ffffff;
+      --fg: #1f2328;
+      --muted: #57606a;
+      --grid: #eaeef2;
+      --axis: #8c959f;
+      --card: #ffffff;
+      --card-border: #d0d7de;
+      --band-neutral: #f6f8fa;
+      --band-purple: #f7f4fc;
+      --band-purple-border: #c2a8f0;
+      --purple: #6639ba;
+      --purple-badge-bg: #efe8fc;
+      --purple-grad-top: #7c3aed;
+      --purple-grad-bot: #4f46e5;
+      --bar-native: #b6bfc8;
+      --bar-iter: #c2a8f0;
+      --audit-bg: #eef8f0;
+      --audit-border: #52a868;
+      --green: #1a7f37;
+      --green-badge-bg: #dcf4e2;
+      --accent: #0969da;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --fg: #e6edf3;
+        --muted: #9ea7b3;
+        --grid: #21262d;
+        --axis: #6e7681;
+        --card: #161b22;
+        --card-border: #30363d;
+        --band-neutral: #161b22;
+        --band-purple: #1b1726;
+        --band-purple-border: #55407d;
+        --purple: #bc8cff;
+        --purple-badge-bg: #2a2140;
+        --purple-grad-top: #a371f7;
+        --purple-grad-bot: #6e40c9;
+        --bar-native: #484f58;
+        --bar-iter: #55407d;
+        --audit-bg: #122117;
+        --audit-border: #2d7a43;
+        --green: #3fb950;
+        --green-badge-bg: #183622;
+        --accent: #58a6ff;
+      }
+    }
+    text { font-family: var(--font); fill: var(--fg); }
+    .hdr-title { font-size: 18.5px; font-weight: 700; }
+    .hdr-sub { font-size: 12px; fill: var(--muted); }
+    .hdr-pill { font-family: var(--font-mono); font-size: 11px; font-weight: 600; fill: var(--purple); text-anchor: middle; }
+    .kpi-title { font-size: 12.5px; font-weight: 700; }
+    .kpi-label { font-size: 10.5px; fill: var(--muted); }
+    .kpi-val-acs { font-size: 22px; font-weight: 700; fill: var(--purple); }
+    .kpi-val-nat { font-size: 22px; font-weight: 700; fill: var(--fg); }
+    .kpi-val-acs-sm { font-size: 17px; font-weight: 700; fill: var(--purple); }
+    .kpi-val-nat-sm { font-size: 17px; font-weight: 700; fill: var(--fg); }
+    .delta-main { font-size: 14px; font-weight: 700; fill: var(--green); }
+    .delta-sub { font-size: 10.5px; fill: var(--muted); text-anchor: middle; }
+    .panel-title { font-size: 13.5px; font-weight: 700; }
+    .axis-label { font-size: 11px; fill: var(--muted); }
+    .axis-title { font-size: 11px; fill: var(--muted); text-anchor: middle; }
+    .bar-val { font-size: 11px; font-weight: 700; text-anchor: middle; }
+    .best-pill { font-size: 10.5px; font-weight: 700; fill: var(--green); text-anchor: middle; }
+    .metric-lbl { font-size: 10.5px; fill: var(--muted); }
+    .metric-val { font-size: 17px; font-weight: 700; fill: var(--purple); }
+    .metric-unit { font-size: 11px; font-weight: 500; fill: var(--muted); }
+    .takeaway { font-size: 11.5px; fill: var(--fg); }
+    .foot-note { font-size: 11px; fill: var(--muted); }
+    .divider { stroke: var(--card-border); stroke-width: 1; opacity: 0.75; }
+  </style>
+
+  <!-- Adaptive canvas background (GitHub and Zensical light and dark themes) -->
+  <rect x="0" y="0" width="920" height="596" rx="12" fill="var(--bg)"/>
+
+  <!-- HEADER -->
+  <g id="header">
+    <!-- ACS Shield Logo Emblem (scaled from assets/logo.svg) -->
+    <g transform="translate(14, 15) scale(0.36)">
+      <path d="M 64 15 C 85 26 101 30 105 32 C 105 64 94 96 64 113 C 34 96 23 64 23 32 C 27 30 43 26 64 15 Z"
+            fill="none" stroke="url(#acsShieldGrad)" stroke-width="6.5" stroke-linejoin="round"/>
+      <path d="M 64 24 C 81 33 92 36 96 38 C 96 65 86 90 64 104 C 42 90 32 65 32 38 C 36 36 47 33 64 24 Z"
+            fill="url(#acsShieldGrad)" fill-opacity="0.14" stroke="url(#acsCoreGrad)" stroke-width="3" stroke-linejoin="round"/>
+      <circle cx="64" cy="62" r="14" fill="none" stroke="url(#acsCoreGrad)" stroke-width="3.5" stroke-dasharray="4 3"/>
+      <circle cx="64" cy="62" r="6" fill="url(#acsCoreGrad)"/>
+      <line x1="64" y1="36" x2="64" y2="48" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round"/>
+      <line x1="64" y1="76" x2="64" y2="88" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round"/>
+      <line x1="42" y1="62" x2="50" y2="62" stroke="#818CF8" stroke-width="3.5" stroke-linecap="round"/>
+      <line x1="78" y1="62" x2="86" y2="62" stroke="#818CF8" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+
+    <line x1="66" y1="21" x2="66" y2="57" stroke="var(--card-border)" stroke-width="1.25"/>
+    <text class="hdr-title" x="80" y="38">ACS Transcript CLI Benchmark: v2.3.0 vs. Native Antigravity</text>
+    <text class="hdr-sub" x="80" y="57">Matched 214-step forensic audit (same reasoning model, setup, and prompt)</text>
+
+    <!-- Right version & status pill -->
+    <rect x="768" y="24" width="136" height="28" rx="14" fill="var(--purple-badge-bg)" stroke="var(--band-purple-border)" stroke-width="1"/>
+    <text class="hdr-pill" x="836" y="42">v2.3.0 | 0 spills</text>
+  </g>
+
+  <!-- ROW 1: 4 KPI SUMMARY CARDS -->
+  <g id="kpi-row">
+    <!-- Card 1: Matched execution time (highlighted hero card) -->
+    <rect x="16" y="78" width="213" height="146" rx="10" fill="var(--card)" stroke="var(--audit-border)" stroke-width="1.25"/>
+    <!-- Stopwatch icon -->
+    <g transform="translate(29, 89)" fill="none" stroke="var(--green)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="7.5" cy="9" r="6"/>
+      <line x1="7.5" y1="9" x2="7.5" y2="5.8"/>
+      <line x1="7.5" y1="9" x2="10" y2="10.2"/>
+      <line x1="5.5" y1="1.5" x2="9.5" y2="1.5"/>
+    </g>
+    <text class="kpi-title" x="50" y="102">Matched execution time</text>
+    <text class="kpi-label" x="30" y="126">ACS v2.3.0</text>
+    <text class="kpi-val-acs" x="30" y="153">127 s</text>
+    <line class="divider" x1="120" y1="118" x2="120" y2="158"/>
+    <text class="kpi-label" x="132" y="126">Native</text>
+    <text class="kpi-val-nat" x="132" y="153">332 s</text>
+    <rect x="28" y="170" width="189" height="42" rx="6" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1"/>
+    <path d="M77,178 L71.5,186.5 L75.5,186.5 L73.5,193 L80.5,184 L76.2,184 Z" fill="var(--green)"/>
+    <text class="delta-main" x="85" y="189">2.61x faster</text>
+    <text class="delta-sub" x="122.5" y="205" style="fill:var(--green)">-205 s (-62%) vs. Native</text>
+
+    <!-- Card 2: Total turns -->
+    <rect x="241" y="78" width="213" height="146" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
+    <!-- Cycle icon -->
+    <g transform="translate(254, 89)" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12.5,5 A5.5,5.5 0 0,0 3,6.5"/>
+      <polyline points="12.5,2 12.5,5.5 9,5.5"/>
+      <path d="M2.5,11 A5.5,5.5 0 0,0 12,9.5"/>
+      <polyline points="2.5,14 2.5,10.5 6,10.5"/>
+    </g>
+    <text class="kpi-title" x="275" y="102">Total turns</text>
+    <text class="kpi-label" x="255" y="126">ACS v2.3.0</text>
+    <text class="kpi-val-acs" x="255" y="153">15</text>
+    <line class="divider" x1="345" y1="118" x2="345" y2="158"/>
+    <text class="kpi-label" x="357" y="126">Native</text>
+    <text class="kpi-val-nat" x="357" y="153">47</text>
+    <rect x="253" y="170" width="189" height="42" rx="6" fill="var(--audit-bg)"/>
+    <path d="M316,179 V189 M312.5,185.5 L316,189.5 L319.5,185.5" fill="none" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="delta-main" x="326" y="189">-68.1%</text>
+    <text class="delta-sub" x="347.5" y="205">32 fewer turns</text>
+
+    <!-- Card 3: Delivered bytes -->
+    <rect x="466" y="78" width="213" height="146" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
+    <!-- Database icon -->
+    <g transform="translate(479, 89)" fill="none" stroke="var(--fg)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="7.5" cy="4" rx="5.5" ry="2.2"/>
+      <path d="M2,4 V12 C2,13.2 4.5,14.2 7.5,14.2 C10.5,14.2 13,13.2 13,12 V4"/>
+      <path d="M2,8 C2,9.2 4.5,10.2 7.5,10.2 C10.5,10.2 13,9.2 13,8"/>
+    </g>
+    <text class="kpi-title" x="500" y="102">Delivered bytes</text>
+    <text class="kpi-label" x="478" y="126">ACS v2.3.0</text>
+    <text class="kpi-val-acs-sm" x="478" y="151">320.5 KB</text>
+    <line class="divider" x1="572" y1="118" x2="572" y2="158"/>
+    <text class="kpi-label" x="582" y="126">Native</text>
+    <text class="kpi-val-nat-sm" x="582" y="151">372.9 KB</text>
+    <rect x="478" y="170" width="189" height="42" rx="6" fill="var(--audit-bg)"/>
+    <path d="M541,179 V189 M537.5,185.5 L541,189.5 L544.5,185.5" fill="none" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="delta-main" x="551" y="189">-14.1%</text>
+    <text class="delta-sub" x="572.5" y="205">-52.4 KB vs. Native</text>
+
+    <!-- Card 4: Output spillovers -->
+    <rect x="691" y="78" width="213" height="146" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
+    <!-- Alert triangle icon -->
+    <g transform="translate(704, 89)" fill="none" stroke="var(--fg)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7.5,2 L13.8,13.5 H1.2 Z"/>
+      <line x1="7.5" y1="6.2" x2="7.5" y2="9.6"/>
+      <circle cx="7.5" cy="11.6" r="0.6" fill="var(--fg)"/>
+    </g>
+    <text class="kpi-title" x="725" y="102">Output spillovers</text>
+    <text class="kpi-label" x="705" y="126">ACS v2.3.0</text>
+    <text class="kpi-val-acs" x="705" y="153">0</text>
+    <line class="divider" x1="795" y1="118" x2="795" y2="158"/>
+    <text class="kpi-label" x="807" y="126">Native</text>
+    <text class="kpi-val-nat" x="807" y="153">25</text>
+    <rect x="703" y="170" width="189" height="42" rx="6" fill="var(--audit-bg)"/>
+    <path d="M750,185 L753.5,188.5 L760,180.5" fill="none" stroke="var(--green)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="delta-main" x="766" y="189">Zero spills</text>
+    <text class="delta-sub" x="797.5" y="205">25 spills eliminated</text>
+  </g>
+
+  <!-- ROW 2 LEFT: BAR CHART PANEL (Pele-precision grid and bars in ACS palette) -->
+  <g id="chart-panel">
+    <rect x="16" y="238" width="478" height="322" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
+    <!-- Mini bar chart icon -->
+    <g transform="translate(30, 253)" fill="var(--purple)">
+      <rect x="1" y="7" width="3" height="7" rx="0.8" opacity="0.55"/>
+      <rect x="6" y="4" width="3" height="10" rx="0.8" opacity="0.75"/>
+      <rect x="11" y="1" width="3" height="13" rx="0.8"/>
+    </g>
+    <text class="panel-title" x="51" y="266">Matched execution time across iterations</text>
+
+    <!-- Y-axis title -->
+    <text class="axis-title" transform="translate(33, 404) rotate(-90)">Execution time (s)</text>
+
+    <!-- Horizontal gridlines (0..400s, y=516..292, 0.56 px/s) -->
+    <path d="M74,292 H476 M74,320 H476 M74,348 H476 M74,376 H476 M74,404 H476 M74,432 H476 M74,460 H476 M74,488 H476"
+          fill="none" stroke="var(--grid)" stroke-width="1"/>
+
+    <!-- Y-axis labels & ticks -->
+    <g class="axis-label" text-anchor="end">
+      <text x="66" y="295.5">400</text>
+      <text x="66" y="323.5">350</text>
+      <text x="66" y="351.5">300</text>
+      <text x="66" y="379.5">250</text>
+      <text x="66" y="407.5">200</text>
+      <text x="66" y="435.5">150</text>
+      <text x="66" y="463.5">100</text>
+      <text x="66" y="491.5">50</text>
+      <text x="66" y="519.5">0</text>
+    </g>
+
+    <!-- Bars (width=42, gap=13, x=89..461) -->
+    <g id="bars">
+      <!-- Native: 332 s (h=185.9, y=330.1) -->
+      <rect x="89" y="330.1" width="42" height="185.9" rx="3" fill="var(--bar-native)"/>
+      <text class="bar-val" x="110" y="322">332 s</text>
+
+      <!-- Iter 1: 205 s (h=114.8, y=401.2) -->
+      <rect x="144" y="401.2" width="42" height="114.8" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="165" y="393">205 s</text>
+
+      <!-- Iter 2: 215 s (h=120.4, y=395.6) -->
+      <rect x="199" y="395.6" width="42" height="120.4" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="220" y="387">215 s</text>
+
+      <!-- Iter 3: 238 s (h=133.3, y=382.7) -->
+      <rect x="254" y="382.7" width="42" height="133.3" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="275" y="374">238 s</text>
+
+      <!-- Iter 4: 219 s (h=122.6, y=393.4) -->
+      <rect x="309" y="393.4" width="42" height="122.6" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="330" y="385">219 s</text>
+
+      <!-- Iter 5: 187 s (h=104.7, y=411.3) -->
+      <rect x="364" y="411.3" width="42" height="104.7" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="385" y="403">187 s</text>
+
+      <!-- v2.3.0: 127 s (h=71.1, y=444.9) -->
+      <rect x="419" y="444.9" width="42" height="71.1" rx="3" fill="url(#acsBestBarGrad)"/>
+      <text class="bar-val" x="440" y="437" style="fill:var(--purple)">127 s</text>
+
+      <!-- Best result callout -->
+      <rect x="402" y="356" width="76" height="22" rx="5" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.2"/>
+      <text class="best-pill" x="440" y="370.5">Best result</text>
+      <path d="M440,378 V420" fill="none" stroke="var(--green)" stroke-width="1.5" stroke-linecap="round"/>
+      <polygon points="440,425 436.2,418 443.8,418" fill="var(--green)"/>
+    </g>
+
+    <!-- Axes & tick marks -->
+    <path d="M74,292 V516 H476 M70,292 H74 M70,320 H74 M70,348 H74 M70,376 H74 M70,404 H74 M70,432 H74 M70,460 H74 M70,488 H74 M70,516 H74"
+          fill="none" stroke="var(--axis)" stroke-width="1.2"/>
+
+    <!-- X-axis labels -->
+    <g class="axis-label" text-anchor="middle">
+      <text x="110" y="537">Native</text>
+      <text x="165" y="537">Iter 1</text>
+      <text x="220" y="537">Iter 2</text>
+      <text x="275" y="537">Iter 3</text>
+      <text x="330" y="537">Iter 4</text>
+      <text x="385" y="537">Iter 5</text>
+    </g>
+    <rect x="415" y="523" width="50" height="20" rx="5" fill="var(--green-badge-bg)"/>
+    <text class="best-pill" x="440" y="536.5">v2.3.0</text>
+  </g>
+
+  <!-- ROW 2 TOP-RIGHT: SELECTED V2.3.0 METRICS -->
+  <g id="metrics-panel">
+    <rect x="506" y="238" width="398" height="176" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
+    <!-- Layers icon -->
+    <g transform="translate(520, 252)" fill="none" stroke="var(--purple)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="7.5,1.5 14,5 7.5,8.5 1,5"/>
+      <polyline points="1,8.5 7.5,12 14,8.5"/>
+      <polyline points="1,12 7.5,15.5 14,12"/>
+    </g>
+    <text class="panel-title" x="541" y="266">Selected v2.3.0 metrics</text>
+
+    <!-- Grid dividers -->
+    <line class="divider" x1="520" y1="342" x2="890" y2="342"/>
+    <line class="divider" x1="600" y1="282" x2="600" y2="334"/>
+    <line class="divider" x1="698" y1="282" x2="698" y2="334"/>
+    <line class="divider" x1="784" y1="282" x2="784" y2="334"/>
+    <line class="divider" x1="600" y1="352" x2="600" y2="402"/>
+    <line class="divider" x1="698" y1="352" x2="698" y2="402"/>
+    <line class="divider" x1="784" y1="352" x2="784" y2="402"/>
+
+    <!-- Row 1 metrics -->
+    <text class="metric-lbl" x="522" y="296">Tool turns</text>
+    <text class="metric-val" x="522" y="325">14</text>
+
+    <text class="metric-lbl" x="610" y="296">Shell commands</text>
+    <text class="metric-val" x="610" y="325">65</text>
+
+    <text class="metric-lbl" x="708" y="296">Bare --full</text>
+    <text class="metric-val" x="708" y="325">0</text>
+
+    <text class="metric-lbl" x="794" y="296">Denials / jq err</text>
+    <text class="metric-val" x="794" y="325">0 / 0</text>
+
+    <!-- Row 2 metrics -->
+    <text class="metric-lbl" x="522" y="366">analyze / rej.</text>
+    <text class="metric-val" x="522" y="395">14 / 1</text>
+
+    <text class="metric-lbl" x="610" y="366">step (sliced)</text>
+    <text class="metric-val" x="610" y="395">42 <tspan class="metric-unit">(5)</tspan></text>
+
+    <text class="metric-lbl" x="708" y="366">query / read</text>
+    <text class="metric-val" x="708" y="395">6 / 0</text>
+
+    <text class="metric-lbl" x="794" y="366">Final report</text>
+    <text class="metric-val" x="794" y="395">22,438 <tspan class="metric-unit">chars</tspan></text>
+  </g>
+
+  <!-- ROW 2 BOTTOM-RIGHT: KEY TAKEAWAYS (ACS Purple Band) -->
+  <g id="takeaways-panel">
+    <rect x="506" y="426" width="398" height="134" rx="10" fill="var(--band-purple)" stroke="var(--band-purple-border)" stroke-width="1.25"/>
+    <!-- Target icon -->
+    <g transform="translate(520, 440)" fill="none" stroke="var(--purple)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="7.5" cy="7.5" r="6.2"/>
+      <circle cx="7.5" cy="7.5" r="3.2"/>
+      <circle cx="7.5" cy="7.5" r="1" fill="var(--purple)"/>
+    </g>
+    <text class="panel-title" x="541" y="454" style="fill:var(--purple)">Key takeaways</text>
+
+    <circle cx="526" cy="477" r="3" fill="var(--purple)"/>
+    <text class="takeaway" x="538" y="481">Zero spills, zero bare --full calls, and zero hook denials.</text>
+
+    <circle cx="526" cy="504" r="3" fill="var(--purple)"/>
+    <text class="takeaway" x="538" y="508">Line-aware 9.2 KB step cursors cut sliced calls from 41 to 5.</text>
+
+    <circle cx="526" cy="531" r="3" fill="var(--purple)"/>
+    <text class="takeaway" x="538" y="535">Tighter 80c/130c summaries cut the 214-step overview to 3 pages.</text>
+  </g>
+
+  <!-- FOOTER -->
+  <text class="foot-note" x="16" y="582">Matched 214-step forensic audit (same model, setup, and prompt). Delivered output bytes are not model token counts.</text>
+</svg>

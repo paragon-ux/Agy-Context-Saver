@@ -568,7 +568,7 @@ console.log("\n--- Group D: Quote/Heredoc Shell Parser & agy-context CLI Exempti
       content: "[Message] sender=hint-parent priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nChild task"
     }) + "\n");
     const filters = "rg/grep/head/tail/jq/wc/cut/sort/uniq/tr";
-    const outputHint = "pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out";
+    const outputHint = "analyze has no pipes/redirects; keep read-only filter pipes <10 KiB inline; inspect authorized 10-45 KiB spills with read_file; narrow fields/ranges before --full/--out; list/health have no --out";
     for (const command of [
       "agy-context transcript list && echo done",
       `node -e "require('child_process').spawn('agy-context', ['transcript', 'health'])"`
@@ -3748,6 +3748,8 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
       `query ${uuid} --id current`, "query current", `tools ${uuid}`, `outline ${uuid}`,
       `outline ${uuid} --roles error --mode full`, `read ${uuid} --offset 10`,
       `step 134 ${uuid} --field tool_args:Content --full | tail -n +174 | head -n 57`,
+      `step --start 1 --end 3 ${uuid}`,
+      `step 42 ${uuid} --include-thinking`,
       `outline ${uuid} | wc -l -c`
     ]) {
       const allowed = replay(command);
@@ -3763,7 +3765,7 @@ console.log("\n--- Group L: Wave 0 Trust-Boundary Closure (IND-SEC-001..005, FRI
     ]) {
       const denied = replay(command);
       assert.equal(denied.decision, "deny", command);
-      for (const hint of ["no &&, ;, ||", "| tail -n +A | head -n N", "--field tool_args:<Key> --full --line-start N --line-end M"]) {
+      for (const hint of ["no &&, ;, ||", "analyze has no pipes/redirects", "narrow fields/ranges before --full/--out"]) {
         assert.ok(denied.reason.includes(hint), denied.reason);
       }
     }
@@ -6738,10 +6740,23 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     assert.equal(listZGrants()[0]?.targetConvId, zSelf);
     clearZGrants();
 
-    // Watchpoint 2: jq recursive descent '..' must NOT be blocked as path traversal
+    // Watchpoint 2: jq recursive descent '..' and safe quoted string literals (\\(, #, keywords) must allow
     const dotDotRes = runZ(zParent, `agy-context transcript analyze ${zTarget} --jq '[.. | numbers]'`);
     assert.equal(dotDotRes.decision, "allow", `Watchpoint 2: jq '..' must allow: ${dotDotRes.reason}`);
     clearZGrants();
+
+    for (const okCmd of [
+      `agy-context transcript analyze ${zTarget} --jq '[.[] | select((.content // "") | test("Traceback \\\\(most recent"; "i"))]'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\\\\\\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '[.[] | select((.content // "") | test("# Evidence Report|import|env|stderr|debug"))]'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\"env"'`,
+      `agy-context transcript analyze ${zTarget} --jq '[.[] | select((.content // "") | contains("$ENV"))]'`
+    ]) {
+      const okLit = runZ(zParent, okCmd);
+      assert.equal(okLit.decision, "allow", `A03 safe quoted literal must allow: ${okCmd} -> ${okLit.reason}`);
+      assert.equal(listZGrants().length, 1, `A03 safe quoted literal must mint 1 grant: ${okCmd}`);
+      clearZGrants();
+    }
 
     // A01/A03 negative grammar, pipes, redirects (including 2>/dev/null), wrappers, stream/stage, bad quoting, bad jq exprs -> ALL deny with 0 grants
     const badCmds = [
@@ -6767,6 +6782,12 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       `agy-context transcript analyze ${zTarget} --jq 'env'`,
       `agy-context transcript analyze ${zTarget} --jq '$ENV'`,
       `agy-context transcript analyze ${zTarget} --jq '"\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\\\\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '@uri "\\(env)"'`,
+      `agy-context transcript analyze ${zTarget} --jq '"\\"" + env'`,
+      `agy-context transcript analyze ${zTarget} --jq '"a"env"b"'`,
+      `agy-context transcript analyze ${zTarget} --jq '. # "ok"'`,
+      `agy-context transcript analyze ${zTarget} --jq '"unterminated'`,
       `agy-context transcript analyze ${zTarget} --jq 'import "m" as m; .'`,
       `agy-context transcript analyze ${zTarget} --jq '. # comment'`,
       `agy-context transcript analyze ${zTarget} --jq 'debug'`,
@@ -6775,6 +6796,18 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     for (const cmd of badCmds) {
       const r = runZ(zParent, cmd);
       assert.equal(r.decision, "deny", `A01/A03 must deny: ${cmd}`);
+    }
+    for (const [cmd, reasonRe] of [
+      [`agy-context transcript analyze ${zTarget} --jq '"\\(env)"'`, /String interpolation \\\(\.\.\.\) is disallowed/],
+      [`agy-context transcript analyze ${zTarget} --jq '"\\\\\\(env)"'`, /String interpolation \\\(\.\.\.\) is disallowed/],
+      [`agy-context transcript analyze ${zTarget} --jq '@uri "\\(env)"'`, /String interpolation \\\(\.\.\.\) is disallowed/],
+      [`agy-context transcript analyze ${zTarget} --jq '"unterminated'`, /Unterminated string literal/],
+      [`agy-context transcript analyze ${zTarget} --jq '. # "unterminated'`, /Disallowed jq expression construct/],
+      [`agy-context transcript analyze ${zTarget} --jq '. # "\\(env)"'`, /Disallowed jq expression construct/]
+    ]) {
+      const r = runZ(zParent, cmd);
+      assert.equal(r.decision, "deny", `A03 diagnostic test must deny: ${cmd}`);
+      assert.match(r.reason, reasonRe, `Unexpected hook denial reason for ${cmd}: ${r.reason}`);
     }
     assert.equal(listZGrants().length, 0, "Denied analyze commands must mint 0 grants");
 
@@ -7624,6 +7657,46 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     fs.rmSync(aaTmp, { recursive: true, force: true });
   }
   console.log("✓ Group AA: User-only full readable --user-export hook governance verified");
+}
+
+// ============================================================================
+// Group AB: Benchmark-Mined list Search/Filter Flag & Positional Governance
+// ============================================================================
+{
+  const abParent = "conv-ab-parent-001";
+  const abChild = "conv-ab-child-002";
+  const abBrain = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain");
+  const writeAb = (id, lines) => {
+    const dir = path.join(abBrain, id, ".system_generated", "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "transcript.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  };
+  writeAb(abParent, [{ step_index: 0, type: "USER_INPUT", content: "Top-level list search test" }]);
+  writeAb(abChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-09T00:00:00Z sender=${abParent} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nRestricted worker` }]);
+  try {
+    for (const okCmd of [
+      `agy-context transcript list "suggested fixes" --top-level --opening`,
+      `agy-context transcript list --query "suggested fixes" --kind top-level --has-children --preview --json`,
+      `agy-context transcript ls "root cause" --top-level --limit 5 | head -n 20`
+    ]) {
+      const res = runHook({ conversationId: abParent, toolCall: { name: "run_command", args: { CommandLine: okCmd, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(res.decision, "allow", `Top-level session must allow new list search flags: ${okCmd} -> ${JSON.stringify(res)}`);
+    }
+    for (const badCmd of [
+      `agy-context transcript list "a" "b" --top-level`,
+      `agy-context transcript list --level 2`,
+      `agy-context transcript step 0 ${abParent} --kind top-level`
+    ]) {
+      const res = runHook({ conversationId: abParent, toolCall: { name: "run_command", args: { CommandLine: badCmd, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(res.decision, "deny", `Unsupported list/kind flag or extra positional must deny: ${badCmd}`);
+    }
+    const childDeny = runHook({ conversationId: abChild, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript list "suggested fixes" --top-level --opening`, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(childDeny.decision, "deny", "self-only child must remain denied on list search commands");
+  } finally {
+    fs.rmSync(path.join(abBrain, abParent), { recursive: true, force: true });
+    fs.rmSync(path.join(abBrain, abChild), { recursive: true, force: true });
+  }
+  console.log("✓ Group AB: Benchmark-mined list search/filter hook governance verified");
 }
 
 hermetic.cleanup();

@@ -29,15 +29,17 @@ import {
   inspectTranscriptLineageFromFile,
   formatTranscriptItem,
   formatSingleStepDetail,
+  hasRecordedUpstreamTruncation,
   formatTranscriptAccessStatus,
   scanRecentLaunchRestrictions,
   manageTranscriptAccessPolicy,
   recordTranscriptHookGrant,
   consumeTranscriptAccessGrant,
+  detectedErrorMetadata,
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
-import { computeUserExportRequestDigest, findGoverningPolicyForCaller, planUserExportFiles, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
-import { ensureFixedUserExportDir, expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, publishNewExportFile, realOrNull, resolveUserExportOutDir, validateSafeExportOutDir, validateSafeExportOutPath } from "../lib/path-guards.mjs";
+import { computeAnalyzeRequestDigest, computeUserExportRequestDigest, findGoverningPolicyForCaller, planUserExportFiles, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
+import { ensureFixedUserExportDir, expandUserExportTilde, isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, parseWslUncPath, publishNewExportFile, realOrNull, resolveUserExportOutDir, scanFileLinesSync, validateSafeExportOutDir, validateSafeExportOutPath } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
 import { createRtkShim, prependToPath } from "./helpers/hermetic-fixture.mjs";
@@ -62,6 +64,14 @@ function runCli(args, env = testEnv) {
     encoding: "utf-8",
     env
   });
+}
+
+function createPortableCohortBrain() {
+  const cohortHome = fs.mkdtempSync(path.join(os.tmpdir(), "acs-"));
+  // Keep the fixture representative even when the host uses a long temp path.
+  const standardBrain = path.join(realOrNull(cohortHome), ".gemini", "antigravity", "brain");
+  const cohortBrain = Buffer.byteLength(JSON.stringify(standardBrain)) <= 60 ? standardBrain : path.join(cohortHome, "brain");
+  return { cohortHome, cohortBrain, cohortEnv: { ...testEnv, AGY_BRAIN_DIR: cohortBrain } };
 }
 
 console.log("Running Agy-Context-Saver v2.0.0 Transcript Engine & CLI Tests...\n");
@@ -148,7 +158,7 @@ try {
     }));
     writeSteps("transcript.jsonl", compactSteps);
     const marker = (out) => out.match(/\[Content Truncated[^\]]+\]/)?.[0];
-    const recover = (step) => `full text: agy-context transcript step ${step} --id ${id} --field content --full`;
+    const recover = (step) => `full text: agy-context transcript step ${step} --id ${id} --field content`;
     assert.equal(marker(page(1)), `[Content Truncated; record also compacted upstream; ${recover(102)}]`);
     assert.equal(marker(page(2)), `[Content Truncated (1250 chars omitted); ${recover(104)}]`);
     writeSteps("transcript_full.jsonl", fullSteps);
@@ -159,7 +169,7 @@ try {
     assert.ok(marker(query.stdout)?.includes(recover(100)), query.stdout);
     console.log("✓ Read and query truncation markers identify the recoverable field and step");
     const overflow = page(3, "--mode", "full", "--max-chars", "3000");
-    assert.ok(overflow.includes(`[Block truncated to inline ceiling; full step: agy-context transcript step 106 --id ${id} --field all --full]`));
+    assert.ok(overflow.includes(`[Block truncated to inline ceiling; full step: agy-context transcript step 106 --id ${id} --field content]`));
     assert.ok(Buffer.byteLength(overflow) <= 3000);
     console.log("✓ Oversized read blocks name the full-step recovery command within the byte ceiling");
     const restored = page(1);
@@ -181,7 +191,7 @@ try {
     const shown = Number(snippets.stdout.match(/Matched Steps: 100 \(showing (\d+)\)/)?.[1]);
     assert.ok(shown > 5, `expected more than 5 snippets, saw ${shown}`);
     assert.equal([...snippets.stdout.matchAll(/context before match\nverify marker \d+\ncontext after match/g)].length, shown);
-    assert.match(snippets.stdout, /agy-context transcript step \d+ --id .*--field content --full/);
+    assert.match(snippets.stdout, /agy-context transcript step \d+ --id .*--field content/);
     assert.match(snippets.stdout, /--end \d+/);
     const regexSnippets = runCli(["transcript", "query", "--id", id, "--mode", "full", "VERIFY\\s+marker\\s+\\d+"]);
     assert.equal(regexSnippets.status, 0, regexSnippets.stderr);
@@ -1625,19 +1635,26 @@ try {
     const richGenStep = stepNum - 1;  // Turn 7 GENERIC (has longSingleLine)
     const fullStepRes = runCli(["transcript", "step", "--id", convErg, "--step", String(richAsstStep), "--full"]);
     assert.equal(fullStepRes.status, 0);
-    assert.match(fullStepRes.stdout, /THINK_END_MARKER/, "step --full must bypass 4000c thinking cap");
+    assert.equal(fullStepRes.stdout.includes("THINK_START"), false, "step --field all must omit thinking by default even with --full");
     assert.match(fullStepRes.stdout, /END_CONTENT_MARKER/, "step --full must bypass 240c LARGE_BODY_ARG_KEYS cap");
     assert.match(fullStepRes.stdout, /CMD_TAIL_KEEP_/, "step --full must preserve full 2.5KB CommandLine arg");
+    const fullThinkStepRes = runCli(["transcript", "step", "--id", convErg, "--step", String(richAsstStep), "--full", "--include-thinking"]);
+    assert.equal(fullThinkStepRes.status, 0);
+    assert.match(fullThinkStepRes.stdout, /THINK_END_MARKER/, "step --full --include-thinking must bypass 4000c thinking cap");
+    const fieldThinkRes = runCli(["transcript", "step", "--id", convErg, "--step", String(richAsstStep), "--field", "thinking", "--full"]);
+    assert.equal(fieldThinkRes.status, 0);
+    assert.match(fieldThinkRes.stdout, /THINK_END_MARKER/, "step --field thinking must work directly without --include-thinking");
 
     const fullLineStepRes = runCli(["transcript", "step", "--id", convErg, "--step", String(richGenStep), "--full"]);
     assert.equal(fullLineStepRes.status, 0);
     assert.match(fullLineStepRes.stdout, /_LONG_LINE_END/, "step --full must bypass MAX_LINE_CHARS=1000 cap");
 
-    // Default step and --max-chars > 24000 without --full must still honor 4,000c thinking, 1,000c line, and 240c LARGE_BODY clamps
+    // Default step and --max-chars > 24000 without --full must still honor 4,000c thinking (with --include-thinking), 1,000c line, and 240c LARGE_BODY clamps
     for (const extraFlags of [[], ["--max-chars", "50000"]]) {
-      const clampedDefaultAsst = runCli(["transcript", "step", "--id", convErg, "--step", String(richAsstStep), ...extraFlags]);
+      const clampedDefaultAsst = runCli(["transcript", "step", "--id", convErg, "--step", String(richAsstStep), "--include-thinking", ...extraFlags]);
       assert.equal(clampedDefaultAsst.status, 0);
-      assert.equal(clampedDefaultAsst.stdout.includes("THINK_END_MARKER"), false, `step without --full must enforce 4,000c thinking clamp (${extraFlags.join(" ") || "default"})`);
+      assert.match(clampedDefaultAsst.stdout, /THINK_START/);
+      assert.equal(clampedDefaultAsst.stdout.includes("THINK_END_MARKER"), false, `step --include-thinking without --full must enforce 4,000c thinking clamp (${extraFlags.join(" ") || "default"})`);
       assert.equal(clampedDefaultAsst.stdout.includes("END_CONTENT_MARKER"), false, `step without --full must enforce 240c LARGE_BODY clamp (${extraFlags.join(" ") || "default"})`);
     }
     const nonFullLargeLine = runCli(["transcript", "step", "--id", convErg, "--step", String(richGenStep), "--max-chars", "50000"]);
@@ -2296,8 +2313,8 @@ try {
     assert.equal(sosHop3.nextCursor, null);
 
     // P3 + summaryStart: when Markdown fits (maxResultsTruncated === false) and JSON overflows, serializeBoundedJsonPayload preserves --start
-    const startOnlyJsonOverflow = runCli(["transcript", "query", "STAGE_", convSum, "--summary", "--start", "76", "--limit", "500", "--json", "--max-chars", "1200"]);
-    assertBounded(startOnlyJsonOverflow, 1200);
+    const startOnlyJsonOverflow = runCli(["transcript", "query", "STAGE_", convSum, "--summary", "--start", "76", "--limit", "500", "--json", "--max-chars", "1400"]);
+    assertBounded(startOnlyJsonOverflow, 1400);
     const sojoParsed = JSON.parse(startOnlyJsonOverflow.stdout);
     assert.equal(sojoParsed.jsonTruncated, true);
     assert.equal(sojoParsed.items.at(-1).step_index, 84);
@@ -3095,7 +3112,9 @@ try {
     assert.equal(directAll.data.tool_calls[0].args.WaitMsBeforeAsync, 5000);
     assert.equal(directAll.step.content, "Checking tool execution.\n\nDone.");
     assert.match(directAll.text, /WaitMsBeforeAsync=5000/);
-    assert.match(directAll.text, /> Paragraph one\./);
+    assert.equal(directAll.text.includes("> Paragraph one."), false, "formatSingleStepDetail('all') must omit thinking by default");
+    const directAllThink = formatSingleStepDetail(normCompactSteps[1], 1, "all", { fromCompact: true, includeThinking: true });
+    assert.match(directAllThink.text, /> Paragraph one\./);
 
     const directItem = formatTranscriptItem(normCompactSteps[1], {
       includeThinking: true,
@@ -3140,12 +3159,13 @@ try {
     assert.equal(noArgsHelp.stdout, topHelp.stdout);
 
     const subHelpChecks = [
-      [["transcript", "--help"], /Subcommands:/, /agy-context transcript <subcommand> --help/],
+      [["transcript", "--help"], /\[L#\] matches.*9\.2 KB inline step/s, /agy-context transcript <subcommand> --help/],
       [["transcript", "read", "--help"], /--last-turns/, /--outline/],
       [["transcript", "outline", "--help"], /--outline/, /--start/],
-      [["transcript", "query", "--help"], /--roles.*system.*generic/s, /--full-args/],
+      [["transcript", "query", "--help"], /--roles.*system.*generic.*\[L#\] line/s, /--full-args/],
       [["transcript", "grep", "--help"], /--query/, /--include-tools/],
-      [["transcript", "step", "--help"], /--line-start/, /--tail/],
+      [["transcript", "step", "--help"], /--include-thinking/, /omit bare --full/],
+      [["transcript", "analyze", "--help"], /Hard 9,200-byte output error.*USER_INPUT\|PLANNER_RESPONSE\|/s, /incompleteTrailingRecordOmitted/],
       [["transcript", "health", "--help"], /--json/, /agy-context transcript health/],
       [["transcript", "list", "--help"], /--lineage/, /--parent/],
       [["transcript", "export", "--help"], /--sanitized/, /--out/],
@@ -3341,6 +3361,22 @@ try {
         assert.equal(current.status, 0, current.stderr);
         assert.equal(JSON.parse(current.stdout).convId, t4Child);
         assert.notEqual(runCli(["transcript", "read", "--id", "current"], env).status, 0, "Native grant is single-use");
+      }
+
+      // T-03 (D-03): PreToolUse 'list' grants must be consumed on all 3 error paths (0 orphaned grant-*.json)
+      fs.writeFileSync(t4ChildState, JSON.stringify({ lineage: { parentConvId: t4Parent, isChildSession: true, launchDirective: "deny" } }));
+      const t4GrantsDir = path.join(getStateDir(), "grants");
+      const countPendingGrants = () => (fs.existsSync(t4GrantsDir) ? fs.readdirSync(t4GrantsDir).filter((f) => f.startsWith("grant-")).length : 0);
+      for (const [args, grantTarget] of [
+        [["transcript", "list", "--bogus"], null],
+        [["transcript", "list", "--kind", "bogus"], null],
+        [["transcript", "list", "--parent", "current"], "parent:current"]
+      ]) {
+        assert.equal(recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "list", targetConvId: grantTarget, mode: "open" }), true);
+        assert.equal(countPendingGrants(), 1);
+        const failRes = runCli(args, testEnv);
+        assert.notEqual(failRes.status, 0, `Expected failure for ${args.join(" ")}`);
+        assert.equal(countPendingGrants(), 0, `Orphaned PreToolUse list grant after ${args.join(" ")}: ${failRes.stderr}`);
       }
     } finally {
       if (prevEnvConv !== undefined) process.env.GEMINI_CONVERSATION_ID = prevEnvConv;
@@ -3704,11 +3740,7 @@ try {
     {
       const idFor = (index) => `a5ad4f36-b365-43fa-af25-${index.toString(16).padStart(12, "0")}`;
       const parentId = idFor(0);
-      const cohortHome = fs.mkdtempSync(path.join(os.tmpdir(), "acs-"));
-      // Keep the fixture representative even when the host uses a long temp path.
-      const standardBrain = path.join(realOrNull(cohortHome), ".gemini", "antigravity", "brain");
-      const cohortBrain = Buffer.byteLength(JSON.stringify(standardBrain)) <= 60 ? standardBrain : path.join(cohortHome, "brain");
-      const cohortEnv = { ...testEnv, AGY_BRAIN_DIR: cohortBrain };
+      const { cohortHome, cohortBrain, cohortEnv } = createPortableCohortBrain();
       const fixtures = new Map();
       const previousBrain = process.env.AGY_BRAIN_DIR;
       process.env.AGY_BRAIN_DIR = cohortBrain;
@@ -4513,7 +4545,7 @@ try {
       else assert.match(simulated.stderr, /simulated stdout error/);
     }
 
-    // Relaxed 45,000-byte step ceiling, 25-match inline query default, duplicate step_index deduplication, and read --full footer
+    // Inline-safe 9,200-byte step ceiling (with line-aware next cursor & 512 KB deep opt-in), 25-match inline query default, duplicate step_index deduplication, and read --full footer
     const capConv = "r1-relaxed-caps";
     const capLogs = path.join(brainDir, capConv, ".system_generated", "logs");
     fs.mkdirSync(capLogs, { recursive: true });
@@ -4543,7 +4575,113 @@ try {
 
     const mediumStepRes = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content"]);
     assert.equal(mediumStepRes.status, 0, mediumStepRes.stderr);
-    assert.match(mediumStepRes.stdout, /TAIL_30KB_OK/, "30 KB step content must fit inside the 45,000-byte default ceiling without --full");
+    assert.ok(Buffer.byteLength(mediumStepRes.stdout, "utf8") <= 9200, "Default step content must stay within 9,200-byte inline ceiling");
+    assert.match(mediumStepRes.stdout, /Lines 1-\d+ of 61; Step 1 \(content\) clamped at 9 KB limit; next: --step 1 --field content --line-start \d+/);
+    const mediumNextStart = Number(mediumStepRes.stdout.match(/--line-start (\d+)/)[1]);
+    const mediumStepPage2 = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content", "--line-start", String(mediumNextStart)]);
+    assert.equal(mediumStepPage2.status, 0, mediumStepPage2.stderr);
+    assert.ok(Buffer.byteLength(mediumStepPage2.stdout, "utf8") <= 9200);
+    assert.match(mediumStepPage2.stdout, new RegExp(`Lines ${mediumNextStart}-\\d+ of 61; Step 1 \\(content\\) clamped at 9 KB limit; next: --step 1 --field content --line-start \\d+`));
+    const mediumStepExpanded = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content", "--max-chars", "45000"]);
+    assert.equal(mediumStepExpanded.status, 0, mediumStepExpanded.stderr);
+    assert.match(mediumStepExpanded.stdout, /TAIL_30KB_OK/, "30 KB step content must fit when --max-chars 45000 is passed");
+    const mediumStepFull = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content", "--full"]);
+    assert.equal(mediumStepFull.status, 0, mediumStepFull.stderr);
+    assert.match(mediumStepFull.stdout, /TAIL_30KB_OK/, "30 KB step content must fit under 512 KB --full deep ceiling");
+    const mediumStepJsonDefault = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content", "--json"]);
+    assert.equal(mediumStepJsonDefault.status, 0, mediumStepJsonDefault.stderr);
+    assert.ok(Buffer.byteLength(mediumStepJsonDefault.stdout, "utf8") <= 9200, "Default step --json must stay within 9,200-byte inline ceiling");
+    assert.equal(JSON.parse(mediumStepJsonDefault.stdout).jsonTruncated, true);
+
+    // Match-centered query "<pattern>" --summary + line-aware step clamping + greedy batch packing regressions
+    const mcConv = "r1-match-center-and-step-pack";
+    const mcLogs = path.join(brainDir, mcConv, ".system_generated", "logs");
+    fs.mkdirSync(mcLogs, { recursive: true });
+    const rawB64Token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".repeat(5);
+    const bigJsonLine = JSON.stringify({ alpha: "a".repeat(520), beta: "b".repeat(520), needleField: "JSON_PRETTY_MATCH_HIT" });
+    const mkLines = (p, n, w, ch) => Array.from({ length: n }, (_, i) => `${p}_line_${String(i + 1).padStart(3, "0")}_${ch.repeat(w)}`).join("\n");
+    const mcCompactSteps = [
+      { step_index: 1, type: "GENERIC", status: "DONE", content: "Created At: 2026-12-08T00:00:00Z\nCompleted At: 2026-12-08T00:00:01Z\nCommand exited with code 0.\n\nlineA\nlineB\nMATCH_TOK first hit\nlineC\nMATCH_TOK second hit\nMATCH_TOK third hit" },
+      { step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", content: "Created At: literal dialogue header\nsecond line\nMATCH_TOK dialogue line three" },
+      { step_index: 3, type: "GENERIC", status: "DONE", content: `Created At: 2026-12-08T00:00:02Z\nheader line\n${bigJsonLine}\ntrailing line` },
+      { step_index: 4, type: "GENERIC", status: "DONE", content: "Created At: 2026-12-08T00:00:03Z\nMATCH_HYDRATE_TOK compact stub hit", truncated_fields: ["content"] },
+      { step_index: 5, type: "GENERIC", status: "DONE", content: `prefix ${"p".repeat(160)} data:image/png;base64,${rawB64Token} ${rawB64Token} CENTER_B64_MATCH_TOK ${"q".repeat(160)}\nsecond line` },
+      { step_index: 6, type: "GENERIC", status: "DONE", content: `${"x".repeat(220)} SINGLE_LONG_LINE_MATCH ${"y".repeat(220)}` },
+      { step_index: 7, type: "GENERIC", status: "DONE", content: "first line\nCROSS_TOP\nCROSS_BOTTOM\nlast line" },
+      { step_index: 8, type: "GENERIC", status: "DONE", content: "Created At: STRIPPED_HDR_TOK_2026\nCompleted At: 2026-12-08T00:00:05Z\nnormal body line" },
+      { step_index: 9, type: "PLANNER_RESPONSE", status: "DONE", content: "Checking workspace commands now.", tool_calls: [
+        { name: "read_file", args: { Path: "/home/u/a.mjs" } }, { name: "read_file", args: { Path: "/home/u/b.mjs" } },
+        { name: "read_file", args: { Path: "/home/u/c.mjs" } },
+        { name: "run_command", args: { CommandLine: `${"echo pad; ".repeat(22)}cmd_arg_probe || true # TOOL_CENTER_HIT ${"z".repeat(120)}` } }
+      ] },
+      { step_index: 10, type: "GENERIC", status: "DONE", content: mkLines("step10", 120, 38, "k") },
+      { step_index: 11, type: "GENERIC", status: "DONE", content: mkLines("step11", 120, 38, "v") },
+      { step_index: 12, type: "GENERIC", status: "DONE", content: mkLines("step12", 240, 45, "w") },
+      { step_index: 13, type: "GENERIC", status: "DONE", content: `GIANT_FIRST_LINE_${"g".repeat(10200)}\nsecond_line_after_giant` },
+      { step_index: 14, type: "GENERIC", status: "DONE", content: "step14_small_tail_body", thinking: "HIDDEN_THINK_ONLY_TOK" }
+    ];
+    const mcFullSteps = mcCompactSteps.map((s) => s.step_index === 4
+      ? { step_index: 4, type: "GENERIC", status: "DONE", content: "Created At: 2026-12-08T00:00:03Z\nMATCH_HYDRATE_TOK compact stub hit\nmid1\nmid2\nMATCH_HYDRATE_TOK deep 2\nMATCH_HYDRATE_TOK deep 3" }
+      : s);
+    fs.writeFileSync(path.join(mcLogs, "transcript.jsonl"), mcCompactSteps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+    fs.writeFileSync(path.join(mcLogs, "transcript_full.jsonl"), mcFullSteps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+
+    const qSum = (pat) => {
+      const r = runCli(["transcript", "query", pat, "--id", mcConv, "--summary"]);
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    const sOut = (spec, field, ...extra) => {
+      const r = runCli(["transcript", "step", spec, "--id", mcConv, "--field", field, ...extra]);
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(Buffer.byteLength(r.stdout, "utf8") <= 9200, `step ${spec} exceeded 9200 B`);
+      return r.stdout;
+    };
+    for (const [pat, mustMatch, mustNotInclude] of [
+      ["MATCH_TOK", [/Step 1 \| GENERIC\]\*\*: \[L5\] MATCH_TOK first hit \(\+2 more\)/, /Step 2 \| ASSISTANT\]\*\*: \[L3\] MATCH_TOK dialogue line three(?:\n|$)/], []],
+      ["MATCH_HYDRATE_TOK", [/Step 4 \| GENERIC\]\*\*: \[L1\] MATCH_HYDRATE_TOK compact stub hit \(\+2 more\)/], []],
+      ["CENTER_B64_MATCH_TOK", [/Step 5 \| GENERIC\]\*\*: \[L1\][^\n]*CENTER_B64_MATCH_TOK/], [rawB64Token.slice(0, 80)]],
+      ["SINGLE_LONG_LINE_MATCH", [/Step 6 \| GENERIC\]\*\*: \.\.\.[^\n]*SINGLE_LONG_LINE_MATCH[^\n]*\.\.\./], ["[L1]"]],
+      ["CROSS_TOP\\nCROSS_BOTTOM", [/Step 7 \| GENERIC\]\*\*: \[L2\][^\n]*CROSS_TOP CROSS_BOTTOM/], []],
+      ["STRIPPED_HDR_TOK_2026", [/Step 8 \| GENERIC\]\*\*: Created At: STRIPPED_HDR_TOK_2026/], ["[L"]],
+      ["TOOL_CENTER_HIT", [/Step 9 \| ASSISTANT\]\*\*:[^\n]*\[tools: run_command\(CommandLine="[^"]*TOOL_CENTER_HIT/], []]
+    ]) {
+      const out = qSum(pat);
+      for (const rx of mustMatch) assert.match(out, rx, `query "${pat}" --summary mismatch`);
+      for (const bad of mustNotInclude) assert.equal(out.includes(bad), false, `query "${pat}" --summary leaked "${bad}"`);
+    }
+    const jsonLineNum = qSum("JSON_PRETTY_MATCH_HIT").match(/Step 3 \| GENERIC\]\*\*: \[L(\d+)\][^\n]*JSON_PRETTY_MATCH_HIT/)?.[1];
+    assert.ok(jsonLineNum, "Pretty-printed JSON line must report exact [L#]");
+    for (const [stepId, lineNo, tok] of [["1", "5", "MATCH_TOK first hit"], ["2", "3", "MATCH_TOK dialogue line three"], ["3", jsonLineNum, "JSON_PRETTY_MATCH_HIT"]]) {
+      assert.ok(sOut(stepId, "content", "--line-start", lineNo, "--line-end", lineNo).includes(tok), `[L${lineNo}] parity failed on step ${stepId}`);
+    }
+    const batchPack = sOut("10,11", "content");
+    assert.match(batchPack, /step10_line_120_/);
+    assert.equal(batchPack.includes("Step 10 (content) clamped"), false);
+    assert.match(batchPack, /next: `--step 11`/);
+    const batchBig = sOut("12,14", "content");
+    assert.match(batchBig, /Lines 1-\d+ of 240; Step 12 \(content\) clamped in batch view at 9 KB; next: --step 12 --field content --line-start \d+/);
+    assert.match(batchBig, /next: `--step 14`/);
+    assert.match(sOut("12", "content", "--tail", "180"), /Lines 61-\d+ of 240; Step 12 \(content\) clamped at 9 KB limit; next: --step 12 --field content --line-start \d+/);
+    const giantOut = sOut("13", "content");
+    assert.match(giantOut, /Step 13 \(content\) clamped at 9 KB limit/);
+    assert.equal(giantOut.includes("--line-start 2"), false);
+    assert.equal(sOut("12", "all").includes("--field all --line-start"), false);
+    // Unified thinking exclusion in query + parser fixes (step --start/--end <id>, read --start/--end without --outline) + 80c timeline summary
+    assert.match(qSum("HIDDEN_THINK_ONLY_TOK"), /No matching steps found/, "query without --include-thinking must not match thinking-only tokens");
+    const qThinkInc = runCli(["transcript", "query", "HIDDEN_THINK_ONLY_TOK", "--id", mcConv, "--summary", "--include-thinking"]);
+    assert.equal(qThinkInc.status, 0, qThinkInc.stderr);
+    assert.match(qThinkInc.stdout, /Step 14 \| GENERIC\]\*\*.*HIDDEN_THINK_ONLY_TOK/);
+    const stepRangePosId = runCli(["transcript", "step", "--start", "1", "--end", "2", mcConv, "--field", "content"]);
+    assert.equal(stepRangePosId.status, 0, stepRangePosId.stderr);
+    assert.match(stepRangePosId.stdout, /Step 1 Content[\s\S]*Step 2 Content/);
+    const badReadStart = runCli(["transcript", "read", mcConv, "--start", "1", "--end", "3"]);
+    assert.notEqual(badReadStart.status, 0, "read --start/--end without --outline/--summary must fail closed");
+    assert.match(badReadStart.stderr, /requires '--outline' or '--summary'/);
+    const plainTimeline = runCli(["transcript", "query", "--id", mcConv, "--summary", "--start", "6", "--end", "6"]);
+    assert.equal(plainTimeline.status, 0, plainTimeline.stderr);
+    assert.ok(plainTimeline.stdout.match(/Step 6 \| GENERIC\]\*\*: ([^\n]+)/)[1].length <= 80, "Plain timeline summary preview must cap at 80 chars");
+    fs.rmSync(path.join(brainDir, mcConv), { recursive: true, force: true });
 
     const inlineQuery12 = runCli(["transcript", "query", "inline_match_tok_", "--id", capConv]);
     assert.equal(inlineQuery12.status, 0, inlineQuery12.stderr);
@@ -4594,12 +4732,13 @@ try {
     fs.writeFileSync(path.join(d1Logs, "transcript.jsonl"), d1Steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
 
     // O-B1a (D1): Markdown notice byte sizes, unmutated JSON, line-slice coordinates, clamp coexistence, tiny-budget error
-    for (const [idx, expectedBytes] of [[0, 247], [1, 247], [2, 247], [19, 248], [170, 249]]) {
-      const notice = `\n\n[Upstream note: target step ${idx} contains a recorded Antigravity truncation preview. ACS can retrieve the stored text but cannot reconstruct bytes omitted from that source record. Re-fetching this same preview will not recover those omitted bytes.]`;
+    for (const [idx, expectedBytes] of [[0, 256], [1, 256], [2, 256], [19, 257], [170, 258]]) {
+      const notice = `[Upstream note: target step ${idx} contains a recorded Antigravity truncation preview. ACS can retrieve the stored text but cannot reconstruct bytes omitted from that source record. Re-fetching or re-slicing this preview will not recover those omitted bytes.]\n\n`;
       assert.equal(Buffer.byteLength(notice, "utf8"), expectedBytes, `D1 notice UTF-8 bytes for step ${idx}`);
       for (const f of ["all", "content"]) {
         const md = await getStepDetail({ conversationId: d1Conv, stepIndex: idx, field: f });
-        assert.ok(!md.isError && md.text.endsWith(notice), `D1 MD ${f} step ${idx} must append notice`);
+        const expectedPrefix = f === "content" ? `### Step ${idx} Content\n\n${notice}` : notice;
+        assert.ok(!md.isError && md.text.startsWith(expectedPrefix), `D1 MD ${f} step ${idx} must prepend notice above body`);
         assert.equal(md.upstreamTruncated, true, `D1 JSON metadata step ${idx} ${f}`);
         assert.ok(!String(md.step?.content ?? md.data ?? "").includes("[Upstream note:"), "D1 must not mutate step/data");
       }
@@ -4610,10 +4749,10 @@ try {
     const sliceMd = await getStepDetail({ conversationId: d1Conv, stepIndex: 1, field: "content", lineStart: 10, lineEnd: 25 });
     const sliceJson = await getStepDetail({ conversationId: d1Conv, stepIndex: 1, field: "content", lineStart: 10, lineEnd: 25, slicedJson: true });
     assert.equal(sliceJson.lineSlice.totalLines, 222, "D1 line slice totalLines must ignore notice");
-    assert.match(sliceMd.text, /\[Lines 10-25 of 222\]\n\n\[Upstream note: target step 1 /);
+    assert.match(sliceMd.text, /^### Step 1 Content\n\n\[Upstream note: target step 1 [\s\S]*\[Lines 10-25 of 222\]$/);
     const clampD1 = await getStepDetail({ conversationId: d1Conv, stepIndex: 1, field: "content", maxOutputChars: 2000 });
     assert.ok(Buffer.byteLength(clampD1.text + "\n", "utf8") <= 2000, "D1 clamped MD + notice must fit maxOutputChars");
-    assert.match(clampD1.text, /Step 1 \(content\) clamped[\s\S]*\[Upstream note: target step 1 /);
+    assert.match(clampD1.text, /^### Step 1 Content\n\n\[Upstream note: target step 1 [\s\S]*Step 1 \(content\) clamped/);
     const batchD1 = await getStepDetail({ conversationId: d1Conv, stepIndex: "0,2,3,7", field: "content" });
     assert.deepEqual(batchD1.steps.map((s) => [s.stepIndex, Boolean(s.upstreamTruncated)]), [[0, true], [2, true], [3, false], [7, false]]);
     for (const negIdx of [3, 4, 5, 6, 7]) {
@@ -4630,6 +4769,18 @@ try {
       assert.equal(tinyCli.status, 1, `D1 tiny-budget CLI ${extra.join(" ")} must exit 1`);
       assert.equal(tinyCli.stdout, "", `D1 tiny-budget CLI ${extra.join(" ")} must emit 0 stdout`);
     }
+    // Header fast-path parity: bare \r truncation detection + stripLeadingHostTimestampHeaders EOF/header-only/CRLF/CR cases
+    assert.equal(hasRecordedUpstreamTruncation({ type: "GENERIC", content: `Created At: 2026-01-01T00:00:00Z\r${spillBanner}\rbody` }), true, "bare \\r before spill banner must detect truncation");
+    assert.equal(hasRecordedUpstreamTruncation({ type: "GENERIC", content: `Created At: 2026-01-01T00:00:00Z\r\r${spillBanner}` }), true, "double bare \\r before spill banner must detect truncation");
+    assert.equal(hasRecordedUpstreamTruncation({ type: "GENERIC", content: "Created At: 2026-01-01T00:00:00Z\rnormal body" }), false, "bare \\r before normal body must not false-positive");
+    const hdrOnlyEof = formatSingleStepDetail({ type: "GENERIC", content: "Created At: 2026-01-01T00:00:00Z" }, 90, "content");
+    assert.equal(hdrOnlyEof.text, "### Step 90 Content\n\n(No content in step)");
+    const hdrHookOnlyNl = formatSingleStepDetail({ type: "GENERIC", content: "Created At: 2026-01-01T00:00:00Z\nA pre-tool hook changed the arguments of this tool call before it ran.\n" }, 91, "content");
+    assert.equal(hdrHookOnlyNl.text, "### Step 91 Content\n\nA pre-tool hook changed the arguments of this tool call before it ran.");
+    const crNoHdr = formatSingleStepDetail({ type: "GENERIC", content: "line1\r\nline2\rline3" }, 92, "content");
+    assert.equal(crNoHdr.text, "### Step 92 Content\n\nline1\nline2\nline3");
+    const hdrBlankBody = formatSingleStepDetail({ type: "GENERIC", content: "Created At: 2026-01-01T00:00:00Z\n   \n\nbody1\nbody2" }, 93, "content");
+    assert.equal(hdrBlankBody.text, "### Step 93 Content\n\nbody1\nbody2");
 
     // O-B1b (D3): Normalized detectedError parity without mutating status, data, outline, or export
     const d3Conv = "conv-b1-d3";
@@ -4850,6 +5001,8 @@ try {
         assert.equal(r.status, 1, `A01 invalid args must exit 1: ${bad.join(" ")}`);
         assert.equal(r.stdout, "");
         assert.match(r.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+        assert.match(r.stderr, /Check analyze --help/);
+        assert.doesNotMatch(r.stderr, /use query --summary/);
       }
       assert.equal(listGrants().length, 1, "Watchpoint 4: analyze parse errors must not touch sibling grants");
       assert.equal(runAnalyzeCli(["--help"], topEnv).status, 0);
@@ -4861,6 +5014,8 @@ try {
       assert.equal(noGrant.status, 1);
       assert.equal(noGrant.stdout, "");
       assert.match(noGrant.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+      assert.match(noGrant.stderr, /Stop and report the failure/);
+      assert.doesNotMatch(noGrant.stderr, /use query|projected step/);
       // Denial precedes source existence check
       const missingUnauth = runAnalyzeCli(["nonexistent-conv-xyz", "--jq", "length"], topEnv);
       assert.equal(missingUnauth.status, 1);
@@ -4946,10 +5101,46 @@ try {
         assert.equal(noHomeJq.status, 1, "A03 hostile HOME/.jq must not load");
         assert.equal(noHomeJq.stdout, "");
         assert.doesNotMatch(noHomeJq.stderr, /synth_home_leak|LEAKED|TOPSECRET/);
-        for (const badExpr of ["env", "$ENV", '"\\(env)"', 'import "x" as x; .', "import #c", '"x" | modulemeta', 'include "x"; .', "debug", "stderr", "halt_error(1)", "input_filename"]) {
+        for (const [badExpr, expectedErrRe] of [
+          ['"\\(env)"', /String interpolation \\\(\.\.\.\) is disallowed in jq \(use \+ and tostring\)/],
+          ['"\\\\\\(env)"', /String interpolation \\\(\.\.\.\) is disallowed in jq \(use \+ and tostring\)/],
+          ['@uri "\\(env)"', /String interpolation \\\(\.\.\.\) is disallowed in jq \(use \+ and tostring\)/],
+          ['"unterminated', /Unterminated string literal in jq expression/],
+          ['"trailing\\', /Unterminated string literal in jq expression/],
+          ['. # "unterminated', /Disallowed jq expression construct/],
+          ['. # "\\(env)"', /Disallowed jq expression construct/],
+          ["env", /Disallowed jq expression construct/],
+          ["$ENV", /Disallowed jq expression construct/],
+          ['"\\"" + env', /Disallowed jq expression construct/],
+          ['"a"env"b"', /Disallowed jq expression construct/],
+          ['. # "ok"', /Disallowed jq expression construct/],
+          ['import "x" as x; .', /Disallowed jq expression construct/],
+          ["import #c", /Disallowed jq expression construct/],
+          ['"x" | modulemeta', /Disallowed jq expression construct/],
+          ['include "x"; .', /Disallowed jq expression construct/],
+          ["debug", /Disallowed jq expression construct/],
+          ["stderr", /Disallowed jq expression construct/],
+          ["halt_error(1)", /Disallowed jq expression construct/],
+          ["input_filename", /Disallowed jq expression construct/]
+        ]) {
           const r = runAnalyzeCli([aTarget, "--jq", badExpr], topEnv);
           assert.equal(r.status, 1, `A03 bad expr must reject: ${badExpr}`);
           assert.equal(r.stdout, "");
+          assert.match(r.stderr, expectedErrRe, `A03 expected reason for ${badExpr}: ${r.stderr}`);
+          assert.match(r.stderr, /Check analyze --help/);
+          assert.doesNotMatch(r.stderr, /use query|projected step/);
+        }
+        // Quoted search literals containing regex \\(, #, or disallowed keywords must be allowed
+        for (const safeLitExpr of [
+          '[.[] | select((.content // "") | test("Traceback \\\\(most recent"; "i"))] | length',
+          '"\\\\\\\\(env)"',
+          '[.[] | select((.content // "") | test("# Evidence Report|import|env|stderr|debug"))] | length',
+          '"\\"env"',
+          '[.[] | select((.content // "") | contains("$ENV"))] | length'
+        ]) {
+          mintAnalyze(aTop, aTarget, safeLitExpr);
+          const okLit = runAnalyzeCli([aTarget, "--jq", safeLitExpr], topEnv);
+          assert.equal(okLit.status, 0, `A03 safe quoted literal must allow (${safeLitExpr}): ${okLit.stderr}`);
         }
         // Child error after partial stdout must emit 0 stdout and never leak error string
         mintAnalyze(aTop, aTarget, '1, error("SECRET_ERR_TOKEN")');
@@ -4957,6 +5148,28 @@ try {
         assert.equal(partialErr.status, 1);
         assert.equal(partialErr.stdout, "");
         assert.doesNotMatch(partialErr.stderr, /SECRET_ERR_TOKEN/);
+        assert.match(partialErr.stderr, /Check jq syntax and record schema; simplify the filter\./);
+        // Zero-leak safe classification of jq compile escape, null-field, string-split, and huge-stderr ENOBUFS errors
+        for (const [errExpr, expectRe] of [
+          ['"\\x27"', /invalid string escape; use --jq64/i],
+          ["null | to_entries[]", /runtime null error: guard optional fields/i],
+          ['null | test("a")', /runtime null error: guard optional fields/i],
+          ['null | split("\\n")', /runtime string error: guard optional text fields/i]
+        ]) {
+          mintAnalyze(aTop, aTarget, errExpr);
+          const er = runAnalyzeCli([aTarget, "--jq", errExpr], topEnv);
+          assert.equal(er.status, 1, `Expected jq failure for: ${errExpr}`);
+          assert.equal(er.stdout, "");
+          assert.match(er.stderr, expectRe, `Unexpected stderr for ${errExpr}: ${er.stderr}`);
+          assert.match(er.stderr, /Check jq syntax and record schema; simplify the filter\./);
+        }
+        const hugeErrExpr = 'error("SECRET_" + ("X" * 70000))';
+        mintAnalyze(aTop, aTarget, hugeErrExpr);
+        const hugeErr = runAnalyzeCli([aTarget, "--jq", hugeErrExpr], topEnv);
+        assert.equal(hugeErr.status, 1, "Huge jq stderr must fail as JQ_FAILED");
+        assert.equal(hugeErr.stdout, "");
+        assert.match(hugeErr.stderr, /Check jq syntax and record schema; simplify the filter\./);
+        assert.doesNotMatch(hugeErr.stderr, /hard limit|exceeds 65,536|SECRET_|XXXX/i);
 
         // A04: closed schema (no thinking/tokens/model), D1/D3, dup/null step_index, compact fallback, partial tail, capture integrity, 16 MiB+1
         mintAnalyze(aTop, aTarget, ".");
@@ -5010,6 +5223,8 @@ try {
           const r = runAnalyzeCli([cid, "--jq", "length"], topEnv);
           assert.equal(r.status, 1, `A04 invalid record fixture ${cid} must fail`);
           assert.equal(r.stdout, "");
+          assert.match(r.stderr, /Stop and report the failure/);
+          assert.doesNotMatch(r.stderr, /use query|projected step/);
           fs.rmSync(path.join(brainDir, cid), { recursive: true, force: true });
         }
 
@@ -5031,6 +5246,15 @@ try {
         const exactOver = runAnalyzeCli([aTarget, "--jq", overExpr], topEnv);
         assert.equal(exactOver.status, 1, "A05 9,201 B envelope must reject");
         assert.equal(exactOver.stdout, "");
+        assert.match(exactOver.stderr, /Analytical output is 9,201 bytes \(hard limit 9,200 bytes\)/);
+        assert.match(exactOver.stderr, /Project fewer fields or return counts \(or use inline query --summary \/ step --field\); do not pipe analyze output\./);
+        const giantOutExpr = '"x" * 70000';
+        mintAnalyze(aTop, aTarget, giantOutExpr);
+        const giantOut = runAnalyzeCli([aTarget, "--jq", giantOutExpr], topEnv);
+        assert.equal(giantOut.status, 1, "A05 >64 KiB stdout must reject as BUDGET_EXCEEDED");
+        assert.equal(giantOut.stdout, "");
+        assert.match(giantOut.stderr, /Analytical output exceeds 65,536 bytes \(hard limit 9,200 bytes\)/);
+        assert.match(giantOut.stderr, /Project fewer fields or return counts \(or use inline query --summary \/ step --field\); do not pipe analyze output\./);
         // Multi-value ordering + timeout enforcement
         mintAnalyze(aTop, aTarget, "1, 2, 3");
         const multiRes = runAnalyzeCli([aTarget, "--jq", "1, 2, 3"], topEnv);
@@ -5042,6 +5266,7 @@ try {
         assert.equal(timedOut.status, 1, "A05 nonterminating jq filter must time out");
         assert.equal(timedOut.stdout, "");
         assert.match(timedOut.stderr, /timeout/i);
+        assert.match(timedOut.stderr, /pre-filter records with select\(test\(\.\.\.\)\) before split\("\\n"\)\[\] \| test\(\.\.\.\), or use query\./);
 
         // A06: synthetic exact W1-W4 (full args, masked join, chronology, verbatim report, SYSTEM_MESSAGE & parent-only discovery)
         const w1Expr = '(reduce .[] as $o ({}; if $o.type=="PLANNER_RESPONSE" then reduce range(0; ($o.tool_calls//[])|length) as $i (.; .[($o.step_index+1+$i|tostring)]={planner:$o.step_index,name:$o.tool_calls[$i].name,arg:$o.tool_calls[$i].args.CommandLine}) else . end)) as $tc | {errors:[.[]|select(.status=="ERROR" or .detectedError==true)|{step:.step_index,planner:$tc[(.step_index|tostring)].planner,arg:$tc[(.step_index|tostring)].arg}],masked:[.[]|select(.type=="GENERIC" and ((.content//"")|test("Unknown JSON field")))|{step:.step_index,planner:$tc[(.step_index|tostring)].planner,arg:$tc[(.step_index|tostring)].arg}]}';
@@ -6286,6 +6511,618 @@ try {
       for (const c of [uConvFull, uConvChild1, uConvChild2]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
     }
     console.log("✓ Section 20 (User-only full human-readable --user-export) verified");
+  }
+
+  // ==========================================================================
+  // 21. Benchmark-Mined CLI Upgrades & Cumulative Adversarial Edge Cases
+  // ==========================================================================
+  console.log("\n--- 21. Benchmark-Mined CLI Upgrades & Adversarial Regressions ---");
+  const writeSessionLogs = (id, compact, full = compact, rootBrain = brainDir) => {
+    const dir = path.join(rootBrain, id, ".system_generated", "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "transcript.jsonl"), compact.map((r) => (typeof r === "string" ? r : JSON.stringify(r))).join("\n") + "\n");
+    if (full) fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), full.map((r) => (typeof r === "string" ? r : JSON.stringify(r))).join("\n") + "\n");
+  };
+  {
+    const mParent = "mine-parent-b05-0001";
+    const mChild = "mine-child-b05-0002";
+    const mOtherTop = "mine-other-top-0003";
+    const mAudit = "mine-audit-b03-0004";
+    const mExportDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mine-export-"));
+    try {
+      const pkcs8Key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDummyKeyBody==\n-----END PRIVATE KEY-----";
+      writeSessionLogs(mParent, [
+        { step_index: 31, type: "USER_INPUT", status: "DONE", created_at: "2026-12-04T06:15:26Z", content: "<USER_REQUEST>\nreview your suggested fixes, and determine if it actually resolves the root cause.\n</USER_REQUEST>" },
+        { step_index: 32, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-04T06:15:30Z", content: "Checking the CLI." },
+        { step_index: 40, type: "USER_INPUT", status: "DONE", created_at: "2026-12-04T06:16:00Z", content: "First duplicate step 40" },
+        { step_index: 40, type: "USER_INPUT", status: "DONE", created_at: "2026-12-04T06:16:01Z", content: "Second duplicate step 40" }
+      ]);
+      writeSessionLogs(mChild, [
+        { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T06:17:00Z sender=${mParent} priority=MESSAGE_PRIORITY_HIGH content=Audit child task brief\n</SYSTEM_MESSAGE>` },
+        { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "Completed child audit." }
+      ], null);
+      writeSessionLogs(mOtherTop, [
+        { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Unrelated top-level session" },
+        { step_index: 1, type: "GENERIC", status: "DONE", content: "Mentions review your suggested fixes only in body" }
+      ], null);
+      writeSessionLogs(mAudit, [
+        { step_index: 10, type: "USER_INPUT", status: "DONE", content: `Audit PKCS#8 secret:\n${pkcs8Key}` },
+        { step_index: 11, type: "CHECKPOINT", status: "DONE", content: "# Resuming from a compaction" },
+        {
+          step_index: 12,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "read_file", args: { Path: "a.js" } },
+            { name: "run_command", args: { CommandLine: "rg missing" } }
+          ]
+        },
+        { step_index: 13, type: "GENERIC", status: "DONE", content: "Showing lines 1-10 of 10" },
+        { step_index: 14, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nNo output from the command." },
+        { step_index: 15, type: "GENERIC", status: "DONE", content: "The tool's output was truncated due to being too long. You can find the full output at file:///tmp/out.txt\nHere is a preview:\nCommand exited with code 2.\n\nCommand output:\nfatal boom" },
+        { step_index: 16, type: "SYSTEM_MESSAGE", status: "DONE", content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T03:14:36Z sender=${mAudit}/task-9 priority=MESSAGE_PRIORITY_HIGH content=Task id "${mAudit}/task-9" finished with result:\nCommand exited with code 1.\n\nCommand output:\nAssertionError\n</SYSTEM_MESSAGE>` },
+        { step_index: 17, type: "SYSTEM_MESSAGE", status: "DONE", content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T03:15:00Z sender=${mAudit}/task-10 priority=MESSAGE_PRIORITY_HIGH content=Task id "${mAudit}/task-10" finished with result:\nCommand exited with code 0.\n\nCommand output:\nAll passed\n</SYSTEM_MESSAGE>` }
+      ]);
+
+      // 21.1 list cross-session opening/body/--has-children search & fail-closed validation
+      const listOpen = runCli(["transcript", "list", "review your suggested fixes", "--top-level", "--opening", "--json"]);
+      assert.equal(listOpen.status, 0, listOpen.stderr);
+      const listOpenJson = JSON.parse(listOpen.stdout);
+      assert.equal(listOpenJson.total, 1, `Expected only opening match (got ${JSON.stringify(listOpenJson)})`);
+      assert.equal(listOpenJson.conversations[0].conversationId, mParent);
+      assert.equal(listOpenJson.conversations[0].firstStepIndex, 31);
+      assert.equal(listOpenJson.conversations[0].childCount, 1);
+      assert.equal(listOpenJson.conversations[0].matchedIn, "opening");
+      assert.equal(listOpenJson.stoppedEarly, false);
+
+      const listBody = runCli(["transcript", "list", "--query", "review your suggested fixes", "--top-level", "--json"]);
+      assert.equal(listBody.status, 0, listBody.stderr);
+      const listBodyIds = JSON.parse(listBody.stdout).conversations.map((c) => c.conversationId);
+      assert.ok(listBodyIds.includes(mParent) && listBodyIds.includes(mOtherTop), "Full list --query must find both opening and body matches");
+
+      const listHasKids = runCli(["transcript", "list", "--top-level", "--has-children", "--json"]);
+      assert.equal(listHasKids.status, 0, listHasKids.stderr);
+      const kidsIds = JSON.parse(listHasKids.stdout).conversations.map((c) => c.conversationId);
+      assert.ok(kidsIds.includes(mParent) && !kidsIds.includes(mOtherTop), "--has-children must filter strictly to parents with children");
+
+      for (const [args, desc] of [
+        [["transcript", "list", "--opening"], "--opening without query"],
+        [["transcript", "list", "--top-level", "--kind", "subagent"], "conflicting --top-level and --kind"],
+        [["transcript", "list", "--kind", "bogus"], "invalid --kind"]
+      ]) {
+        assert.notEqual(runCli(args).status, 0, `${desc} must fail`);
+      }
+
+      // T-13 (D-19): firstStepIndex without --preview, CHECKPOINT(50)->USER_INPUT(51), swarm assignment & compacted child opening
+      const mCpTop = "11111111-1111-4111-8111-555555555555";
+      const mSwarm = "11111111-1111-4111-8111-666666666666";
+      const mCompChild = "11111111-1111-4111-8111-777777777777";
+      try {
+        writeSessionLogs(mCpTop, [
+          { step_index: 50, type: "CHECKPOINT", status: "DONE", content: "compacted" },
+          { step_index: 51, type: "USER_INPUT", status: "DONE", content: "Post-checkpoint prompt D19" }
+        ], null);
+        writeSessionLogs(mSwarm, [
+          { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${mParent} content=[swarm] new board message` },
+          { step_index: 1, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${mParent} content=Your assignment (recorded on the board as #1 for @auditor): SWARM_ASSIGN_NEEDLE_D19` }
+        ], null);
+        writeSessionLogs(mCompChild, [
+          { step_index: 20, type: "CHECKPOINT", status: "DONE", content: "compacted child" },
+          { step_index: 21, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${mParent} priority=MESSAGE_PRIORITY_HIGH content=COMPACTED_CHILD_BRIEF_D19` }
+        ], null);
+        const lineageNoPrev = JSON.parse(runCli(["transcript", "list", "--lineage", "--limit", "50", "--json"]).stdout).conversations;
+        assert.equal(lineageNoPrev.find((c) => c.conversationId === mParent)?.firstStepIndex, 31, "T-13: list --lineage --json must emit firstStepIndex without --preview");
+        assert.equal(lineageNoPrev.find((c) => c.conversationId === mCpTop)?.firstStepIndex, 50, "T-13: CHECKPOINT(50)->USER_INPUT(51) must keep firstStepIndex=50");
+        const swarmOpen = JSON.parse(runCli(["transcript", "list", "SWARM_ASSIGN_NEEDLE_D19", "--kind", "swarm", "--opening", "--json"]).stdout);
+        assert.equal(swarmOpen.conversations[0]?.conversationId, mSwarm, "T-13: swarm assignment line 1 must update openingRecord for --opening");
+        const parentWithComp = runCli(["transcript", "list", "--parent", mParent, "--lineage"]).stdout;
+        assert.match(parentWithComp, /prompt: COMPACTED_CHILD_BRIEF_D19/, "T-13: compacted CHECKPOINT->SYSTEM_MESSAGE child must show opening preview");
+      } finally {
+        for (const c of [mCpTop, mSwarm, mCompChild]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+      }
+
+      // 21.2 Out-of-range query & missing step diagnostics on sparse transcript
+      const emptyRange = runCli(["transcript", "query", "review your suggested fixes", "--id", mParent, "--roles", "user", "--start", "0", "--end", "3", "--summary"]);
+      assert.equal(emptyRange.status, 0, emptyRange.stderr);
+      assert.match(emptyRange.stdout, /range: 0\.\.3/);
+      assert.match(emptyRange.stdout, /transcript spans step_index 31\.\.40 \(4 records; 0 records in requested range\)/);
+      assert.match(runCli(["transcript", "step", "0", mParent]).stderr, /available step_index range: 31\.\.40, 4 records/);
+      assert.match(runCli(["transcript", "step", "35", mParent]).stderr, /step gap within available range 31\.\.40, 4 records/);
+
+      // 21.3 Duplicate step_index disclosure + T-05 (D-05/D-06) + T-06 (D-07/D-16)
+      const dupDisc = runCli(["transcript", "query", "", "--id", mParent, "--roles", "user", "--summary"]);
+      assert.equal(dupDisc.status, 0, dupDisc.stderr);
+      assert.match(dupDisc.stdout, /Matched Steps: 2 \(showing 2 in compact summary mode; 1 duplicate step_index collapsed: \[40\]\)/);
+
+      const mDupHyd = "11111111-1111-4111-8111-888888888888";
+      const mDupMerge = "11111111-1111-4111-8111-999999999999";
+      try {
+        writeSessionLogs(
+          mDupHyd,
+          [
+            { step_index: 1, type: "USER_INPUT", content: "turn 1" },
+            { step_index: 2, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "cmd1" } }] },
+            { step_index: 40, type: "GENERIC", content: "FIRST_OCC_UNMATCHED_COMPACT" },
+            { step_index: 3, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "cmd2" } }] },
+            { step_index: 40, type: "GENERIC", content: "Command exited with code 1.\n...", truncated_fields: ["content"] },
+            { step_index: 4, type: "USER_INPUT", content: "turn 2 reset" },
+            { step_index: 5, type: "GENERIC", content: "Command exited with code 1.\nGEN_TURN2_ERR" }
+          ],
+          [
+            { step_index: 1, type: "USER_INPUT", content: "turn 1" },
+            { step_index: 2, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "cmd1" } }] },
+            { step_index: 40, type: "GENERIC", content: "FIRST_OCC_WRONG_FULL_BODY" },
+            { step_index: 3, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "cmd2" } }] },
+            { step_index: 40, type: "GENERIC", content: "Command exited with code 1.\nSECOND_OCC_MATCH_NEEDLE" },
+            { step_index: 4, type: "USER_INPUT", content: "turn 2 reset" },
+            { step_index: 5, type: "GENERIC", content: "Command exited with code 1.\nGEN_TURN2_ERR" }
+          ]
+        );
+        const qD05 = await queryTranscript({ conversationId: mDupHyd, query: "SECOND_OCC_MATCH_NEEDLE", roles: ["all"], summaryOnly: true });
+        assert.equal(qD05.matchedCount, 1);
+        assert.ok(qD05.text.includes("SECOND_OCC_MATCH_NEEDLE") && !qD05.text.includes("FIRST_OCC_WRONG_FULL_BODY"), "T-05 (D-05): literal prefilter must hydrate occ 1, not occ 0");
+        assert.equal(qD05.items[0].precedingToolStep, 3, "T-05 (D-06): tailItem must inherit precedingToolStep");
+
+        const qGenTurn2 = await queryTranscript({ conversationId: mDupHyd, query: "GEN_TURN2_ERR", roles: ["generic"], summaryOnly: true });
+        assert.equal(qGenTurn2.items[0].precedingToolStep, undefined, "T-06 (D-16): literal --roles generic must reset precedingToolStep across USER_INPUT");
+        const qUnboundedMiss = await queryTranscript({ conversationId: mDupHyd, query: "NO_SUCH_LITERAL_T06", roles: ["all"] });
+        assert.equal(qUnboundedMiss.stepRange, undefined, "T-06 (D-16): 0-match unbounded literal must not emit partial stepRange");
+
+        // T-05/T-06 (D-06/D-07/D-16): 40#0 untruncated compact + 40#1 truncated candidate isolation & 40#0 tail + 40#1 compact ordinal merge + clean JSON schema
+        writeSessionLogs(
+          mDupMerge,
+          [
+            { step_index: 10, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "c1" } }] },
+            { step_index: 40, type: "GENERIC", content: "Command exited with code 1.\nISO_NEEDLE_A" },
+            { step_index: 11, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "c2" } }] },
+            { step_index: 40, type: "GENERIC", content: "trunc...", truncated_fields: ["content"] },
+            { step_index: 12, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "c3" } }] },
+            { step_index: 41, type: "GENERIC", content: "trunc...", truncated_fields: ["content"] },
+            { step_index: 41, type: "GENERIC", content: "ORD_MERGE_NEEDLE newer_compact_41_1" }
+          ],
+          [
+            { step_index: 10, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "c1" } }] },
+            { step_index: 40, type: "GENERIC", content: "Command exited with code 1.\nISO_NEEDLE_A" },
+            { step_index: 11, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "c2" } }] },
+            { step_index: 40, type: "GENERIC", content: "non matching tail 40_1" },
+            { step_index: 12, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: "c3" } }] },
+            { step_index: 41, type: "GENERIC", content: "ORD_MERGE_NEEDLE older_tail_41_0" },
+            { step_index: 41, type: "GENERIC", content: "ORD_MERGE_NEEDLE newer_compact_41_1" }
+          ]
+        );
+        const qIso = await queryTranscript({ conversationId: mDupMerge, query: "ISO_NEEDLE_A", roles: ["all"], summaryOnly: true });
+        assert.equal(qIso.matchedCount, 1, "T-05 (D-06): 40#0 untruncated compact + 40#1 truncated candidate must not double-count");
+        assert.equal(qIso.items[0].precedingToolStep, 10, "T-05 (D-06): 40#0 must preserve precedingToolStep=10");
+
+        const qOrdJson = JSON.parse(runCli(["transcript", "query", "ORD_MERGE_NEEDLE", "--id", mDupMerge, "--roles", "all", "--json"]).stdout);
+        assert.equal(qOrdJson.duplicateStepCount, 1, "T-06 (D-16): non-summary query --json must emit duplicateStepCount");
+        assert.deepEqual(qOrdJson.duplicateStepIndices, [41]);
+        assert.ok(qOrdJson.items[0].content.includes("newer_compact_41_1"), "T-05 (D-06): older tail 41#0 must not clobber newer compact 41#1");
+        for (const priv of ["_ordinal", "_occ", "_precedingTool"]) {
+          assert.equal(priv in qOrdJson.items[0], false, `T-06 (D-07): non-summary query --json must not leak ${priv}`);
+        }
+      } finally {
+        for (const c of [mDupHyd, mDupMerge]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+      }
+
+      // 21.4 SYSTEM_MESSAGE failed task + spilled non-zero exit + prev tool pointer + checkpoint role + enriched health
+      const errSummary = runCli(["transcript", "query", "--id", mAudit, "--roles", "error", "--summary"]);
+      assert.equal(errSummary.status, 0, errSummary.stderr);
+      assert.match(errSummary.stdout, /Matched Steps: 3\b/);
+      assert.match(errSummary.stdout, /Step 14 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 12 \(2 calls\)\]/);
+      assert.match(errSummary.stdout, /Step 15 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 12 \(2 calls\)\]/);
+      assert.match(errSummary.stdout, /Step 16 \| SYSTEM_MESSAGE\]\*\* \[ERROR\]/);
+      assert.equal(errSummary.stdout.includes("Step 17"), false, "Passing SYSTEM_MESSAGE task (exit 0) must not match --roles error");
+
+      const cpSummary = runCli(["transcript", "query", "--id", mAudit, "--roles", "checkpoint", "--summary"]);
+      assert.equal(cpSummary.status, 0, cpSummary.stderr);
+      assert.match(cpSummary.stdout, /Matched Steps: 1\b[\s\S]*Step 11 \| CHECKPOINT/);
+
+      const stepCaller = runCli(["transcript", "step", "14", mAudit]);
+      assert.equal(stepCaller.status, 0, stepCaller.stderr);
+      assert.match(stepCaller.stdout, /\[Preceding tool turn: Step 12 \(2 tool calls\)\]/);
+      const stepCallerJson = JSON.parse(runCli(["transcript", "step", "14", mAudit, "--json"]).stdout);
+      assert.equal(stepCallerJson.precedingToolStep, 12);
+      assert.equal(stepCallerJson.precedingToolCount, 2);
+
+      // T-11 (D-17a-c): batch step --json precedingToolStep parity, stale clear after CHECKPOINT, non-GENERIC guard
+      const stepBatchJson = JSON.parse(runCli(["transcript", "step", "12,14", mAudit, "--json"]).stdout);
+      const b12 = stepBatchJson.steps.find((s) => s.stepIndex === 12);
+      const b14 = stepBatchJson.steps.find((s) => s.stepIndex === 14);
+      assert.equal(b12.precedingToolStep, undefined, "T-11 (D-17c): PLANNER_RESPONSE must not emit precedingToolStep");
+      assert.equal(b14.precedingToolStep, 12, "T-11 (D-17a): batch step --json must emit precedingToolStep");
+      assert.equal(b14.precedingToolCount, 2, "T-11 (D-17a): batch step --json must emit precedingToolCount");
+      const mBatchDup = "11111111-1111-4111-8111-aaaaaaaaaaaa";
+      try {
+        writeSessionLogs(mBatchDup, [
+          { step_index: 1, type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: "a" } }] },
+          { step_index: 2, type: "GENERIC", content: "occ0" },
+          { step_index: 3, type: "CHECKPOINT", content: "cp" },
+          { step_index: 2, type: "GENERIC", content: "occ1 post-cp" },
+          { step_index: 4, type: "GENERIC", content: "step4" }
+        ]);
+        const bdJson = JSON.parse(runCli(["transcript", "step", "2,4", mBatchDup, "--json"]).stdout);
+        assert.equal(bdJson.steps.find((s) => s.stepIndex === 2).precedingToolStep, undefined, "T-11 (D-17b): duplicate step after CHECKPOINT must clear stale precedingToolStep");
+      } finally {
+        fs.rmSync(path.join(brainDir, mBatchDup), { recursive: true, force: true });
+      }
+
+      const hAudit = await checkContextHealth({ conversationId: mAudit });
+      assert.equal(hAudit.metrics.firstStepIndex, 10);
+      assert.equal(hAudit.metrics.lastStepIndex, 17);
+      assert.equal(hAudit.metrics.checkpointCount, 1);
+      assert.deepEqual(hAudit.metrics.checkpointSteps, [11]);
+      assert.equal(hAudit.metrics.errorCount, 3);
+      assert.deepEqual(hAudit.metrics.errorSteps, [14, 15, 16]);
+      assert.match(hAudit.reportText, /Step Index Range: 10\.\.17 \(Checkpoints: 1 \[11\]; Errors: 3 \[14, 15, 16\]\)/);
+
+      // 21.5 PKCS#8 BEGIN PRIVATE KEY detected & redacted by --user-export + --tail hint
+      const warnExp = runCli(["transcript", "export", mAudit, "--user-export", mExportDir, "--level", "1"]);
+      assert.equal(warnExp.status, 0, warnExp.stderr);
+      assert.match(warnExp.stderr, /\[WARN\].*Potential credentials or secrets/i);
+      const redExp = runCli(["transcript", "export", mAudit, "--user-export", mExportDir, "--level", "1", "--redact", "--json"]);
+      assert.equal(redExp.status, 0, redExp.stderr);
+      const redMd = fs.readFileSync(JSON.parse(redExp.stdout).files[0].outputPath, "utf8");
+      assert.equal(redMd.includes("DummyKeyBody"), false, "--redact must redact unprefixed PKCS#8 BEGIN PRIVATE KEY");
+      assert.match(redMd, /\[REDACTED\]/);
+
+      // T-14 (D-23): neutral --tail missing-value wording (no false "line count" on read/query)
+      for (const [args, label] of [
+        [["transcript", "step", "14", mAudit, "--tail"], "step --tail"],
+        [["transcript", "read", mAudit, "--tail"], "read --tail"],
+        [["transcript", "query", "x", "--id", mAudit, "--tail"], "query --tail"]
+      ]) {
+        const badTail = runCli(args);
+        assert.notEqual(badTail.status, 0, `${label} must fail`);
+        assert.match(badTail.stderr, /Missing value for flag '--tail' \(pass a count, e\.g\. '--tail 40'\)/);
+        assert.equal(badTail.stderr.includes("line count"), false, `T-14 (D-23): ${label} must not claim 'line count'`);
+      }
+    } finally {
+      fs.rmSync(mExportDir, { recursive: true, force: true });
+      for (const c of [mParent, mChild, mOtherTop, mAudit]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+    }
+    console.log("✓ Section 21 (Benchmark-mined list search, range diagnostics, error parity, prev-tool pointers, health bounds & PKCS#8 redaction) verified");
+  }
+
+  // --- 22. Second-Pass & Cumulative Audit Adversarial Edge Cases ---
+  {
+    const s22Caller = "22222222-1111-4111-8111-111111111111";
+    const s22Trunc = "22222222-2222-4222-8222-222222222222";
+    const s22Unknown = "22222222-3333-4333-8333-333333333333";
+    const s22BodyTrunc = "22222222-4444-4444-8444-444444444444";
+    const s22Edge = "22222222-5555-4555-8555-555555555555";
+    const s22Secret = "22222222-6666-4666-8666-666666666666";
+    const s22BadLine0 = "22222222-9999-4999-8999-999999999999";
+    const s22Skew = "22222222-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const s22Unreadable = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const s22CohortParent = "22222222-7777-4777-8777-777777777777";
+    const s22Children = Array.from({ length: 25 }, (_, i) => `22222222-8888-4888-8888-${String(i + 1).padStart(12, "0")}`);
+    const unreadableFile = path.join(brainDir, s22Unreadable, ".system_generated", "logs", "transcript.jsonl");
+    const canTestChmod000 = process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0;
+    try {
+      writeSessionLogs(s22Caller, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Caller session for s22" }]);
+      writeSessionLogs(
+        s22Trunc,
+        [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Long opening prefix " + "a".repeat(300), truncated_fields: ["content"] }],
+        [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Long opening prefix " + "a".repeat(300) + " NEEDLE_HYDRATED_OPENING_S22" }]
+      );
+      writeSessionLogs(s22Unknown, [{ step_index: 5, type: "CHECKPOINT", status: "DONE", content: "Compacted session with no opening USER_INPUT" }]);
+      writeSessionLogs(s22BodyTrunc, [
+        { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Normal top-level session" },
+        "{malformed json line",
+        { step_index: 1, type: "GENERIC", status: "DONE", content: "Truncated compact body", truncated_fields: ["content"] }
+      ]);
+      writeSessionLogs(s22BadLine0, ["{corrupt_line_0_not_json"]);
+      // Full secret redaction in list previews: Bearer, sk-, JWT, password=, and PEM private key
+      writeSessionLogs(s22Secret, [{
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "Find SECRET_S22_MARKER with Bearer topSecretBearerToken987654 sk-liveSecretKey1234567890 password=SuperSecretPassword9999 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureVal12345"
+      }]);
+      writeSessionLogs(s22Edge, [
+        { step_index: 10, type: "USER_INPUT", status: "DONE", content: "Run edge audit" },
+        { step_index: 11, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "node tests/run.mjs" } }] },
+        { step_index: 12, type: "GENERIC", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\nQuoted line:\nCommand exited with code 1." },
+        { step_index: 13, type: "SYSTEM_MESSAGE", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-09T02:47:09Z sender=${s22Edge}/task-11 priority=MESSAGE_PRIORITY_HIGH content=Task id "${s22Edge}/task-11" finished with result:\nDuration: 13s\nCommand exited with code 1.\n\nCommand output:\nFAIL\n</SYSTEM_MESSAGE>` },
+        { step_index: 14, type: "SYSTEM_MESSAGE", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-09T02:48:00Z sender=other-subagent priority=MESSAGE_PRIORITY_HIGH content=Audit report summary:\nTask id "x/task-1" finished with result:\nCommand exited with code 1.\n</SYSTEM_MESSAGE>` },
+        { step_index: 15, type: "CHECKPOINT", status: "DONE", content: "Compaction checkpoint" },
+        { step_index: 17, type: "GENERIC", status: "DONE", content: "Command exited with code 2.\n\nNo output from the command." },
+        { step_index: 17, type: "GENERIC", status: "DONE", content: "Command exited with code 2.\n\nNo output from the command." },
+        { step_index: 19, type: "GENERIC", status: "DONE", content: Array.from({ length: 240 }, (_, i) => `L${i + 1}: ${"x".repeat(60)}`).join("\n") }
+      ]);
+      // Skewed transcript for exact analyze budget fit & dynamic key leak test
+      writeSessionLogs(s22Skew, [
+        { step_index: 0, type: "USER_INPUT", status: "DONE", content: "HUGE_REC_0_" + "z".repeat(10200) },
+        { step_index: 1, type: "GENERIC", status: "DONE", content: "SECRET_TRANSCRIPT_KEY_S22" },
+        { step_index: 2, type: "GENERIC", status: "DONE", content: "small2" }
+      ]);
+      if (canTestChmod000) {
+        writeSessionLogs(s22Unreadable, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "unreadable" }], null);
+        fs.chmodSync(unreadableFile, 0o000);
+      }
+
+      // T-09 (D-11, D-12, D-13): compacted opening hydration >= 48, XML non-match, caveat accuracy
+      const s22Comp55 = "22222222-cccc-4ccc-8ccc-cccccccccccc";
+      const s22XmlWrap = "22222222-dddd-4ddd-8ddd-dddddddddddd";
+      const s22FullOnly = "22222222-eeee-4eee-8eee-eeeeeeeeeeee";
+      const s22ProseTf = "22222222-ffff-4fff-8fff-ffffffffffff";
+      const s22NullLine = "22222222-1212-4121-8121-121212121212";
+      const s22EnvCross = "22222222-3434-4343-8343-343434343434";
+      const s22ToolSec = "22222222-5656-4565-8565-565656565656";
+      const s22KeyOrd = "22222222-7878-4787-8787-787878787878";
+      const s22Unidx = "22222222-9090-4909-8909-909090909090";
+      const s22UnclosedExportDir = path.join(tempHome, "s22-unclosed-pem-export");
+      const unclosedPemS22 = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC";
+      const truncJwtS22 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwidXNlciI6InNlY3JldF91c2VyIn0";
+      try {
+        writeSessionLogs(
+          s22Comp55,
+          [{ step_index: 55, type: "USER_INPUT", status: "DONE", content: "compacted prefix...", truncated_fields: ["content"] }],
+          Array.from({ length: 56 }, (_, i) => ({ step_index: i, type: i === 55 ? "USER_INPUT" : "GENERIC", status: "DONE", content: i === 55 ? "NEEDLE_COMPACTED_STEP55_T09" : `pad ${i}` }))
+        );
+        writeSessionLogs(s22XmlWrap, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "<ADDITIONAL_METADATA>XML_WRAP_SECRET_T09</ADDITIONAL_METADATA>\n<USER_REQUEST>visible prompt</USER_REQUEST>" }], null);
+        writeSessionLogs(s22NullLine, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "null line start" }, "null", { step_index: 2, type: "GENERIC", status: "DONE", content: "FOUND_AFTER_NULL_T07" }], null);
+        writeSessionLogs(s22ToolSec, [
+          { step_index: 0, type: "USER_INPUT", status: "DONE", content: `UNCLOSED_PEM_T02\n${unclosedPemS22}\n\nTRUNC_JWT_T02 ${truncJwtS22}` },
+          { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "Unrelated content prose.", tool_calls: [
+            { name: "write_file", args: { Path: "/tmp/k", Content: `${unclosedPemS22}\nTOOL_PEM_T01` } },
+            { name: "run_command", args: { CommandLine: 'TOOL_PWD_T01 password="SuperSecretPassword9999"' } },
+            { name: "auth_tool_T01", args: { Password: "RawPasswordSecretT01" } }
+          ] }
+        ], null);
+
+        // 22.1 Truncated opening hydration (step 0 & compacted step 55), XML non-match, caveat isolation
+        const openHyd = runCli(["transcript", "list", "NEEDLE_HYDRATED_OPENING_S22", "--top-level", "--opening", "--json"]);
+        assert.equal(openHyd.status, 0, openHyd.stderr);
+        const openHydJson = JSON.parse(openHyd.stdout);
+        assert.equal(openHydJson.conversations.length, 1);
+        assert.equal(openHydJson.conversations[0].conversationId, s22Trunc);
+        assert.equal(openHydJson.conversations[0].matchedIn, "opening");
+        assert.equal("openingPrompt" in openHydJson.conversations[0], false);
+        assert.ok(openHydJson.unclassifiedCount >= 1);
+
+        const openComp55 = JSON.parse(runCli(["transcript", "list", "NEEDLE_COMPACTED_STEP55_T09", "--top-level", "--opening", "--json"]).stdout);
+        assert.equal(openComp55.conversations[0]?.conversationId, s22Comp55, "T-09 (D-11): compacted step_index >= 48 must hydrate from transcript_full.jsonl");
+        assert.equal(JSON.parse(runCli(["transcript", "list", "XML_WRAP_SECRET_T09", "--opening", "--json"]).stdout).total, 0, "T-09 (D-13): <ADDITIONAL_METADATA> must not match --opening");
+        const t09Brain = path.join(tempHome, "t09-iso-brain");
+        const t09Env = { ...testEnv, AGY_BRAIN_DIR: t09Brain };
+        const writeT09 = (id, file, recs) => {
+          const dir = path.join(t09Brain, id, ".system_generated", "logs");
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, file), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+        };
+        try {
+          writeT09(s22FullOnly, "transcript_full.jsonl", [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "full only", truncated_fields: ["content"] }]);
+          writeT09(s22ProseTf, "transcript.jsonl", [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: 'mentions "truncated_fields" in prose', truncated_fields: [] }]);
+          writeT09(s22Trunc, "transcript.jsonl", [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "prefix...", truncated_fields: ["content"] }]);
+          writeT09(s22Trunc, "transcript_full.jsonl", [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "full opening without needle" }]);
+          const openMissFullOnly = JSON.parse(runCli(["transcript", "list", "ZZZ_NO_MATCH_T09", "--opening", "--json"], t09Env).stdout);
+          assert.equal(openMissFullOnly.compactTruncatedSkippedCount, undefined, "T-09 (D-12): full-only --opening must not emit compactTruncatedSkippedCount");
+          const bodyMissClean = JSON.parse(runCli(["transcript", "list", "ZZZ_NO_MATCH_T09", "--top-level", "--json"], t09Env).stdout);
+          assert.equal(bodyMissClean.compactTruncatedSkippedCount, undefined, "T-09 (D-12): hydrated opening & prose/[] truncated_fields must not emit compactTruncatedSkippedCount");
+        } finally {
+          fs.rmSync(t09Brain, { recursive: true, force: true });
+        }
+
+        // 22.2 Honest scan caveats + T-07 (D-08 null JSONL line, D-14a \n-terminated maxLineBytes & onLine isolation)
+        const bodyCav = runCli(["transcript", "list", "NO_MATCH_S22_SENTINEL", "--top-level"]);
+        assert.equal(bodyCav.status, 0, bodyCav.stderr);
+        assert.equal(bodyCav.stdout.includes("scanned all"), false);
+        assert.match(bodyCav.stdout, /caveats:.*unknown-kind skipped/);
+        assert.match(bodyCav.stdout, /malformed/);
+        assert.match(bodyCav.stdout, /compact truncated tails not hydrated/);
+        for (const q of ["FOUND_AFTER_NULL_T07", "FOUND_AFTER_NULL_T07|nomatch_t07"]) {
+          const rNull = JSON.parse(runCli(["transcript", "list", q, "--json"]).stdout);
+          assert.equal(rNull.conversations[0]?.conversationId, s22NullLine, `T-07 (D-08 ${q}): must continue scanning after null JSONL line`);
+          assert.ok(rNull.malformedSessionCount >= 1, `T-07 (D-08 ${q}): null JSONL line must increment malformedSessionCount`);
+        }
+        const bigLineTmp = path.join(tempHome, "t07-maxline.jsonl");
+        fs.writeFileSync(bigLineTmp, "x".repeat(128) + "\nshort\n");
+        let t07Dispatched = 0;
+        const t07Scan = scanFileLinesSync(bigLineTmp, () => { t07Dispatched++; }, { chunkSize: 256, maxLineBytes: 64 });
+        assert.equal(t07Scan.hitLineCap, true, "T-07 (D-14a): \\n-terminated oversize line must set hitLineCap");
+        assert.equal(t07Dispatched, 0, "T-07 (D-14a): oversize line must not be dispatched");
+        assert.throws(() => scanFileLinesSync(bigLineTmp, () => { throw new TypeError("t07-callback-err"); }, { chunkSize: 256, maxLineBytes: 1024 }), /t07-callback-err/);
+        if (canTestChmod000) {
+          const noKindJson = JSON.parse(runCli(["transcript", "list", "NO_MATCH_S22_SENTINEL", "--json"]).stdout);
+          const beforeUnreadable = noKindJson.unreadableCount || 0;
+          fs.chmodSync(unreadableFile, 0o600);
+          const afterRestoreJson = JSON.parse(runCli(["transcript", "list", "NO_MATCH_S22_SENTINEL", "--json"]).stdout);
+          assert.equal(beforeUnreadable - (afterRestoreJson.unreadableCount || 0), 1, "Unreadable file must increment unreadableCount by exactly 1 (never double-counted)");
+          fs.chmodSync(unreadableFile, 0o000);
+          const topKindJson = JSON.parse(runCli(["transcript", "list", "NO_MATCH_S22_SENTINEL", "--top-level", "--json"]).stdout);
+          fs.chmodSync(unreadableFile, 0o600);
+          const topKindRestored = JSON.parse(runCli(["transcript", "list", "NO_MATCH_S22_SENTINEL", "--top-level", "--json"]).stdout);
+          assert.equal((topKindJson.unclassifiedCount || 0) - (topKindRestored.unclassifiedCount || 0), 0, "Unreadable file must not also inflate unclassifiedCount");
+        }
+
+        // 22.3 Full secret redaction in list previews + T-01 (D-01/D-20 tool_calls) + T-02 (D-02 unclosed PEM / truncated JWT)
+        const secListMd = runCli(["transcript", "list", "SECRET_S22_MARKER", "--top-level", "--opening"]);
+        assert.equal(secListMd.status, 0, secListMd.stderr);
+        for (const secret of ["topSecretBearerToken987654", "sk-liveSecretKey1234567890", "SuperSecretPassword9999", "signatureVal12345"]) {
+          assert.equal(secListMd.stdout.includes(secret), false, `list Markdown preview must redact ${secret}`);
+        }
+        assert.match(secListMd.stdout, /\[REDACTED\]/);
+        const secListJson = JSON.parse(runCli(["transcript", "list", "SECRET_S22_MARKER", "--top-level", "--opening", "--preview", "--json"]).stdout);
+        assert.equal(secListJson.conversations[0].openingPrompt.includes("topSecretBearerToken987654"), false);
+        assert.equal(secListJson.conversations[0].openingPrompt.includes("SuperSecretPassword9999"), false);
+        for (const [needle, forbidden] of [
+          ["UNCLOSED_PEM_T02", "MIIEvQIBADAN"],
+          ["TRUNC_JWT_T02", "eyJhbGciOiJIUzI1Ni"],
+          ["TOOL_PEM_T01", "MIIEvQIBADAN"],
+          ["TOOL_PWD_T01", "SuperSecretPassword9999"],
+          ["auth_tool_T01", "RawPasswordSecretT01"]
+        ]) {
+          const rSec = JSON.parse(runCli(["transcript", "list", needle, "--json", "--preview"]).stdout);
+          const preview = rSec.conversations[0]?.matchPreview || "";
+          assert.equal(preview.includes(forbidden), false, `T-01/T-02 secret leak on ${needle}: ${preview}`);
+          assert.ok(preview.includes("[REDACTED]"), `T-01/T-02 expected [REDACTED] on ${needle}: ${preview}`);
+          if (needle.includes("T01")) assert.ok(preview.startsWith("[tools:"), `T-01 (D-20) tool-only match with non-empty content must render tool preview: ${preview}`);
+        }
+        fs.mkdirSync(s22UnclosedExportDir, { recursive: true });
+        const unclosedExp = runCli(["transcript", "export", s22ToolSec, "--user-export", s22UnclosedExportDir, "--level", "1", "--redact", "--json"]);
+        assert.equal(unclosedExp.status, 0, unclosedExp.stderr);
+        const unclosedExpMd = fs.readFileSync(JSON.parse(unclosedExp.stdout).files[0].outputPath, "utf8");
+        assert.equal(unclosedExpMd.includes("MIIEvQIBADAN"), false, "T-02 (D-02): --user-export --redact must redact unclosed PEM key");
+        assert.equal(unclosedExpMd.includes("eyJhbGciOiJIUzI1Ni"), false, "T-02 (D-02): --user-export --redact must redact truncated JWT");
+
+        // 22.4 CLI Duration: error, FP guards, T-10 (D-15 matrix), T-12 (D-18 key-order & unindexed), CHECKPOINT reset, health gap/dup counts
+        const s22Err = runCli(["transcript", "query", "--id", s22Edge, "--roles", "error", "--summary"]);
+        assert.equal(s22Err.status, 0, s22Err.stderr);
+        assert.match(s22Err.stdout, /Step 13 \| SYSTEM_MESSAGE\]\*\* \[ERROR\]/);
+        assert.equal(s22Err.stdout.includes("Step 12"), false);
+        assert.equal(s22Err.stdout.includes("Step 14"), false);
+        assert.match(s22Err.stdout, /Step 17 \| GENERIC\]\*\* \[ERROR\]/);
+        assert.equal(s22Err.stdout.includes("[prev tool: Step 11"), false);
+        assert.equal(JSON.parse(runCli(["transcript", "step", "17", s22Edge, "--json"]).stdout).precedingToolStep, undefined);
+        const s22Health = await checkContextHealth({ conversationId: s22Edge });
+        assert.equal(s22Health.metrics.stepGapCount, 2);
+        assert.equal(s22Health.metrics.duplicateStepCount, 1);
+        assert.match(s22Health.reportText, /Step Index Range: 10\.\.19 \(2 step gaps; 1 duplicate step_index; Checkpoints: 1 \[15\]; Errors: 3 \[13, 17, 17\]\)/);
+
+        for (const [label, rec, expected] of [
+          ["manage_task Log output FP", { type: "GENERIC", content: "Task: t1\nStatus: RUNNING\nLog: /tmp/a\nLog output:\nEncountered error in tool execution: bad\nCommand exited with code 1." }, false],
+          ["negative zero -0. FP", { type: "GENERIC", content: "Command exited with code -0.\n\nCommand output:\nok" }, false],
+          ["multiline quoted exit-0 + real exit-1 FN", { type: "GENERIC", content: 'Command: echo "Command exited with code 0."\nCommand exited with code 1.\n\nCommand output:\nfail' }, true],
+          ["exit-0 spilled preview quoting exec error FP", { type: "GENERIC", content: "The tool output was truncated.\nHere is a preview:\nCommand exited with code 0.\nEncountered error in tool execution: quoted" }, false],
+          ["spilled SYSTEM_MESSAGE exit-1 FN", { type: "SYSTEM_MESSAGE", content: '[Message] content=Task id "t1" finished with result:\nThe tool output was truncated.\n\nHere is a preview:\nCommand exited with code 1.\n\nCommand output:\nboom' }, true],
+          ["long Command >750ch SYSTEM_MESSAGE exit-1 FN", { type: "SYSTEM_MESSAGE", content: `[Message] content=Task id "t2" finished with result:\nCommand: ${"a".repeat(900)}\nCommand exited with code 1.\n\nCommand output:\nboom` }, true]
+        ]) {
+          assert.equal(Boolean(detectedErrorMetadata(rec).detectedError), expected, `T-10 (D-15): ${label}`);
+        }
+
+        writeSessionLogs(s22KeyOrd, [
+          { content: "p".repeat(350), type: "USER_INPUT", status: "ERROR", step_index: 50 },
+          { type: "GENERIC", content: "Command exited with code 1." }
+        ], null);
+        const hKeyOrd = await checkContextHealth({ conversationId: s22KeyOrd });
+        assert.equal(hKeyOrd.metrics.firstStepIndex, 50, "T-12 (D-18): step_index past 300 B must be captured in health");
+        assert.equal(hKeyOrd.metrics.errorCount, 2, "T-12 (D-18): status:ERROR past 300 B must be captured in health");
+        assert.equal(hKeyOrd.reportText.includes("[, ...]"), false, "T-12 (D-18): unindexed error must not render [, ...]");
+        const qKeyOrd = await queryTranscript({ conversationId: s22KeyOrd, query: "NO_MATCH_T12", startStep: 1, endStep: 10 });
+        assert.equal(qKeyOrd.stepRange?.min, 50, "T-12 (D-18): step_index past 120 B must be captured in query");
+        writeSessionLogs(s22Unidx, [{ type: "CHECKPOINT", content: "cp" }, { type: "GENERIC", content: "Command exited with code 1." }], null);
+        const hUnidx = await checkContextHealth({ conversationId: s22Unidx });
+        assert.match(hUnidx.reportText, /Structural Events: Checkpoints: 1; Errors: 1/, "T-12 (D-18): all-unindexed health must still emit Checkpoints/Errors");
+
+        // 22.5 Bare step --full emits silent stderr (Y-07 / D-22: no misfiring [Note])
+        const bigFull = runCli(["transcript", "step", "19", s22Edge, "--field", "content", "--full"]);
+        assert.equal(bigFull.status, 0);
+        assert.ok(Buffer.byteLength(bigFull.stdout, "utf8") > 9200);
+        assert.equal(bigFull.stderr, "", "Y-07 (D-22): bare step --full must not emit stderr [Note]");
+        const smallFull = runCli(["transcript", "step", "10", s22Edge, "--field", "content", "--full"]);
+        assert.equal(smallFull.status, 0);
+        assert.equal(smallFull.stderr, "");
+
+        // 22.6 analyze diagnostics: T-04 (D-04 zero key echo incl. substring & dead-code oracle), exact prefix fit & T-14 (D-21 envelope-crossing item 0)
+        writeSessionLogs(s22EnvCross, [
+          { step_index: 0, type: "USER_INPUT", status: "DONE", content: "E".repeat(9070) },
+          { step_index: 1, type: "GENERIC", status: "DONE", content: "con" },
+          { step_index: 2, type: "GENERIC", status: "DONE", content: "hello" }
+        ], null);
+        const runS22Analyze = (target, expr) => {
+          assert.equal(recordTranscriptHookGrant({
+            callerConvId: s22Caller, subcommand: "analyze", targetConvId: target, mode: "open",
+            requestDigest: computeAnalyzeRequestDigest(expr)
+          }), true);
+          return runCli(["transcript", "analyze", target, "--jq", expr], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: s22Caller });
+        };
+        const anTypeErr = runS22Analyze(s22Edge, 'map(select(.step_index == 10)) | .[0].content.toolCalls');
+        if (!/jq .*not installed|Unsupported or unavailable jq/i.test(anTypeErr.stderr)) {
+          assert.equal(anTypeErr.status, 1);
+          assert.match(anTypeErr.stderr, /cannot index string with string\)/);
+          assert.equal(anTypeErr.stderr.includes('"toolCalls"'), false, "T-04 (D-04): classifyJqFailure must never echo indexed keys");
+          assert.match(anTypeErr.stderr, /Record keys: fileOrdinal, step_index.*source.*tool_calls/);
+          assert.equal(anTypeErr.stderr.includes("Run edge audit"), false);
+
+          // T-04 (D-04): dynamic transcript key, substring key ("con"), and dead-code oracle bypasses must NEVER echo
+          for (const [target, expr, forbidden] of [
+            [s22Skew, ".[2].content[.[1].content]", "SECRET_TRANSCRIPT_KEY_S22"],
+            [s22EnvCross, ".[2].content[.[1].content]", '"con"'],
+            [s22EnvCross, '(.[2].content[.[1].content]) // "abcdefghijklmnopqrstuvwxyz"', '"con"'],
+            [s22EnvCross, '.[2].content[.[1].content] | (.a,.b,.c)', '"con"']
+          ]) {
+            const leakRes = runS22Analyze(target, expr);
+            assert.equal(leakRes.status, 1);
+            assert.match(leakRes.stderr, /cannot index string with string\)/);
+            assert.equal(leakRes.stderr.includes(forbidden), false, `T-04 (D-04) leaked ${forbidden}: ${leakRes.stderr}`);
+          }
+
+          // Exact prefix fit on s22Edge (try .[:N] MUST actually succeed!)
+          const anBudget = runS22Analyze(s22Edge, ".");
+          assert.equal(anBudget.status, 1);
+          const fitMatch = anBudget.stderr.match(/Analytical output is [\d,]+ bytes \(hard limit 9,200 bytes\) \[\d+ items, ~\d+ B\/item; (\d+) fit, try \.\[:(\d+)\]\]/);
+          assert.ok(fitMatch, `Expected exact prefix-fit hint (got ${anBudget.stderr})`);
+          const retryFit = runS22Analyze(s22Edge, `.[:${fitMatch[2]}]`);
+          assert.equal(retryFit.status, 0, `Suggested .[:${fitMatch[2]}] must succeed within 9,200 B: ${retryFit.stderr}`);
+
+          // T-14 (D-21): item 0 > 9,200 B AND envelope-crossing item 0 (9,100 <= firstItemBytes <= 9,200) must use accurate envelope wording
+          for (const target of [s22Skew, s22EnvCross]) {
+            const anItem0 = runS22Analyze(target, ".");
+            assert.equal(anItem0.status, 1);
+            assert.match(anItem0.stderr, /item 0 is [\d,]+ B \(max [\d,]+ B after envelope\)/);
+            assert.equal(anItem0.stderr.includes("> 9,200 B"), false, `T-14 (D-21): must not claim > 9,200 B: ${anItem0.stderr}`);
+            assert.equal(anItem0.stderr.includes("try .[:1]"), false);
+          }
+        }
+
+        // 22.7 25-child cohort scale safety + T-08 (D-09 clamp ceiling, D-10 --parent caveats, D-24 --kind all parity)
+        const { cohortHome: s22CohortHome, cohortBrain: s22CohortBrain, cohortEnv: s22CohortEnv } = createPortableCohortBrain();
+        try {
+          writeSessionLogs(s22CohortParent, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Cohort scale parent" }], undefined, s22CohortBrain);
+          for (const [ci, cid] of s22Children.entries()) {
+            const recs = [{ step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${s22CohortParent} priority=HIGH content=Child task brief for ${cid}` }];
+            if (ci < 5) {
+              recs.push({ step_index: 1, type: "CHECKPOINT", status: "DONE", content: "cp1" }, { step_index: 2, type: "CHECKPOINT", status: "DONE", content: "cp2" });
+              for (let e = 0; e < 10; e++) recs.push({ step_index: 3 + e, type: "GENERIC", status: "ERROR", content: `err${e}` });
+            }
+            writeSessionLogs(cid, recs, undefined, s22CohortBrain);
+          }
+          const scaleHealthJson = runCli(["transcript", "health", "--parent", s22CohortParent, "--json"], s22CohortEnv);
+          assert.equal(scaleHealthJson.status, 0, scaleHealthJson.stderr);
+          const scaleHealthBytes = Buffer.byteLength(scaleHealthJson.stdout, "utf8");
+          assert.ok(scaleHealthBytes < 10240, `25-child cohort health JSON must stay < 10,240 B inline (got ${scaleHealthBytes} B)`);
+          const shj = JSON.parse(scaleHealthJson.stdout);
+          assert.equal(shj.totals.errorCount, 50);
+          assert.equal(shj.totals.checkpointCount, 10);
+          const errSession = shj.sessions.find((s) => s.metrics.errorCount === 10);
+          assert.ok(errSession && !("errorSteps" in errSession.metrics) && !("checkpointSteps" in errSession.metrics));
+          const scaleHealthMd = runCli(["transcript", "health", "--parent", s22CohortParent], s22CohortEnv);
+          assert.equal(scaleHealthMd.status, 0, scaleHealthMd.stderr);
+          assert.match(scaleHealthMd.stdout, /\| Session \| Status \| Steps \| User \| Asst \| Tools \| Errors \| Violations \| Size \(KB\) \|/);
+          // D-10: verify --parent surfaces non-zero caveats in both Markdown and JSON
+          writeSessionLogs(s22BadLine0, ["{corrupt_line_0_not_json"], null, s22CohortBrain);
+          const parentListMd = runCli(["transcript", "list", "--parent", s22CohortParent, "--lineage"], s22CohortEnv);
+          assert.equal(parentListMd.status, 0, parentListMd.stderr);
+          assert.match(parentListMd.stdout, /prompt: Child task brief for/);
+          assert.match(parentListMd.stdout, /caveats:.*malformed/, "T-08 (D-10): --parent Markdown must surface non-zero caveats");
+          const parentListJson = JSON.parse(runCli(["transcript", "list", "--parent", s22CohortParent, "--json"], s22CohortEnv).stdout);
+          assert.equal(parentListJson.malformedSessionCount, 1, "T-08 (D-10): --parent JSON must surface non-zero malformedSessionCount");
+        } finally {
+          fs.rmSync(s22CohortHome, { recursive: true, force: true });
+        }
+        const listAllMd = runCli(["transcript", "list", "--kind", "all"]);
+        const listAllJson = JSON.parse(runCli(["transcript", "list", "--kind", "all", "--json"]).stdout);
+        assert.equal(listAllMd.stdout.includes("kind:"), false, "T-08 (D-24): --kind all Markdown must match JSON (no lineage)");
+        assert.equal(listAllJson.includeLineage, undefined, "T-08 (D-24): --kind all JSON must omit includeLineage");
+        const longQueryMd = runCli(["transcript", "list", "🚀".repeat(60), "--top-level", "--limit", "70"]);
+        assert.equal(longQueryMd.status, 0, longQueryMd.stderr);
+        const longQueryBytes = Buffer.byteLength(longQueryMd.stdout, "utf8");
+        assert.ok(longQueryBytes <= 9200, `T-08 (D-09): long-query list Markdown must stay <= 9,200 B (got ${longQueryBytes} B)`);
+      } finally {
+        fs.rmSync(s22UnclosedExportDir, { recursive: true, force: true });
+        for (const c of [s22Comp55, s22XmlWrap, s22FullOnly, s22ProseTf, s22NullLine, s22EnvCross, s22ToolSec, s22KeyOrd, s22Unidx]) {
+          fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+        }
+      }
+    } finally {
+      if (canTestChmod000) { try { fs.chmodSync(unreadableFile, 0o600); } catch {} }
+      for (const c of [s22Caller, s22Trunc, s22Unknown, s22BodyTrunc, s22BadLine0, s22Edge, s22Secret, s22Skew, s22Unreadable]) {
+        fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+      }
+    }
+    console.log("✓ Section 22 (Adversarial edge cases: CLI Duration, exact caveats/unreadable dedup, full secret redaction, turn resets, safe/exact analyze hints, bare --full note, cohort scale) verified");
   }
 } finally {
   fs.rmSync(tempHome, { recursive: true, force: true });

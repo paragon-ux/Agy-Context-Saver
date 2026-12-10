@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver CLI (v2.2.3)
+ * Agy-Context-Saver CLI (v2.3.0)
  *
  * Local-first CLI for streaming transcript inspection, forensic querying,
  * context health diagnostics, and lifecycle management.
@@ -28,9 +28,9 @@ import {
   exportSanitizedTranscript,
   exportReadableTranscriptToDir,
   INLINE_SAFE_CHARS,
+  ANALYZE_RECORD_KEYS,
   MAX_BOUNDED_READ_STEPS,
   MAX_DEEP_OUTPUT_CHARS,
-  MAX_FIELD_CHARS,
   utf8SliceToBytes
 } from "../lib/transcript-core.mjs";
 import {
@@ -54,9 +54,9 @@ process.stdout.on("error", (err) => {
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    return pkg.version || "2.2.3";
+    return pkg.version || "2.3.0";
   } catch {
-    return "2.2.3";
+    return "2.3.0";
   }
 }
 
@@ -68,12 +68,12 @@ Usage:
   agy-context <command> [options]
 
 Transcript Commands:
-  transcript read [id]         Stream recent turns in Markdown/JSON (--outline, --full)
+  transcript read [id]         Stream recent turns in Markdown/JSON (--last-turns, --offset)
   transcript query [pat] [id]  Search turns and tool calls (grep, search, find, tools)
-  transcript step <N|N..M>     Extract full fields for one step or range (--field, --tail)
-  transcript analyze <id>      Run a bounded jq query over one authorized transcript
-  transcript health [id]       Audit turns, transcript size, RTK, and polling (stats, info)
-  transcript list              List recent sessions with optional lineage (alias: ls)
+  transcript step <N|N..M>     Retrieve full-log fields/slices (--field, --head <N>, --tail <N>)
+  transcript analyze <id>      Filter, project, count, or join one authorized transcript
+  transcript health [id]       Audit turns, step range, checkpoints, errors, RTK, polling (stats, info)
+  transcript list [pat]        Discover/search sessions (--top-level, --query, --lineage; alias: ls)
   transcript export [id]       Export sanitized index (--sanitized) or readable .md (--user-export)
   transcript access            Manage child transcript access policy (alias: policy)
 
@@ -95,14 +95,14 @@ Run 'agy-context <command> --help' or 'agy-context transcript <subcommand> --hel
 }
 
 const COMMON_DEEP_OPTS = [
-  "  --full                 Raise the ACS output ceiling to 512 KB (default: 9.2 KB compact, 45 KB step)",
   "  --max-chars <N>        Override UTF-8 output budget (up to 524288 bytes)",
   "  --out, --output <path> Write output to a safe .md/.json/.txt file",
+  "  --full                 Raise ceiling to 512 KB (only with '| rg/head/tail' or --out; bare spills)",
   "  --file <path>          Explicit transcript .jsonl path inside Antigravity brain roots",
   "  --json                 Emit structured JSON output (omit for compact Markdown)",
   "",
-  "Start with --summary to select step IDs, then fetch needed fields or line slices with 'step'.",
-  "Antigravity can spill run_command stdout around 10 KiB, including --full output.",
+  "Start with inline 'query --summary' (no --full) for overviews, 'analyze --jq' for counts/joins,",
+  "and 'step --field' (--head/--tail/--line-start) for payloads; avoid bare --full (spills >10 KiB).",
   "Pipes see only emitted stdout, and '| rg' can hide clamp footers; verify counts and nextCursor",
   "bounds, and expand only missing ranges."
 ];
@@ -120,17 +120,21 @@ const SUBCOMMAND_HELP = {
     usage: "agy-context transcript <subcommand> [options]",
     section: "Subcommands:",
     body: [
-      "  read [id]            Stream recent conversation turns (--outline, --full, --out)",
-      "  query [pat] [id]     Search turns and tool calls (grep, search, find, tools, outline)",
-      "  step <N|N..M> [id]   Extract untruncated fields for a step, list, or range",
-      "  analyze <id>         Run a bounded jq query over one authorized transcript",
-      "  health [id]          Check turn counts, byte size, RTK, and polling (stats, info)",
-      "  list                 List recent conversations with optional lineage (alias: ls)",
+      "  read [id]            Recent turns (--last-turns, --offset, --limit; 9.2 KB inline default)",
+      "  query [pat] [id]     Search/timeline (--summary gives [L#] matches, --roles, --start/--end)",
+      "  step <N|N..M> [id]   9.2 KB inline step (full log; --field, --tail <N>; omit bare --full)",
+      "  analyze <id>         Local jq counts/joins (--jq/--jq64; 9.2 KB hard cap, no pipes)",
+      "  health [id]          Turns, step range, checkpoints, errors, size, RTK, polling (stats, info)",
+      "  list [pat]           Search/list sessions (--top-level, --query, --has-children, --lineage)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
     ],
-    examples: ["agy-context transcript health", "agy-context transcript read --last-turns 3"],
-    footer: "Run 'agy-context transcript <subcommand> --help' for full options."
+    examples: [
+      "agy-context transcript query --id <uuid> --summary --start 0 --end 100",
+      "agy-context transcript query \"ERR:|denied\" --id <uuid> --summary",
+      "agy-context transcript analyze current --jq 'length'"
+    ],
+    footer: "Default 9.2 KB inline; omit bare --full. Run 'agy-context transcript <subcommand> --help' for all."
   },
   read: {
     title: "transcript read",
@@ -147,8 +151,8 @@ const SUBCOMMAND_HELP = {
       "  --include-thinking     Include model thinking blocks in targeted ranges",
       ...COMMON_DEEP_OPTS
     ],
-    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50 --full"],
-    footer: "Avoid full-session --outline --include-tools --full and --include-thinking on large transcripts."
+    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50"],
+    footer: "Prefer inline 'query --summary' (no --full) over 'read --outline --full' to avoid >10 KiB spills."
   },
   query: {
     title: "transcript query (grep, search, find, tools, outline, summary)",
@@ -156,12 +160,12 @@ const SUBCOMMAND_HELP = {
     body: [
       "  --query <regex>        Case-insensitive regex or substring pattern (or positional #1)",
       "  --id <uuid>            Conversation UUID (or positional #2)",
-      "  --roles <csv>          Filter roles: user,assistant,subagent,tool,system,generic,error,all",
+      "  --roles <csv>          Filter: user,assistant,subagent,tool,system,generic,checkpoint,error,all",
       "  --mode <mode>          auto (default), compact, or full",
       "  --start <N> / --end <N> Inclusive step_index bounds",
       "  --last-turns <N>       Restrict search to last N turns (aliases: --last, --tail)",
       "  --limit <N>            Maximum matching steps to return",
-      "  --summary, --outline   Print 1-line timeline bullets with tool and error tags",
+      "  --summary, --outline   1-line bullets; with <pattern>, shows matching [L#] line (+K more)",
       "  --include-tools        Search and display tool call names and arguments",
       "  --full-args            Print full tool call arguments",
       "  --field <spec>         content|thinking|tool_calls|tool_args|tool_args:<Key>|all",
@@ -172,7 +176,7 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript query --id <uuid> --roles error --summary",
       'agy-context transcript tools "run_command" --id <uuid> --field tool_args:CommandLine'
     ],
-    footer: "Note: --roles error matches ERROR status and non-zero exit headers (sets detectedError: true in JSON;\ncommands masked by '2>&1 || true' exit 0). Avoid full-session --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
+    footer: "Note: --roles error matches ERROR status, nonzero exits, and failed background task notices\n(sets detectedError: true in JSON; '2>&1 || true' exits 0). Avoid full-session --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
@@ -186,24 +190,35 @@ const SUBCOMMAND_HELP = {
       "  --tail <N>             Return last N lines (alias: --tail-lines)",
       "  --line-start <N>       1-indexed start line for slice extraction",
       "  --line-end <N>         1-indexed inclusive end line for slice extraction",
+      "  --include-thinking     Include model thinking blocks in --field all (omitted by default)",
       ...COMMON_DEEP_OPTS
     ],
     examples: [
       "agy-context transcript step 42 --id <uuid> --field tool_args:Content --line-start 174 --line-end 230",
-      "agy-context transcript step 42 --id <uuid> --field content --full --out ./step-42.md"
+      "agy-context transcript step 42 --id <uuid> --field content --head 40"
     ],
-    footer: "Recorded upstream Antigravity spillover previews add '[Upstream note: ...]' in Markdown and\nupstreamTruncated: true in JSON; re-fetching the same step cannot recover omitted source bytes."
+    footer: "Reads full transcript_full.jsonl (9.2 KB inline + line-aware next cursors); omit bare --full.\nPipe --full or use --out <path> for >10 KiB; upstream spillovers print '[Upstream note: ...]'."
   },
   analyze: {
     title: "transcript analyze",
-    usage: "agy-context transcript analyze <id> --jq '<expr>'",
+    usage: "agy-context transcript analyze <id|current> --jq '<expr>'",
     body: [
-      "  --jq <expr>    jq expression over the authorized record array",
-      "  --jq64 <expr>  Unpadded base64url UTF-8 alternative for shell quoting",
-      "  Optional jq 1.7/1.8; 16 MiB input, 9.2 KB result, 5 s timeout; no pipes or redirects."
+      "  --jq <expr>    jq filter over one authorized record array (in-session only)",
+      "  --jq64 <expr>  Unpadded base64url UTF-8 alternative (use for single quotes/complex escapes)",
+      "  Optional trusted jq 1.7/1.8; 16 MiB source/normalized input, 5 s timeout.",
+      "  Hard 9,200-byte output error (no truncation); omit raw content/tool_calls (use step for full text).",
+      "  No external pipes, redirects, --out, or \\(...) interpolation (use +/tostring); thinking omitted.",
+      "  Perf: jq recompiles regexes per call; filter records before split(\"\\n\")[] | test(...), or use query.",
+      "  Records: fileOrdinal (0-based), step_index (nullable/dup), status, type (USER_INPUT|PLANNER_RESPONSE|",
+      "    GENERIC|SYSTEM_MESSAGE); optional (source, created_at, content, tool_calls, truncated_fields,",
+      "    upstreamTruncated, detectedError) may be absent/null (guard with // [] or // \"\" or ?).",
+      "  JSON: {source, records, incompleteTrailingRecordOmitted, results}; results holds jq outputs."
     ],
-    examples: ["agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError==true) | .step_index]'"],
-    footer: "Use query --summary and step --field for selective retrieval. Analytical results are not sanitized."
+    examples: [
+      "agy-context transcript analyze current --jq 'length'",
+      "agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError)] | length'"
+    ],
+    footer: "Project only needed fields or return counts. Check source and incompleteTrailingRecordOmitted.\nUse inline query --summary for overviews/text and step for full content/tool_calls."
   },
   health: {
     title: "transcript health (aliases: stats, info)",
@@ -223,15 +238,25 @@ const SUBCOMMAND_HELP = {
   },
   list: {
     title: "transcript list (alias: ls)",
-    usage: "agy-context transcript list [options]",
+    usage: "agy-context transcript list [<pattern>] [options]",
     body: [
-      "  --limit <N>            Maximum conversations to show (default: 10, or 50 w/ --parent)",
+      "  --query <regex>        Search conversations by phrase/regex (or pass as positional #1)",
+      "  --opening              With --query, match only each session's opening prompt/task brief",
+      "  --kind <kind>          Filter session kind: top-level | subagent | swarm | all",
+      "  --top-level            Shorthand for --kind top-level (top-level user sessions only)",
+      "  --has-children         Filter to sessions that spawned at least one child session",
       "  --parent <uuid>        Filter strictly to child sessions of a parent conversation",
-      "  --lineage              Include sessionKind, stepCount, parentConvId, and @rosterName",
+      "  --lineage              Include sessionKind, stepCount, firstStepIndex, parent, @roster, prompt",
+      "  --preview              Include openingPrompt snippet in --json output",
+      "  --limit <N>            Maximum conversations to show (default: 10, or 50 w/ --parent)",
       "  --json                 Emit structured JSON output"
     ],
-    examples: ["agy-context transcript list --limit 5", "agy-context transcript ls --parent current --lineage --json"],
-    footer: "For large cohorts, pipe --json to jq to select fields, filter sessions, or slice the conversations array."
+    examples: [
+      'agy-context transcript list "suggested fixes" --top-level --opening',
+      "agy-context transcript list --top-level --has-children --limit 10",
+      "agy-context transcript ls --parent current --lineage --json"
+    ],
+    footer: "Searches newest-first across all brain roots (opening prompt checked regardless of step_index)."
   },
   export: {
     title: "transcript export (alias: dump)",
@@ -376,7 +401,10 @@ function parseFlags(argv, spec) {
       let val = inlineVal;
       if (val === null) {
         if (isOpt) val = (i + 1 < argv.length && !argv[i + 1].startsWith("-")) ? argv[++i] : null;
-        else if (i + 1 >= argv.length) throw new Error(`Missing value for flag '--${key}'.`);
+        else if (i + 1 >= argv.length) {
+          const hint = ["tail", "head", "tail-lines", "head-lines"].includes(key) ? ` (pass a count, e.g. '--${key} 40')` : "";
+          throw new Error(`Missing value for flag '--${key}'${hint}.`);
+        }
         else val = argv[++i];
       }
       if (multiValues.has(key) || isOpt) (opts[key] ||= []).push(val);
@@ -558,7 +586,7 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
     if (fitted) return fitted;
   }
 
-  throw new Error(`The ${maxBytes}-byte budget is too small for transcript JSON metadata. Increase --max-chars or narrow the selection.`);
+  throw new Error(`The ${maxBytes}-byte budget is too small for transcript JSON metadata. Narrow the selection or increase --max-chars.`);
 }
 
 function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
@@ -577,11 +605,11 @@ function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
   if (Buffer.byteLength(content, "utf8") <= maxBytes) return { content };
   const next = Object.entries(res.nextCursor ?? {}).map(([flag, value]) => `--${flag} ${value}`).join(" ");
   const nextHint = next ? `; next: ${next}` : "";
-  const notice = `\n\n[Output clamped at ${maxBytes} bytes${nextHint}; use a larger --max-chars or narrow the selection.]\n`;
+  const notice = `\n\n[Output clamped at ${maxBytes} bytes${nextHint}; narrow the selection or use a larger --max-chars.]\n`;
   const available = maxBytes - Buffer.byteLength(notice, "utf8");
   const heading = res.text.split("\n", 1)[0];
   if (available <= Buffer.byteLength(heading, "utf8")) {
-    throw new Error(`The ${maxBytes}-byte budget is too small for transcript Markdown metadata. Increase --max-chars or narrow the selection.`);
+    throw new Error(`The ${maxBytes}-byte budget is too small for transcript Markdown metadata. Narrow the selection or increase --max-chars.`);
   }
   return { content: utf8SliceToBytes(res.text, available).trimEnd() + notice };
 }
@@ -657,7 +685,7 @@ function inferPreParseTarget(sub, rest, hasUserExport = false) {
   const cur = (v) => { if (v.toLowerCase() !== "current") return v; try { return resolveCallerEnvId() || "current"; } catch { return ""; } };
   if (parent !== null) { const p = cur(parent); return p ? `parent:${p}` : ""; }
   if (hasFile) return extractConvId(fileArg, { strictBrainContainment: true }) || null;
-  if (sub === "list" || sub === "ls") return "";
+  if (sub === "list" || sub === "ls") return null;
   const uniq = [...new Set(ids.map((v) => (v.toLowerCase() === "current" ? "current" : v)))];
   if (uniq.length === 1) return cur(uniq[0]);
   if (uniq.length > 1 && isMulti && !uniq.some((v) => v.toLowerCase() === "current")) return `multi:${uniq.sort().join(",")}`;
@@ -674,7 +702,7 @@ function parseTranscriptSubcommand(sub, rest, spec) {
     const parent = String(opts.parent ?? "").trim();
     let resolved = parent;
     if (parent.toLowerCase() === "current") {
-      try { resolved = resolveCallerEnvId() || ""; } catch { resolved = ""; }
+      try { resolved = resolveCallerEnvId() || "current"; } catch { resolved = "current"; }
     }
     pendingErrorGrantContext.targetConvId = resolved ? `parent:${resolved}` : opts.parent === undefined ? null : "";
   }
@@ -716,6 +744,47 @@ function parseOutputOptions(opts, { stepMode = false } = {}) {
 
 const parseLastTurns = (opts) => parseNonNegInt(opts["last-turns"] ?? opts.last ?? opts.tail, "last-turns");
 
+const ANALYZE_ERROR_HINTS = new Map([
+  ["BUDGET_EXCEEDED", "Project fewer fields or return counts (or use inline query --summary / step --field); do not pipe analyze output."],
+  ["TIMEOUT", "Simplify the filter; pre-filter records with select(test(...)) before split(\"\\n\")[] | test(...), or use query."],
+  ["JQ_FAILED", `Check jq syntax and record schema; simplify the filter. Record keys: ${ANALYZE_RECORD_KEYS.join(", ")}.`],
+  ["JQ_MISSING", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
+  ["JQ_UNSUPPORTED", "If authorized, use a bounded query or projected step fields; report jq unavailable."],
+  ["SOURCE_CAP", "If authorized, use bounded query ranges or projected step fields."]
+]);
+
+const LIST_CAVEAT_SPECS = [
+  ["unreadableDirCount", (n) => `${n} unreadable brain dir${n === 1 ? "" : "s"}`],
+  ["unreadableCount", (n) => `${n} unreadable`],
+  ["unclassifiedCount", (n) => `${n} unknown-kind skipped`],
+  ["malformedSessionCount", (n) => `${n} malformed`],
+  ["compactTruncatedSkippedCount", (n) => `${n} compact truncated tails not hydrated`]
+];
+const collectListScanCaveats = (listed) => LIST_CAVEAT_SPECS.filter(([k]) => listed[k]).map(([k, fmt]) => fmt(listed[k]));
+
+function formatListMarkdownRow(item, listed, showAllLineage) {
+  if (!listed.includeLineage) {
+    return `- ${item.conversationId} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`;
+  }
+  const metaParts = [
+    `kind: ${item.sessionKind}`,
+    `steps: ${item.stepCount}${item.firstStepIndex > 0 ? ` (from #${item.firstStepIndex})` : ""}`,
+    ...(item.childCount ? [`children: ${item.childCount}`] : []),
+    ...(item.parentConvId || listed.parentFilter || showAllLineage ? [`parent: ${item.parentConvId || "none"}`] : []),
+    ...(item.rosterName || showAllLineage ? [`roster: ${item.rosterName ? `@${item.rosterName}` : "none"}`] : []),
+    `updated: ${item.updatedAt}`,
+    `${(item.bytes / 1024).toFixed(1)} KB`
+  ];
+  let line = `- ${item.conversationId} | ${metaParts.join(" | ")}`;
+  if (item.matchPreview) {
+    const scopeTag = item.matchedIn === "opening" ? "opening" : `Step ${item.matchStep}`;
+    line += `\n  match [${scopeTag} | ${item.matchRole}]: ${item.matchPreview}`;
+  } else if (item.openingPrompt) {
+    line += `\n  prompt: ${item.openingPrompt}`;
+  }
+  return line;
+}
+
 const ACCESS_POSITIONAL_FLAGS = {
   status: "status", off: "off", deny: "off", lock: "off",
   on: "on", open: "on", reset: "on", unlock: "on", "self-only": "self-only"
@@ -752,6 +821,9 @@ const TRANSCRIPT_HANDLERS = {
       });
     }
 
+    if (opts.start !== undefined || opts.end !== undefined) {
+      throw new Error("Flag '--start'/'--end' on 'transcript read' requires '--outline' or '--summary' (or use '--offset'/'--limit').");
+    }
     const mode = opts.mode || "compact";
     if (mode !== "compact" && mode !== "full") {
       throw new Error(`Invalid --mode '${mode}' for 'transcript read' (expected 'compact' or 'full').`);
@@ -823,10 +895,10 @@ const TRANSCRIPT_HANDLERS = {
 
   async step(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
-      booleans: ["json", "full"],
+      booleans: ["json", "full", "include-thinking"],
       values: ["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]
     });
-    if (opts.step === undefined && positional.length >= 1) opts.step = positional.shift();
+    if (opts.step === undefined && opts.start === undefined && opts.end === undefined && positional.length >= 1) opts.step = positional.shift();
     if (opts.id === undefined && positional.length >= 1) opts.id = positional.shift();
     pendingErrorGrantContext = { subcommand: sub, targetConvId: opts.id || null };
     assertNoExtraPositionals(sub, positional);
@@ -856,7 +928,7 @@ const TRANSCRIPT_HANDLERS = {
     const res = await getStepDetail({
       conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
       field: effectiveField, headLines, tailLines, lineStart, lineEnd, slicedJson: Boolean(opts.json && hasLineSlice),
-      full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
+      full: isFull, includeThinking: Boolean(opts["include-thinking"]), maxOutputChars: effectiveMaxChars, allowExternalPaths: false
     });
     if (opts.json && hasLineSlice && res._hasNonTextTarget) {
       emitError(
@@ -865,18 +937,20 @@ const TRANSCRIPT_HANDLERS = {
       );
     }
     emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
-      label: "transcript step", maxBytes: effectiveMaxChars ?? (isFull ? MAX_DEEP_OUTPUT_CHARS : MAX_FIELD_CHARS)
+      label: "transcript step", maxBytes: effectiveMaxChars ?? (isFull ? MAX_DEEP_OUTPUT_CHARS : INLINE_SAFE_CHARS)
     });
   },
 
   analyze(sub, rest) {
     pendingErrorGrantContext = null;
-    const failAnalyze = (reason) => { process.stderr.write(`[ACS_ANALYZE_ERROR] ${reason}; use query --summary / step --field or narrow expression\n`); process.exit(1); };
+    const failAnalyze = (reason, hint = "Stop and report the failure; do not bypass access or integrity checks.") => {
+      process.stderr.write(`[ACS_ANALYZE_ERROR] ${reason}; ${hint}\n`); process.exit(1);
+    };
     const parsed = parseAnalyzeArgs(rest);
     if (parsed.help) { printSubcommandHelp("analyze"); process.exit(0); }
-    if (parsed.error) failAnalyze(parsed.error);
+    if (parsed.error) failAnalyze(parsed.error, "Check analyze --help and correct the request; do not bypass expression restrictions.");
     const res = analyzeTranscript({ conversationId: parsed.target, expression: parsed.expression });
-    if (res.isError) failAnalyze(res.error);
+    if (res.isError) failAnalyze(res.error, ANALYZE_ERROR_HINTS.get(res.errorCode));
     process.stdout.write(res.json);
   },
 
@@ -917,31 +991,89 @@ const TRANSCRIPT_HANDLERS = {
   },
 
   async list(sub, rest) {
-    const { opts, positional } = parseTranscriptSubcommand(sub, rest, { booleans: ["json", "lineage"], values: ["limit", "parent"] });
+    const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
+      booleans: ["json", "lineage", "top-level", "has-children", "opening", "preview"],
+      values: ["limit", "parent", "query", "kind"]
+    });
+    if (opts.query === undefined && positional.length >= 1) opts.query = positional.shift();
     assertNoExtraPositionals(sub, positional);
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
+    if (opts["top-level"] && opts.kind && String(opts.kind).trim().toLowerCase() !== "top-level") {
+      throw new Error(`Conflicting flags: '--top-level' cannot be combined with '--kind ${opts.kind}'.`);
+    }
+    if (opts.opening && (opts.query === undefined || !String(opts.query).trim())) {
+      throw new Error("Flag '--opening' requires '--query <pattern>' (or a positional search pattern).");
+    }
+    const kind = opts["top-level"] ? "top-level" : opts.kind;
+    const effectiveKind = kind && String(kind).trim().toLowerCase() !== "all" ? kind : undefined;
     const limit = parsePositiveInt(opts.limit, "limit") ?? (opts.parent !== undefined ? 50 : 10);
     pendingErrorGrantContext = null;
-    const listed = listTranscriptConversations({ limit, parentId: opts.parent, includeLineage: Boolean(opts.lineage) });
+    const wantJsonPreview = Boolean(opts.preview);
+    const wantMarkdownPreview = Boolean(opts.preview || opts.lineage || opts.parent || opts.query || effectiveKind || opts["has-children"]);
+    const listed = listTranscriptConversations({
+      limit,
+      parentId: opts.parent,
+      includeLineage: Boolean(opts.lineage),
+      query: opts.query,
+      kind,
+      hasChildren: Boolean(opts["has-children"]),
+      openingOnly: Boolean(opts.opening),
+      includePreview: opts.json ? wantJsonPreview : wantMarkdownPreview
+    });
     if (listed.isError) emitError(listed.text || listed.error, Boolean(opts.json));
     if (opts.json) {
-      console.log(JSON.stringify({
-        total: listed.total,
-        ...(listed.parentFilter ? { parentFilter: listed.parentFilter } : {}),
-        ...(listed.includeLineage ? { includeLineage: true } : {}),
-        conversations: listed.conversations
-      }));
+      const { brainDirs, ...payload } = listed;
+      console.log(JSON.stringify(payload));
       return;
     }
+    const hasExtendedFilter = Boolean(listed.query || listed.kindFilter || listed.hasChildrenFilter);
+    const scanCaveats = collectListScanCaveats(listed);
     const dirLabel = listed.brainDirs.length === 1 ? listed.brainDirs[0] : listed.brainDirs.join(", ");
-    const parentLabel = listed.parentFilter ? ` [parent: ${listed.parentFilter}]` : "";
-    const lines = [`Recent Conversations (${listed.conversations.length} of ${listed.total} in ${dirLabel})${parentLabel}:`];
+    const queryLabel = listed.query && Buffer.byteLength(listed.query, "utf8") > 80
+      ? `${utf8SliceToBytes(listed.query, 77)}...`
+      : listed.query;
+    const filters = [
+      listed.parentFilter && `parent: ${listed.parentFilter}`,
+      listed.kindFilter && `kind: ${listed.kindFilter}`,
+      listed.hasChildrenFilter && "has-children",
+      queryLabel && `query: "${queryLabel}"${listed.openingOnly ? " (opening)" : ""}`
+    ].filter(Boolean);
+    const filterLabel = filters.length ? ` [${filters.join(", ")}]` : "";
+    const caveatSuffix = scanCaveats.length ? `; caveats: ${scanCaveats.join(", ")}` : "";
+    const scanNote = hasExtendedFilter
+      ? (listed.stoppedEarly
+        ? ` (scanned ${listed.scannedCount} of ${listed.candidateCount} matching candidates, newest first; pass --limit N for more${caveatSuffix})`
+        : ` (scanned ${scanCaveats.length ? "" : "all "}${listed.scannedCount} of ${listed.candidateCount} candidates across ${listed.totalDiscovered} sessions${caveatSuffix})`)
+      : (scanCaveats.length ? ` (caveats: ${scanCaveats.join(", ")})` : "");
+    const rawHeader = `Recent Conversations (${listed.conversations.length} of ${listed.total} in ${dirLabel})${filterLabel}${scanNote}:`;
+    const header = Buffer.byteLength(rawHeader, "utf8") > 1024 ? `${utf8SliceToBytes(rawHeader, 1021)}...` : rawHeader;
+    const lines = [header];
+    const makeClampFooter = (count) =>
+      `... [Clamped at ~9 KB inline ceiling (showed ${count} of ${listed.conversations.length}); narrow with --top-level / --query / --limit, or pipe --json to jq] ...`;
+    const maxTotalBytes = INLINE_SAFE_CHARS - 1;
+    let usedBytes = Buffer.byteLength(header, "utf8");
+    let shown = 0;
     for (const item of listed.conversations) {
-      lines.push(listed.includeLineage
-        ? `- ${item.conversationId} | kind: ${item.sessionKind} | steps: ${item.stepCount} | parent: ${item.parentConvId || "none"} | roster: ${item.rosterName ? `@${item.rosterName}` : "none"} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`
-        : `- ${item.conversationId} | updated: ${item.updatedAt} | ${(item.bytes / 1024).toFixed(1)} KB`);
+      const row = formatListMarkdownRow(item, listed, Boolean(opts.lineage));
+      const rowBytes = Buffer.byteLength(row, "utf8") + 1;
+      const isLast = shown + 1 === listed.conversations.length;
+      const footerBytes = isLast ? 0 : Buffer.byteLength(makeClampFooter(shown + 1), "utf8") + 1;
+      if (usedBytes + rowBytes + footerBytes > maxTotalBytes) {
+        if (shown === 0) {
+          const avail = maxTotalBytes - usedBytes - 1 - (listed.conversations.length > 1 ? Buffer.byteLength(makeClampFooter(1), "utf8") + 1 : 0);
+          if (avail > 20) { lines.push(utf8SliceToBytes(row, avail).trimEnd()); shown = 1; }
+        }
+        if (shown < listed.conversations.length) lines.push(makeClampFooter(shown));
+        break;
+      }
+      lines.push(row);
+      usedBytes += rowBytes;
+      shown++;
+    }
+    if (listed.conversations.length === 0 && hasExtendedFilter) {
+      lines.push("No matching conversations found.");
     }
     console.log(lines.join("\n"));
   },

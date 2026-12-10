@@ -32,12 +32,24 @@ Agy-Context-Saver layers a lightweight pre-tool hook on top of Google Antigravit
 
 ## Transcript CLI vs. native Antigravity
 
-Google Antigravity stores conversation history as raw log files on disk without a dedicated transcript tool. Rather than looking up session IDs, opening multi-megabyte logs directly, or matching cut-off outputs across a second file by hand, the agy-context transcript CLI finds recent sessions and child worker teams automatically, keeps inline summaries under 9.2 KB, pulls full step details on demand, checks session and team health, and lets parent sessions control child access or export redacted summaries:
+Google Antigravity stores conversation history as raw JSON Lines files on disk without a dedicated transcript tool. Rather than locating session IDs by hand, opening multi-megabyte logs directly, or matching cut-off outputs across a second file, `agy-context transcript` discovers sessions and child worker teams automatically, searches transcripts with match-centered `[L#]` line summaries (`query --summary`), runs bounded local `jq` counts and joins (`analyze`), reads step fields safely within a `9,200`-byte inline ceiling (`step`), checks session and team health (`health`), and lets parent sessions govern child access or export readable snapshots:
 
 ![Native Antigravity logs vs. agy-context Transcript CLI](docs/assets/transcript-cli-vs-native.svg)
 
-For subcommand workflows, output budgets, and operational notes, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
-Step JSON line slicing supports content, thinking, and string-valued tool arguments selected by key.
+In a matched live 214-step session audit (same Antigravity model, setup, and prompt), `agy-context transcript` completed in `127 s` matched wall time across `15` turns with `0` stdout spillovers and `320.5 KB` delivered, compared to `332 s` across `47` turns with `25` spillovers and `372.9 KB` delivered in native Antigravity without ACS (`62%` faster wall time, `68%` fewer turns, and `14%` fewer delivered bytes). Delivered output bytes are not model token counts, and results vary by task and model.
+
+For subcommand workflows, the six-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
+
+### Export a conversation
+
+Ask Antigravity to export the current conversation for review or handoff. `Agy-Context-Saver` writes a local Markdown snapshot directly from the same zero-dependency CLI (no external exporter or separate runtime required) after explicit user approval, saving non-overwriting indexed files (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`, mode `0600` on POSIX) into `~/.gemini/transcripts` (auto-created with mode `0700` on first approved export) and returning only the path and step receipt so the transcript body never enters model context.
+
+The default Context level (`--level 2`) includes dialogue, cleaned system messages, checkpoints, errors, and compact tool activity. Request conversation only (`--level 1`) or full recorded tool details (`--level 3`) when needed, and request recorded thinking (`--include-thinking`) separately. The exporter balances Markdown code fences and HTML comments per step, strips Antigravity host transport headers, and falls back to `logs/chunks/` when consolidated logs are absent. For external sharing, pass `--redact` and `--redact-paths` for best-effort secret and local-path redaction (ACS also warns on stderr when potential secrets appear without `--redact`) and review the exported file before sharing. Exports come from recorded JSONL logs rather than a native database dump.
+
+```bash
+# Inside Antigravity chat (pass an explicit <convId> in a standalone terminal)
+agy-context transcript export current --user-export --level 2 --redact --redact-paths
+```
 
 ## Documentation
 

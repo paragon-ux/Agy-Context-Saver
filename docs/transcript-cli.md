@@ -2,7 +2,7 @@
 
 Google Antigravity stores conversation history as raw JSON Lines files (`.system_generated/logs/transcript.jsonl` and `transcript_full.jsonl`) inside separate session folders for Antigravity Desktop, the `agy` CLI, and Antigravity IDE, without shipping a dedicated transcript tool. Inspecting those logs natively means locating a known session ID on disk, grepping `invoke_subagent` calls to trace child runs, and cross-referencing cut-off outputs between the compact and full log files by hand.
 
-`agy-context transcript` (`v2.2.3`) adds a structured, local-first CLI and `PreToolUse` governance layer on top of those same log files. It handles cross-session discovery, bounded Markdown and JSON summaries, single-pass full-step retrieval, session and team health checks, redacted exports, and parent-controlled child access with zero MCP tool schema overhead.
+`agy-context transcript` (`v2.3.0`) adds a structured, local-first CLI and `PreToolUse` governance layer on top of those same log files. It handles cross-session discovery, bounded Markdown and JSON summaries, single-pass full-step retrieval, session and team health checks, redacted exports, and parent-controlled child access with zero MCP tool schema overhead.
 
 ![Native Antigravity logs compared to the agy-context Transcript CLI](assets/transcript-cli-vs-native.svg)
 
@@ -13,10 +13,12 @@ Google Antigravity stores conversation history as raw JSON Lines files (`.system
 | Capability | Native Antigravity Logs | `agy-context transcript` CLI |
 | :--- | :--- | :--- |
 | **Session discovery and lineage** | Requires knowing the target session ID and checking Antigravity's session folders (`~/.gemini/antigravity/brain`, `antigravity-cli/brain`, `antigravity-ide/brain`); tracing child agents requires grepping `invoke_subagent` in `transcript.jsonl`. | `list --lineage` scans all three session folders sorted newest-first, labels `top-level` vs. `swarm` runs, resolves `parentConvId` and `@rosterName`, and filters full child teams with `--parent <uuid>`. |
-| **Output size and spillover control** | Raw `transcript.jsonl` files routinely grow to several megabytes; direct reads risk hitting `read_file` caps or overflowing `run_command` past its ~10 KB stdout spillover threshold. | `read`, `outline`, `query`, `tools`, and `export --sanitized` clamp inline output to `9,200` UTF-8 bytes in Markdown and JSON (`step` defaults to `45,000` bytes), strip repeated metadata, emit continuation cursors, and pair with read-only pipes (`< 10 KiB` inline), single-shot `read_file` on `10-45 KiB` `output.txt` spills, or `--out <path>` (up to `512 KB`) for larger extractions. |
-| **Retrieving cut-off steps** | Agents inspect `transcript.jsonl`, spot `truncated_fields`, and manually open the matching entry in `transcript_full.jsonl` (where `step_index` can differ from line numbers after `/compact` or session forks). | `query` (`auto` mode) fetches matched cut-off steps from `transcript_full.jsonl` in one streaming pass; `step <N,M|N..M>` extracts batches or ranges directly with `--field` selection and `--head` / `--tail` / `--line-start` / `--line-end` slicing. |
+| **Output size and spillover control** | Raw `transcript.jsonl` files routinely grow to several megabytes; direct reads risk hitting `read_file` caps or overflowing `run_command` past its ~10 KB stdout spillover threshold. | `read`, `outline`, `query`, `tools`, `step`, and `export --sanitized` clamp inline output to `9,200` UTF-8 bytes in Markdown and JSON, strip repeated metadata, emit line-aware (`--line-start`) and batch (`--step` / `--end` / `--offset`) continuation cursors, and pair with read-only pipes (`< 10 KiB` inline), single-shot `read_file` on `10-45 KiB` `output.txt` spills, or `--out <path>` (up to `512 KB`) for larger extractions. |
+| **Retrieving cut-off steps** | Agents inspect `transcript.jsonl`, spot `truncated_fields`, and manually open the matching entry in `transcript_full.jsonl` (where `step_index` can differ from line numbers after `/compact` or session forks). | `query` (`auto` mode) fetches matched cut-off steps from `transcript_full.jsonl` in one streaming pass and prints match-centered `[L#]` line numbers in `--summary`; `step <N,M\|N..M>` extracts batches or ranges directly with `--field` selection, line-aware `9.2 KB` continuation, and `[Upstream note]` banners on recorded spillover previews. |
+| **Structured counts and joins** | Requires ad-hoc shell scripts over raw JSONL files, risking large stdout dumps or unguarded null fields. | `analyze --jq` runs bounded local `jq` filters over authorized normalized records (with `detectedError` and `upstreamTruncated` flags), enforcing a `5`-second timeout and hard `9,200`-byte validated JSON output ceiling. |
 | **Session and cohort health** | No built-in check for turn volume, log size, corrupt JSONL lines, RTK setup, or background-task polling loops. | `health` reports turns, tool calls, byte size, corrupt lines, RTK version, and polling warnings for one session, a comma-separated `--id` list, or an entire `--parent` worker team in one call. |
-| **Access control and redaction** | Any session or child worker can read raw session logs directly from disk; no built-in redaction for sharing traces. | `PreToolUse` blocks direct `.system_generated/` reads, enforces a 5-tier parent-to-child policy (`access` CLI + first-line launch directives) backed by 10-second single-use capability grants, and `export --sanitized` omits `thinking` blocks, raw JSONL lines, and secrets. |
+| **Access control and sanitized sharing** | Any session or child worker can read raw session logs directly from disk; no built-in redaction for sharing traces. | `PreToolUse` blocks direct `.system_generated/` reads, enforces a 5-tier parent-to-child policy (`access` CLI + first-line launch directives) backed by single-use capability grants, and `export --sanitized` omits `thinking` blocks, raw JSONL lines, and secrets. |
+| **Readable conversation archiving** | Raw multi-megabyte JSONL files cannot be shared or read directly without writing a parser or installing a third-party exporter. | `export --user-export` writes readable 3-tier Markdown snapshots (`0600`) into `~/.gemini/transcripts` (`0700`) after user approval, balancing fences, stripping host transport wrappers, and never loading exported text into model context. |
 | **Prompt and hook integration** | Manual file paths and shell commands; no automatic conversation binding. | Zero MCP schema overhead on idle turns; inside Antigravity sessions, `PreToolUse` auto-injects `--id <callerConvId>` when omitted or `current` and permits safe stdin-only filter pipes. |
 
 ---
@@ -27,16 +29,20 @@ Google Antigravity stores conversation history as raw JSON Lines files (`.system
 
 Antigravity stores transcripts across separate brain roots depending on whether a session ran in Antigravity Desktop (`~/.gemini/antigravity/brain`), the Antigravity CLI (`~/.gemini/antigravity-cli/brain`), or Antigravity IDE (`~/.gemini/antigravity-ide/brain`). Locating a prior conversation or tracing a 12-worker `/swarm` cohort by hand means checking each directory and grepping for spawned conversation IDs.
 
-`agy-context transcript list` (alias `ls`) scans all available brain roots, sorts sessions by modification time, and adds lineage metadata with `--lineage`:
+`agy-context transcript list` (alias `ls`) scans all available brain roots newest-first, supports cross-session search and filtering, and adds lineage metadata with `--lineage`:
 
-- `sessionKind`: distinguishes `top-level` user sessions from spawned `swarm` or subagent workers.
-- `stepCount`: reports logged steps alongside file size and last-modified timestamp.
-- `parentConvId` and `@rosterName`: links each child session back to its coordinator and roster label.
+- `<pattern>` or `--query <regex>`: searches across conversations using ACS's linear-time matcher, checking each session's opening prompt regardless of `step_index` (pass `--opening` to restrict matching strictly to opening requests or task briefs).
+- `--kind <top-level|subagent|swarm|all>` and `--top-level`: filters by session kind without dumping and post-filtering hundreds of records.
+- `--has-children` and `childCount`: identifies parent sessions that spawned child workers and reports how many children each session owns.
+- `sessionKind`, `stepCount`, `firstStepIndex`, `parentConvId`, `@rosterName`, and redacted opening previews (`prompt:` in Markdown, or `openingPrompt` in JSON with `--preview`): exposes session structure and opening prompt previews in one call, while disclosing any unreadable, unknown-kind, malformed, or truncated compact-tail scan caveats.
 - `--parent <uuid>`: restricts results strictly to the children of a given parent session (up to 50 entries by default instead of 10).
 
 ```bash
-# Find recent top-level sessions and their spawned workers
-agy-context transcript list --lineage --limit 15
+# Find the recent top-level session whose opening prompt matches a phrase
+agy-context transcript list "suggested fixes" --top-level --opening
+
+# Find recent top-level sessions that spawned child workers
+agy-context transcript list --top-level --has-children --limit 10
 
 # List every worker belonging to one coordinator session as JSON
 agy-context transcript ls --parent <parent-uuid> --lineage --json
@@ -50,9 +56,8 @@ Raw `transcript.jsonl` records wrap every turn and tool response in verbose JSON
 
 `agy-context transcript` keeps routine inspection inside predictable UTF-8 byte ceilings:
 
-- **Inline tier (`9,200` bytes):** `read`, `outline` / `summary`, `query`, `tools`, and `export --sanitized` stay below Antigravity's `~10 KB` (`9,892 B`) `run_command` spillover ceiling by default. Output renders as Markdown (or valid, parseable `--json` with `jsonTruncated` metadata) with `date=YYYY-MM-DD UTC` header compaction, collapsed duplicate tool tags `(xN)`, middle-elided paths, stripped `Created At:` metadata noise, `[spill: steps/<N>]` markers, and continuation `--offset` / `nextCursor` hints.
-- **Step inspection tier (`45,000` bytes):** `step` uses a `45,000`-byte default ceiling aligned with `read_file`'s `45 KiB` auto-allow window so detailed single-step payloads fit cleanly without requiring `--full`, and `10-45 KiB` `output.txt` spills can be read in one `read_file` call without line bounds.
-- **Deep tier (`512 KB` via `--full` or `--out`):** `--full` and `--out <path>` use a `524,288`-byte ceiling. `--max-chars <N>` sets a specific byte budget up to that ceiling. When writing unfiltered dumps larger than `9.2 KB`, `--out <path>` saves a workspace-relative `.md`, `.json`, or `.txt` file outside protected directories and prints exact `lineCount` and `bytesWritten` counts so you can read it back in parallel `<= 800`-line `read_file` slices.
+- **Inline tier (`9,200` bytes):** `read`, `outline` / `summary`, `query`, `tools`, `step`, and `export --sanitized` stay below Antigravity's `~10 KB` (`9,892 B`) `run_command` spillover ceiling by default. Output renders as Markdown (or valid, parseable `--json` with `jsonTruncated` metadata) with `date=YYYY-MM-DD UTC` header compaction, collapsed duplicate tool tags `(xN)`, middle-elided paths, stripped `Created At:` metadata noise, `[spill: steps/<N>]` markers, match-centered `[L#]` summaries on `query "<pattern>" --summary`, line-aware `step` clamping (`next: --line-start <N>`), greedy whole-step batch packing (`next: --step <rest>`), and continuation `--offset` / `nextCursor` hints.
+- **Deep tier (`512 KB` via `--full`, `--max-chars`, or `--out`):** `--full` and `--out <path>` use a `524,288`-byte ceiling (`512 KB`), and `--max-chars <N>` sets a specific byte budget up to that ceiling. Pair `--full` with a read-only stdin filter (`| rg`, `| head`, `| tail`, `| jq`) to stay inline, read any `10-45 KiB` `output.txt` spill in one `read_file` call without line bounds, or write larger dumps to `--out <path>` (which saves a safe workspace-relative `.md`, `.json`, or `.txt` file and prints exact `lineCount` and `bytesWritten` counts for parallel `<= 800`-line `read_file` slices).
 - **Read-only filter pipes:** `PreToolUse` blocks shell chaining (`&&`, `||`, `;`), write redirects, and subshells on `agy-context transcript`, while allowing stdin-only filter pipes (`| rg`, `| grep`, `| head`, `| tail`, `| jq`, `| wc`, `| cut`, `| sort`, `| uniq`, `| tr`, plus `2>/dev/null`) so deep queries can be narrowed before they reach stdout.
 
 ```bash
@@ -72,13 +77,16 @@ In native Antigravity logs, `transcript.jsonl` cuts off oversized payloads and m
 
 `query` (aliases: `grep`, `search`, `find`, `tools`, `outline`, `summary`) and `step` handle both files automatically:
 
-- **Single-pass full retrieval (`query --mode auto`):** `query` streams `transcript.jsonl` through a fixed-size ring buffer, tracks matched cut-off step indices, and makes one streaming pass over `transcript_full.jsonl` to pull full records.
-- **Role and range filtering:** Narrow matches with `--roles` (`user`, `assistant`, `subagent`, `tool`, `system`, `generic`, `error`, `all`), `--start` / `--end` `step_index` bounds, `--last-turns <N>`, and `--include-tools` / `--include-thinking`.
-- **Batch step extraction (`step`):** Pass a single index (`42`), a comma-separated list (`10,12,15`), or a range (`110..115` or `110-115`) to read untruncated data from `transcript_full.jsonl`. Select only the field you need with `--field` (`content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`) and slice long payloads with `--head`, `--tail`, or `--line-start` / `--line-end`. In `--json` mode, selected fields emit only `data` (`steps[].data` in batch mode) without duplicating full raw step objects.
+- **Single-pass full retrieval (`query --mode auto`):** `query` streams `transcript.jsonl` through a fixed-size ring buffer, tracks matched cut-off step indices, and makes one streaming pass over `transcript_full.jsonl` to pull full records. When you pass a `<pattern>` with `--summary`, each matched bullet shows the first matching line alongside its exact `[L#]` `step --field content` line number and `(+K more)` count, centering long lines and matching `[tools: ...]` arguments. Plain timeline `--summary` calls pack tightly (`80` content characters and `130` tool characters) so 60+ steps fit in one `9.2 KB` page.
+- **Role and range filtering:** Narrow matches with `--roles` (`user`, `assistant`, `subagent`, `tool`, `system`, `generic`, `checkpoint`, `error`, `all`), `--start` / `--end` `step_index` bounds, `--last-turns <N>`, and `--include-tools` / `--include-thinking` (thinking blocks are excluded from both output and pattern matching unless `--include-thinking` is passed). `--roles error` covers `status: "ERROR"`, nonzero command exits (including spilled previews and failed background-task `SYSTEM_MESSAGE` completions with optional `Duration:` metadata), and step/tool execution errors, annotating `GENERIC` error summaries with `[prev tool: Step P ...]` so you can jump directly to the preceding tool-calling assistant turn. Empty range-bounded queries report the transcript's actual available `step_index` span, and collapsed duplicate `step_index` records are disclosed in the query header.
+- **Batch step extraction (`step`):** Pass a single index (`42`), a comma-separated list (`10,12,15`), a range (`110..115` or `110-115`), or `--start <N> --end <M> <conv-id>` to read untruncated data from `transcript_full.jsonl` within the `9,200`-byte inline ceiling (no `--full` required to access `transcript_full.jsonl`). Select only the field you need with `--field` (`content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`, which omits thinking unless `--include-thinking` is set and includes `[Preceding tool turn: Step P ...]` on `GENERIC` steps) and slice long payloads with `--head <N>`, `--tail <N>`, or `--line-start <N>` / `--line-end <N>`. Missing-step errors report the transcript's available `step_index` range (distinguishing out-of-range indices from interior step gaps). Oversized multi-line fields stop on a line boundary with `next: --step <N> --field <F> --line-start <M>`, batches pack whole steps greedily with `next: --step <rest>`, and recorded Antigravity spillover previews prepend an `[Upstream note: ...]` banner so callers do not re-fetch historical truncations. In `--json` mode, selected fields emit only `data` (`steps[].data` in batch mode) without duplicating full raw step objects.
 
 ```bash
+# Find matching lines with exact step --field content line numbers
+agy-context transcript query "ERROR|404|timeout" --id <conv-id> --summary
+
 # Scan every user prompt across a long session
-agy-context transcript query --id <conv-id> --roles user --summary --full
+agy-context transcript query --id <conv-id> --roles user --summary
 
 # Pull exact shell commands executed in a session
 agy-context transcript tools "run_command" <conv-id> --field tool_args:CommandLine --full-args
@@ -88,13 +96,26 @@ agy-context transcript step 10,42 --id <conv-id> --field content
 agy-context transcript step 42 --id <conv-id> --field content --head 25
 ```
 
+### 3b. Bounded local `jq` analysis (`analyze`)
+
+When an audit needs cross-step counts, grouped tool breakdowns, or joins between assistant tool calls and tool results, fetching individual steps wastes turns. `agy-context transcript analyze <id|current> --jq '<expr>'` (or `--jq64 <base64url>` for shell quoting safety) runs one bounded local `jq` filter (`jq` `1.7` or `1.8`) over an authorized session's normalized physical record array.
+
+Each normalized record exposes `fileOrdinal`, `step_index`, raw `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `SYSTEM_MESSAGE`), `status`, and optional `source`, `created_at`, `content`, `tool_calls`, `truncated_fields`, `upstreamTruncated`, and `detectedError` (top-level thinking blocks are omitted). `analyze` requires an in-session `PreToolUse` capability grant, rejects external pipes, redirects, `--out`, and `\(...)` string interpolation, caps source and normalized input at `16 MiB` each, times out after `5` seconds, and enforces a hard `9,200`-byte validated JSON output error (reporting exact byte counts on overflow so you can narrow the projection in one retry).
+
+Use `analyze` for structured counts and joins, and use `query "<pattern>" --summary` for regex text discovery. Because `/usr/bin/jq` recompiles regular expressions on every `test()`, `match()`, or `scan()` invocation, running `split("\n")[] | select(test(...))` across thousands of lines stalls `jq`; pre-filter whole records with `select((.content // "") | test(...))` first or use `query`, which compiles ACS's bounded Thompson NFA once. See [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze) and `skills/context-governance/references/cli.md` for full flags and error classes.
+
+```bash
+# Count records and find error steps (including detected non-zero exits) in one call
+agy-context transcript analyze <conv-id> --jq '{total: length, errors: [.[] | select(.status=="ERROR" or .detectedError==true) | {fileOrdinal, step_index}]}'
+```
+
 ### 4. Single-session and team health checks (`health`)
 
 Native Antigravity logs store raw events without summarizing session health. Checking whether a long conversation is nearing context fatigue or whether one worker out of a dozen fell into a background-task polling loop requires writing a custom parser.
 
 `agy-context transcript health` (aliases: `stats`, `info`) streams one or more transcripts and reports:
 
-- Step count, user turns, model turns, tool call count, total bytes, and corrupt JSONL line count.
+- Step count, user turns, model turns, tool call count, total bytes, corrupt JSONL line count, `step_index` range (`firstStepIndex..lastStepIndex`, with `stepGapCount` and `duplicateStepCount` when present), compaction checkpoints (`checkpointCount` and `checkpointSteps`), and detected error steps (`errorCount` and `errorSteps`). Cohort reports include per-session error counts while keeping cohort JSON compact.
 - Detected host RTK binary path and version.
 - Backoff-aware polling violations across background tasks and direct subagents, rolled up into `HEALTHY`, `WARNING` (more than 40 user turns or 1 to 3 polling violations), or `CRITICAL` (more than 3 polling violations).
 
@@ -108,7 +129,7 @@ agy-context transcript health <conv-id> --json
 agy-context transcript health --parent <parent-uuid> --json
 ```
 
-### 5. Parent access control and sanitized sharing (`access`, `export --sanitized`)
+### 5. Parent access control, sanitized summaries, and readable exports (`access`, `export`)
 
 On disk, native transcript logs are plain files readable by any subagent or `/swarm` worker. That makes it hard to keep isolated leaf workers from reading coordinator prompts or sibling outputs, and raw JSONL files often contain secrets, base64 media blobs, and internal `thinking` traces that should not be copied into review artifacts.
 
@@ -116,7 +137,7 @@ On disk, native transcript logs are plain files readable by any subagent or `/sw
 
 - **`access` (alias `policy`) and launch directives:** Parent sessions set cohort defaults (`open`, `allowlist`, `self-only`, `deny`), apply `--allow` / `--deny` rules with conversation UUIDs or `@roster*` prefix globs (such as `@reviewer-*`), or pin individual workers with a first-line `[agy-transcript-access: deny|self-only|allow]` directive in their launch brief. Rules resolve through a strict 5-tier precedence order (`1. Policy Owner`, `2. Explicit CLI --deny`, `3. Explicit CLI --allow`, `4. First-Line Launch Directive`, `5. Cohort Default Mode`). Parent policies expire automatically after a 1-hour default TTL, top-level `USER_INPUT` sessions bypass foreign child locks, and authorized restricted reads are verified via 10-second single-use capability grant files under `<stateDir>/grants/`.
 - **`export --sanitized` (alias `dump`):** Produces a Markdown or bounded JSON summary index for one session, a list of IDs, or a `--parent` cohort. `--sanitized` omits raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded base64 media and token strings.
-- **`export --user-export [dir]` (user-only readable export):** Streams unclamped, human-readable Markdown (`<convId>.md` per session, mode `0600` on POSIX) into an already-existing user-created directory (never creating directories automatically), printing only a compact receipt to stdout (`level`, `levelName`, `exportedSteps`, `omittedSteps`, line count, and byte count) so exported logs never enter model context. Choose detail with `--level 1|2|3` (default `2`): Level `1` (`Conversation`) keeps dialogue turns and strips `USER_INPUT` XML boilerplate outside fenced code blocks (omitting `SYSTEM_MESSAGE`, so subagent transcripts drop their initial task brief); Level `2` (`Context`, default) adds system messages, checkpoints, error steps, and compact tool activity (`name` plus scrubbed `toolSummary`, no full arguments); Level `3` (`Full`) preserves every step type, raw `USER_INPUT` XML wrappers, full tool arguments, and tool outputs wrapped in dynamic outer code fences. `--include-thinking` toggles model thinking blocks independently across all three levels. The exporter balances CommonMark code fences and HTML comments per step (and inside thinking blocks) and encodes inline code spans using CommonMark delimiter padding so truncated diffs or backticks never swallow later headings. Inside Antigravity chat, `PreToolUse` pre-validates flags and targets before requiring `force_ask` user approval for verified top-level sessions, locks exports (bare `--user-export` or explicit path) to `<profileHome>/.gemini/transcripts`, binds effective export options to the single-use grant via `requestDigest`, enforces `<brainDir>` containment on `--file`, hard-denies child, subagent, swarm, and unverified sessions, hard-denies direct agent mutations against `<profileHome>/.gemini/transcripts`, and blocks restricted child sessions (`deny` and `self-only`) from reading `<profileHome>/.gemini/transcripts`. Standalone terminal runs write directly when no restrictive parent transcript policy or active launch-restricted child session is active (accepting bare `--user-export` for existing `~/.gemini/transcripts` or any safe existing directory via exact leading `~/`, local paths, or WSL UNC). `--out` continues to require literal paths without `~/` expansion and refuses `<profileHome>/.gemini/transcripts`.
+- **`export --user-export [dir]` (user-only readable export):** Streams unclamped, human-readable Markdown into non-overwriting indexed owner-only files (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`, mode `0600` on POSIX, published atomically via `linkSync`), printing only a compact receipt to stdout (`level`, `levelName`, `exportedSteps`, `omittedSteps`, line count, and byte count) so exported logs never enter model context. Choose detail with `--level 1|2|3` (default `2`): Level `1` (`Conversation`) keeps dialogue turns and strips `USER_INPUT` XML boilerplate outside fenced code blocks (omitting `SYSTEM_MESSAGE`, so subagent transcripts drop their initial task brief); Level `2` (`Context`, default) adds cleaned system messages, checkpoints, error steps, and compact tool activity (`name` plus scrubbed `toolSummary` or safe metadata hints); Level `3` (`Full`) preserves every step type, raw `USER_INPUT` XML wrappers, structured fenced JSON tool call blocks, and fenced tool outputs. `--include-thinking` toggles model thinking blocks independently across all three levels, while `--redact` and `--redact-paths` apply best-effort secret and local-path redaction (with a stderr warning when potential secrets appear without `--redact`). Inside Antigravity chat, `PreToolUse` pre-validates flags, ranges, targets, and destinations before requiring `force_ask` user approval for verified top-level sessions, locks exports to `<profileHome>/.gemini/transcripts` (auto-created with mode `0700` strictly after grant approval and source validation, rejecting world-writable directories), binds effective export options to the single-use grant via `requestDigest`, enforces `<brainDir>` containment on `--file`, hard-denies child, subagent, swarm, and unverified sessions, hard-denies direct agent mutations against `<profileHome>/.gemini/transcripts`, and blocks restricted child sessions (`deny` and `self-only`) from reading exported files. Standalone terminal runs auto-initialize `~/.gemini/transcripts` when absent and accept any safe already-existing custom directory via exact leading `~/`, local paths, or same-distro WSL UNC (pass an explicit `<convId>` when multiple sessions are active). `--out` continues to require literal paths without `~/` expansion and refuses `<profileHome>/.gemini/transcripts`.
 
 ```bash
 # Restrict workers to their own logs while allowing reviewer roles across the cohort
@@ -128,7 +149,7 @@ agy-context transcript access --status
 # Export a redacted summary index for an entire swarm cohort
 agy-context transcript export --parent <parent-uuid> --sanitized --out ./scratch/cohort-index.md
 
-# Export a readable Markdown snapshot (auto-creates ~/.gemini/transcripts on first approved export, never overwrites existing snapshots)
+# Inside Antigravity chat: export a readable Markdown snapshot (auto-creates ~/.gemini/transcripts on first approved use)
 agy-context transcript export current --user-export
 
 # Export full tool details with thinking, or redact secrets and local paths for sharing
@@ -136,9 +157,29 @@ agy-context transcript export current --user-export --level 3 --include-thinking
 agy-context transcript export current --user-export --redact --redact-paths
 ```
 
-Each readable snapshot writes an indexed file (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`) with bolded header metadata (including the full `Source Log` path, resolved `Workspace` path, and compact-source warning when `transcript_full.jsonl` is absent), streams contained multi-chunk brain logs (`logs/chunks/`) when primary files are missing, warns on stderr if potential secrets appear when `--redact` is off, and lists any already-written files if a multi-session export fails mid-batch.
+Each readable snapshot writes bolded header metadata (including the full `Source Log` path, resolved `Workspace` path, and compact-source warning when `transcript_full.jsonl` is absent), streams contained multi-chunk brain logs (`logs/chunks/`) when primary files are missing, warns on stderr if potential secrets appear when `--redact` is off, and lists any already-written files if a multi-session export fails mid-batch.
 
 See [Lifecycle governance](governance.md#parent-transcript-access-control) for the 5-tier precedence diagram and full access control rules.
+
+---
+
+## Readable User Export: Capabilities and Trade-Offs
+
+Teams often reach for standalone transcript scripts or external IDE archive plugins when they need shareable Markdown logs. `agy-context transcript export --user-export` ships directly inside `Agy-Context-Saver` with a focused design built around Antigravity's log layout and agent safety boundaries:
+
+- `export --user-export` runs inside the same zero-dependency Node.js 22+ CLI (`agy-context`), requiring no separate binary, browser extension, or project-history import workflow.
+- In-chat exports execute behind `force_ask` user approval and print only a short path and step receipt, keeping multi-megabyte exports out of the active model context window.
+- Three detail tiers (`--level 1` Conversation, `--level 2` default Context, and `--level 3` Full) pair with an independent `--include-thinking` flag instead of forcing a binary choice between dialogue-only and raw logs.
+- The renderer strips Antigravity host transport headers and trailing `</SYSTEM_MESSAGE>` wrappers, unwraps Level 1 `USER_INPUT` XML boilerplate outside fenced blocks, places `**Error:**` lines outside code fences, scrubs base64 media payloads, balances unclosed CommonMark code fences and HTML comments per step (and inside thinking blocks), pads inline code spans so embedded backticks do not break headings, and streams contained `logs/chunks/` automatically when consolidated logs are missing.
+- The exporter initializes `~/.gemini/transcripts` at mode `0700` on first approved use, publishes indexed owner-only `0600` files (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`) atomically via `linkSync` so earlier snapshots are never overwritten, supports opt-in `--redact` and `--redact-paths` (printing a stderr warning when potential secrets appear without `--redact`), hard-denies direct agent mutations to the archive folder, and blocks restricted child sessions (`deny` and `self-only`) from reading exported archives.
+
+### Export scope and limitations
+
+- Exports read Antigravity's recorded JSONL logs (`transcript_full.jsonl`, `transcript.jsonl` with a compact-source header warning, or contained `logs/chunks/`), not an internal native database decode; omitted base64 media and upstream host truncations cannot be reconstructed from recorded logs.
+- Level 1 (`Conversation`) omits `SYSTEM_MESSAGE` records, which drops the initial task brief in subagent transcripts; use the default Level 2 when exporting subagent runs.
+- `--redact` and `--redact-paths` use best-effort pattern matching rather than guaranteed 100% secret removal; review exported Markdown files before sharing externally.
+- Atomic non-overwriting `linkSync` fails cleanly on filesystems without hard-link support (such as WSL `/mnt/c` DrvFS, FAT32/exFAT, and SMB) instead of falling back to an overwriting rename. Windows NTFS enforces host ACLs rather than POSIX `0600` and `0700` mode bits.
+- `PreToolUse` and CLI protections operate within a single-OS-account cooperating-writer boundary, not an OS kernel sandbox.
 
 ---
 
@@ -148,29 +189,29 @@ Run each `agy-context transcript` command as its own call (or piped to a read-on
 
 ### Pick up where a previous session stopped
 
+If the session ID is already known, read the closing turns directly. Run `list` only when you need to discover an unknown session ID, and run `health` only when you need session metrics.
+
 ```bash
-# 1. Identify the latest top-level conversation
-agy-context transcript list --lineage --limit 10
-
-# 2. Check turn count and size
-agy-context transcript health <conv-id> --json
-
-# 3. Read the closing turns and scan earlier user prompts for full context
+# Read the closing turns directly when the session ID is known
 agy-context transcript read <conv-id> --last-turns 4
-agy-context transcript query --id <conv-id> --roles user --summary --full
+
+# Optional: discover unknown session IDs or inspect metrics when needed
+agy-context transcript list --lineage --limit 10
+agy-context transcript health <conv-id> --json
 ```
 
 ### Audit a multi-agent `/swarm` cohort
 
+Discover child sessions with `list --parent` only when worker IDs are unknown, then run bounded structured analysis or targeted step slices instead of dumping full outlines:
+
 ```bash
-# 1. Enumerate child workers and roster names
+# 1. Optional: enumerate child workers and roster names when IDs are unknown
 agy-context transcript list --parent <parent-uuid> --lineage
 
-# 2. Roll up turns, tool calls, and polling warnings across all children
-agy-context transcript health --parent <parent-uuid> --json
+# 2. Find error records with one bounded jq projection (or use query --roles error --summary if jq is unavailable)
+agy-context transcript analyze <worker-id> --jq '[.[] | select(.status=="ERROR" or .detectedError==true) | {fileOrdinal,step_index}]'
 
-# 3. Inspect errors or specific worker steps without overflowing stdout
-agy-context transcript outline <worker-id> --full | rg "ERROR|DENIED"
+# 3. Inspect only the specific failing step lines
 agy-context transcript step 12,18 --id <worker-id> --field content --head 40
 ```
 
@@ -179,8 +220,60 @@ agy-context transcript step 12,18 --id <worker-id> --field content --head 40
 ## Operational Notes
 
 - **`step_index` vs. total log entries after compaction or forks:** `health` and `read` report the total number of logged entries in `transcript.jsonl`, whereas `--start` and `--end` filter by `step_index`. After a `/compact` or a forked conversation, `step_index` values can have gaps or start above zero. Use `--offset` and `--limit` to paginate by log ordinal, and check `outline` or `read --last-turns` to confirm active `step_index` bounds before slicing by range.
-- **Staying under `run_command` spillover on batched `step` calls:** Because `step` defaults to a `45,000`-byte ceiling rather than `9,200` bytes, combining multiple large steps in one call (such as `step 10,42 --field content`) can exceed Antigravity's `~10 KiB` stdout spillover threshold. Pair batched `step` calls with a read-only pipe (`| head -n 80`), `--head` / `--tail`, `--max-chars 9000`, single-shot `read_file` on a `10-45 KiB` `output.txt` spill, or `--out <path>` above `45 KiB`.
+- **Inline-safe pagination on large and batched `step` calls:** Because `step` defaults to the `9,200`-byte inline ceiling, single oversized steps stop on a line boundary with `next: --step <N> --field <F> --line-start <M>`, and multi-step batches pack whole steps up to `9.2 KB` and emit `next: --step <rest>` without triggering Antigravity's `~10 KiB` stdout spillover. When you need a full dump larger than `9.2 KB`, pass `--max-chars <N>`, `--full` with a read-only pipe (`| rg` / `| head`), or `--out <path>` (up to `512 KB`).
 - **Automatic `--id` binding inside vs. outside Antigravity:** Inside an Antigravity session, `PreToolUse` fills in `--id <callerConvId>` for session-specific reads in open and self-only modes when the target is omitted or `current`. In a standalone external terminal (outside `PreToolUse`), pass an explicit conversation UUID whenever two or more sessions were active within the last five minutes and both `ANTIGRAVITY_CONVERSATION_ID` and `GEMINI_CONVERSATION_ID` are unset (`agy-context` checks `ANTIGRAVITY_CONVERSATION_ID` first, falls back to `GEMINI_CONVERSATION_ID`, and fails closed if they conflict).
+
+---
+
+## Live Audit Benchmark vs. Native Antigravity
+
+To verify the `v2.3.0` Transcript CLI design under real multi-step forensic work, we ran a matched live audit of a 214-step session (~1.4 MB raw log, 18,765 lines) using the same Antigravity reasoning model, configuration, and audit prompt in an isolated no-ACS native profile and across six iterative CLI refinements.
+
+![Agy-Context-Saver v2.3.0 Transcript CLI benchmark vs. Native Antigravity](assets/transcript-cli-benchmark.svg)
+
+| Metric | Native (no ACS) | Iter 1 | Iter 2 | Iter 3 | Iter 4 | Iter 5 | `v2.3.0` (Iter 6) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Matched wall time | `332 s` | `205 s` | `215 s` | `238 s` | `219 s` | `187 s` | **`127 s`** (`-62%`) |
+| Model think / tool exec | n/a | `129 s` / `76 s` | `132 s` / `83 s` | `147 s` / `91 s` | `142 s` / `77 s` | `110 s` / `76 s` | **`80 s` / `47 s`** |
+| Total turns (tool turns) | `47` | `19` (`18`) | `26` (`25`) | `23` (`22`) | `22` (`21`) | `24` (`23`) | **`15` (`14`)** (`-68%`) |
+| Total shell commands | `43` | `82` | `112` | `91` | `109` | `91` | **`65`** |
+| Delivered output bytes | `372.9 KB` | `435.7 KB` | `487.6 KB` | `373.4 KB` | `521.3 KB` | `420.7 KB` | **`320.5 KB`** (`-14%`) |
+| Stdout spillovers | `25` | `12` | `18` | `5` | `12` | `2` | **`0`** |
+| Bare `--full` calls | n/a | `25` | `74` | `0` | `0` | `28` | **`0`** |
+| `step` calls (sliced) | `0` | `47` | `65` | `44` (`18`) | `82` (`41`) | `55` (`18`) | **`42` (`5`)** |
+| `analyze` calls (budget rejects) | `0` | `21` (`3`) | `30` (`7`) | `32` (`5`) | `14` (`3`) | `21` (`2`) | **`14` (`1`)** |
+| Hook denials / `jq` syntax errors | `0` / n/a | `0` / n/a | `0` / `0` | `2` / `0` | `0` / `0` | `0` / `0` | **`0` / `0`** |
+
+In `v2.3.0` (Iteration 6), all 13 factual audit markers from the target session appeared accurately in the final `22,438`-character report, and total elapsed time including final report synthesis was `177 s`.
+
+### What drove the progression
+
+- Iterations 1 and 2 introduced `analyze` alongside broad `--full` queries, cutting turns roughly in half relative to native Antigravity (`19` to `26` vs. `47`), but left `12` to `18` stdout spillovers and higher delivered byte totals (`435.7 KB` to `487.6 KB`).
+- Iteration 3 steered callers away from bare `--full` and added `[Upstream note: ...]` banners on recorded spillover previews, dropping spillovers to `5`, but shifted line-level regex searches into unprefiltered `jq` `split("\n")[] | test(...)` calls. Because `/usr/bin/jq` recompiles Oniguruma regular expressions on every `test()` invocation (18,765 compilations per call, measured at ~`4.8 s`), four such turns added `15 s` of tool wait (`91 s` tool exec).
+- Iteration 4 warned against unprefiltered `jq` regex splits and resolved both denial triggers, removing the `15 s` tool stall (`77 s`), but left no fast inline line-grep alternative. Without match-centered summaries, exploratory `step` calls rose from `44` to `82` (`41` sliced, `12` spillovers, `521.3 KB`).
+- Iteration 5 added match-centered `[L#]` line previews to `query "<pattern>" --summary` (compiling ACS's bounded Thompson NFA once in ~`30 ms`) and aligned `step`'s default ceiling to `9,200` bytes with line-aware `next: --line-start` cursors and greedy whole-step batch packing. Default spillovers dropped to `0`, sliced `step` calls fell from `41` to `18`, and matched wall time dropped to `187 s`.
+- Iteration 6 (`v2.3.0`) removed bare `--full` recommendations from help and clamp footers, excluded thinking blocks by default in `step --field all` and `query`, tightened plain timeline summaries (`80` content and `130` tool characters), and removed CLI argument friction (`step --start/--end <uuid>` binding and strict `read --start/--end` validation). Bare `--full` calls and spillovers both reached `0`, sliced `step` calls fell to `5`, delivered bytes dropped below native Antigravity (`320.5 KB` vs. `372.9 KB`), and matched wall time reached `127 s` (`80 s` think / `47 s` tool).
+
+### Benchmark scope and caveats
+
+This series measures one matched 214-step forensic audit with the same model, configuration, and prompt. Matched wall time spans from the first tool call through the final tool response. Delivered output bytes measure serialized command output and are not provider model token counts (billing tokens and prompt caching are separate). Actual time, turn, and payload differences vary by task type, session length, and model.
+
+---
+
+## Architecture Invariants and Module Boundary
+
+The Transcript CLI enforces eight design invariants across every subcommand (verified by `tests/test-transcript-architecture.mjs`):
+
+1. **Universal `9,200`-byte inline ceiling:** `read`, `query`, `query --summary`, `step` (single and batch, Markdown and JSON), `analyze`, and `export --sanitized` stay at or below `9,200` UTF-8 bytes by default so stdout stays beneath Antigravity's `~10 KiB` spillover cutoff. Deep opt-in (`--full`, `--max-chars`, or `--out`) expands up to `512 KB`.
+2. **Zero bare `--full` advertising:** CLI help and generated clamp or truncation footers direct callers to inline cursors (`--line-start`, `--step`, `--start`/`--end`, `--offset`), `--out <path>`, or piped `--full | rg/head/tail` rather than bare `--full`.
+3. **Uniform thinking exclusion by default:** `read`, `query` (both rendered output and pattern matching), `step --field all`, `analyze`, and `export --sanitized` omit model thinking blocks unless `--include-thinking` or `--field thinking` is passed.
+4. **Match-centered `query "<pattern>" --summary` with 1-to-1 `[L#]` parity:** Pattern summaries show the first matching line with its exact `step --field content` line number and `(+K more)` count, hydrate `truncated_fields` automatically in `auto` mode, and pack plain timeline summaries tightly (`80` content chars and `130` tool chars, fitting 60+ steps per `9.2 KB` page).
+5. **Line-aware `step` continuation and greedy batch packing:** Oversized multi-line fields stop on newline boundaries with `baseStart`-anchored `next: --step <N> --field <F> --line-start <M>` cursors (falling back to byte clamping without bogus `--line-start` hints on oversized single lines), batches pack whole steps greedily with `next: --step <rest>`, and recorded upstream spillover previews prepend `[Upstream note: ...]` above Markdown content.
+6. **Fail-closed `analyze` diagnostics:** `analyze --help` lists raw record types (`USER_INPUT|PLANNER_RESPONSE|GENERIC|SYSTEM_MESSAGE`) and regex performance guidance; disallowed interpolation, unterminated strings, and `#` comments return explicit errors; oversized output reports exact byte counts past `9,200` bytes; and timeouts suggest pre-filtering or `query`.
+7. **Self-sufficient help and strict CLI parsing:** All help topics fit within `105` columns, `transcript --help` exposes key `query`/`step`/`analyze` flags, `step --start <N> --end <M> <uuid>` binds the trailing UUID to `--id`, and `read --start`/`--end` fails closed unless `--outline` or `--summary` is set.
+8. **Clean module boundary for future extraction:** Transcript CLI code (`bin/agy-context.mjs` transcript subcommands plus `lib/transcript-core.mjs`, `lib/access-policy.mjs`, `lib/path-guards.mjs`, and `lib/backoff.mjs`) stays isolated from hook and installer modules (`scripts/hook/*` and `scripts/install-register.mjs`), importing only Node built-ins, sibling `lib/` helpers, and shared path/RTK helpers (`scripts/state-dir.mjs` and `scripts/provision-rtk.mjs`).
+
+Before cutting a release, verify live end-to-end transcript audits maintain zero stdout spills, zero bare `--full` invocations, zero hook denials, and compact inline byte delivery.
 
 ---
 

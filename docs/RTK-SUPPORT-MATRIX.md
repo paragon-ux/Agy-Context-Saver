@@ -24,7 +24,7 @@ RTK release assets: <https://github.com/rtk-ai/rtk/releases/tag/v1.1.0>
 
 Run these checks before changing `MIN_RTK_VERSION` or `RTK_VERSION`:
 
-- Run `node scripts/release-preflight.mjs` (`npm run preflight`) and the full 12-suite test matrix (`npm test`).
+- Run `node scripts/release-preflight.mjs` (`npm run preflight`) and the full 13-suite test matrix (`npm test`).
 - Exercise live `rtk >= 1.1.0 hook antigravity` compound commands, `bash -c` wrappers, and `agy-context transcript` pass-through (plus `self-only` `--id <convId>` injection) via `node tests/test-rtk-integration.mjs` and `node tests/test-hook.mjs`.
 - Put a legacy `< 1.1.0` binary on `PATH` and verify `findExistingRtk()` and `execution-guard-hook.mjs` reject it safely.
 - Exercise lossless bare `rg`, `grep`, and env-prefixed precision commands under `pregate` and `off` modes in `node tests/test-hook.mjs`.

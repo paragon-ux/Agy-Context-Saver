@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-context-saver",
   "displayName": "Agy-Context-Saver",
-  "version": "2.2.3",
+  "version": "2.3.0",
   "description": "Save tokens and prevent context bloat in Google Antigravity with RTK shell compression, bounded file reads, and fast CLI transcript search.",
   "logo": "assets/logo.svg",
   "author": {
