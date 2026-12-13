@@ -100,13 +100,13 @@ agy-context transcript step 42 --id <conv-id> --field content --head 25
 
 When an audit needs cross-step counts, grouped tool breakdowns, or joins between assistant tool calls and tool results, fetching individual steps wastes turns. `agy-context transcript analyze <id|current> --jq '<expr>'` (or `--jq64 <base64url>` for shell quoting safety) runs one bounded local `jq` filter (`jq` `1.7` or `1.8`) over an authorized session's normalized physical record array.
 
-Each normalized record exposes `fileOrdinal`, `step_index`, raw `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `SYSTEM_MESSAGE`), `status`, and optional `source`, `created_at`, `content`, `tool_calls`, `truncated_fields`, `upstreamTruncated`, and `detectedError` (top-level thinking blocks are omitted). `analyze` requires an in-session `PreToolUse` capability grant, rejects external pipes, redirects, `--out`, and `\(...)` string interpolation, caps source and normalized input at `16 MiB` each, times out after `5` seconds, and enforces a `9,200`-byte validated JSON output budget: when a single top-level array exceeds `9,200` bytes (up to `64 KiB` raw `jq` stdout), `analyze` auto-clamps to the longest fitting prefix and returns valid JSON with `clamped: true`, `shownItems`, `totalItems`, and `next: ".[K:]"` so you can resume with `| .[K:]`; scalars, non-array objects, and single items exceeding the envelope budget (`<= 64 KiB` raw stdout) fail closed with exact byte counts, while outputs over `64 KiB` fail closed reporting that they exceed `65,536` bytes.
+Each normalized record exposes `fileOrdinal`, `step_index`, raw `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `SYSTEM_MESSAGE`), `status`, and optional `source`, `created_at`, `content`, `tool_calls`, `truncated_fields`, `upstreamTruncated`, `detectedError`, and `maskedError` (top-level thinking blocks are omitted). `analyze` requires an in-session `PreToolUse` capability grant, rejects external pipes, redirects, `--out`, and `\(...)` string interpolation, caps source and normalized input at `16 MiB` each, times out after `5` seconds, and enforces a `9,200`-byte validated JSON output budget: when a single top-level array exceeds `9,200` bytes (up to `64 KiB` raw `jq` stdout), `analyze` auto-clamps to the longest fitting prefix and returns valid JSON with `clamped: true`, `shownItems`, `totalItems`, and `next: ".[K:]"` so you can resume with `| .[K:]`; scalars, non-array objects, and single items exceeding the envelope budget (`<= 64 KiB` raw stdout) fail closed with exact byte counts, while outputs over `64 KiB` fail closed reporting that they exceed `65,536` bytes.
 
 Use `analyze` for structured counts and joins, and use `query "<pattern>" --summary` for regex text discovery. Because `/usr/bin/jq` recompiles regular expressions on every `test()`, `match()`, or `scan()` invocation, running `split("\n")[] | select(test(...))` across thousands of lines stalls `jq`; pre-filter whole records (or filter to a specific `step_index`) before splitting `.content`, or use `query`, which compiles ACS's bounded Thompson NFA once. See [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze) and `skills/context-governance/references/cli.md` for full flags and error classes.
 
 ```bash
-# Count records and find error steps (including detected non-zero exits) in one call
-agy-context transcript analyze <conv-id> --jq '{total: length, errors: [.[] | select(.status=="ERROR" or .detectedError==true) | {fileOrdinal, step_index}]}'
+# Count records and find error steps (including detected non-zero exits and masked exit-0 shell failures) in one call
+agy-context transcript analyze <conv-id> --jq '{total: length, errors: [.[] | select(.status=="ERROR" or .detectedError==true or .maskedError==true) | {fileOrdinal, step_index, maskedError}]}'
 
 # Scan shell commands that mask non-zero exits with 2>&1 or || true
 agy-context transcript analyze <conv-id> --jq '[.[] | select(.type=="PLANNER_RESPONSE") | {step_index, cmds: [.tool_calls[]? | select(.name=="run_command" and ((.args.CommandLine // "") | test("2>&1|\\|\\|\\s*true"))) | .args.CommandLine]} | select(.cmds | length > 0)]'
@@ -198,8 +198,8 @@ Run each `agy-context transcript` command as its own call (or piped to a read-on
 If the session ID is already known, read the closing turns directly. Run `list` only when you need to discover an unknown session ID, and run `health` only when you need session metrics.
 
 ```bash
-# Inspect the closing turns in summary form in parallel (no dependency on health), or read the last few turns directly
-agy-context transcript query --id <conv-id> --summary --last-turns 2
+# Inspect the closing turn in summary form in parallel (no dependency on health), or read the last few turns directly
+agy-context transcript query --id <conv-id> --summary --last-turns 1
 agy-context transcript read <conv-id> --last-turns 4
 
 # Optional: discover unknown session IDs or inspect metrics when needed

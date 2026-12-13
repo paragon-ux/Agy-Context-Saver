@@ -126,7 +126,7 @@ const SUBCOMMAND_HELP = {
       "                       --head/--tail/--line-start/--line-end; omit bare --full)",
       "  analyze <id>         Local jq counts/joins (--jq/--jq64; array >9.2 KB clamps to .[K:], no pipes)",
       "                       keys: fileOrdinal,step_index,type,status,created_at,content,tool_calls,",
-      "                       truncated_fields,upstreamTruncated,detectedError",
+      "                       truncated_fields,upstreamTruncated,detectedError,maskedError",
       "  health [id]          Turns, step range, checkpoints, errors, size, RTK, polling (stats, info)",
       "  list [pat]           Search/list sessions (--top-level, --query, --has-children, --lineage)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
@@ -214,7 +214,7 @@ const SUBCOMMAND_HELP = {
       "  Perf: jq recompiles regexes per call; filter records before split(\"\\n\")[] | test(...), or use query.",
       "  Records: fileOrdinal (0-based), step_index (nullable/dup), status, type (USER_INPUT|PLANNER_RESPONSE|",
       "    GENERIC|SYSTEM_MESSAGE); optional (source, created_at, content, tool_calls, truncated_fields,",
-      "    upstreamTruncated, detectedError) may be absent/null (guard with // [] or // \"\" or ?).",
+      "    upstreamTruncated, detectedError, maskedError) may be absent/null (guard // [] or // \"\" or ?).",
       "  JSON: {source, records, incompleteTrailingRecordOmitted, results[, clamped, shownItems, totalItems,",
       "    next]}; append '| .[K:]' to continue clamped array results."
     ],

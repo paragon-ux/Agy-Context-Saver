@@ -5212,6 +5212,8 @@ try {
         assert.deepEqual(rows.slice(-2).map((r) => [r.fileOrdinal, r.step_index]), [[9, 8], [10, null]]);
         assert.equal(rows[5].detectedError, true);
         assert.equal(rows[5].status, "DONE");
+        assert.equal(rows[5].maskedError, undefined, "Structured detectedError records must not set maskedError");
+        assert.equal(rows[2].maskedError, undefined, "Structured status=ERROR records must not set maskedError");
         assert.equal(rows[7].upstreamTruncated, true);
         mintAnalyze(aTop, aCompact, "length");
         const compRes = runAnalyzeCli([aCompact, "--jq", "length"], topEnv);
@@ -6919,6 +6921,31 @@ try {
         assert.deepEqual(detectedErrorMetadata(fullMaskedRecs[1]), {}, "detectedErrorMetadata must stay empty for exit-0 steps");
         const mPlainAll = runCli(["transcript", "query", "--id", mMasked, "--summary"]);
         assert.equal(mPlainAll.stdout.includes("[MASKED-ERROR]"), false, "Default roles=all summary must not surface [MASKED-ERROR]");
+        // T11-13: analyzeTranscript emits maskedError: true with 1-to-1 parity against query --roles error --json
+        const mAnalyzeCaller = "11111111-1111-4111-8111-cccccccccccc";
+        try {
+          writeSessionLogs(mAnalyzeCaller, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Top-level caller" }]);
+          const exprMasked = "[.[] | select(.maskedError == true) | .step_index]";
+          assert.equal(recordTranscriptHookGrant({
+            callerConvId: mAnalyzeCaller,
+            subcommand: "analyze",
+            targetConvId: mMasked,
+            mode: "open",
+            requestDigest: computeAnalyzeRequestDigest(exprMasked)
+          }), true);
+          const anMasked = runCli(["transcript", "analyze", mMasked, "--jq", exprMasked], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: mAnalyzeCaller });
+          if (anMasked.status === 0) {
+            assert.deepEqual(
+              JSON.parse(anMasked.stdout).results[0],
+              mRawJson.items.map((it) => it.step_index),
+              "analyze maskedError: true must match query --roles error --json 1-to-1"
+            );
+          } else {
+            assert.match(anMasked.stderr, /jq.*(?:not installed|Unsupported)/i, anMasked.stderr);
+          }
+        } finally {
+          fs.rmSync(path.join(brainDir, mAnalyzeCaller), { recursive: true, force: true });
+        }
       } finally {
         fs.rmSync(path.join(brainDir, mMasked), { recursive: true, force: true });
       }
