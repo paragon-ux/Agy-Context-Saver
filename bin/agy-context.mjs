@@ -95,9 +95,9 @@ Run 'agy-context <command> --help' or 'agy-context transcript <subcommand> --hel
 }
 
 const COMMON_DEEP_OPTS = [
-  "  --max-chars <N>        Override UTF-8 output budget (up to 524288 bytes)",
+  "  --max-chars <N>        UTF-8 budget (<=9,200 B inline; <=524,288 B with --out or piped --full)",
   "  --out, --output <path> Write output to a safe .md/.json/.txt file",
-  "  --full                 Raise ceiling to 512 KB (only with '| rg/head/tail' or --out; bare spills)",
+  "  --full                 Raise ceiling to 512 KB (piped or --out; TTY stdout caps at 9,200 B)",
   "  --file <path>          Explicit transcript .jsonl path inside Antigravity brain roots",
   "  --json                 Emit structured JSON output (omit for compact Markdown)",
   "",
@@ -121,9 +121,12 @@ const SUBCOMMAND_HELP = {
     section: "Subcommands:",
     body: [
       "  read [id]            Recent turns (--last-turns, --offset, --limit; 9.2 KB inline default)",
-      "  query [pat] [id]     Search/timeline (--summary gives [L#] matches, --roles, --start/--end)",
-      "  step <N|N..M> [id]   9.2 KB inline step (full log; --field, --tail <N>; omit bare --full)",
-      "  analyze <id>         Local jq counts/joins (--jq/--jq64; 9.2 KB hard cap, no pipes)",
+      "  query [pat] [id]     Search/timeline (--summary gives (NL) + [L#] matches, --roles, --start/--end)",
+      "  step <N|N..M> [id]   9.2 KB inline step (full log; --field content|tool_calls|tool_args:<Key>|all,",
+      "                       --head/--tail/--line-start/--line-end; omit bare --full)",
+      "  analyze <id>         Local jq counts/joins (--jq/--jq64; array >9.2 KB clamps to .[K:], no pipes)",
+      "                       keys: fileOrdinal,step_index,type,status,created_at,content,tool_calls,",
+      "                       truncated_fields,upstreamTruncated,detectedError",
       "  health [id]          Turns, step range, checkpoints, errors, size, RTK, polling (stats, info)",
       "  list [pat]           Search/list sessions (--top-level, --query, --has-children, --lineage)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
@@ -165,10 +168,10 @@ const SUBCOMMAND_HELP = {
       "  --start <N> / --end <N> Inclusive step_index bounds",
       "  --last-turns <N>       Restrict search to last N turns (aliases: --last, --tail)",
       "  --limit <N>            Maximum matching steps to return",
-      "  --summary, --outline   1-line bullets; with <pattern>, shows matching [L#] line (+K more)",
+      "  --summary, --outline   1-line bullets; with <pattern>, shows (NL) + [L#] (+K more: L#...)",
       "  --include-tools        Search and display tool call names and arguments",
       "  --full-args            Print full tool call arguments",
-      "  --field <spec>         content|thinking|tool_calls|tool_args|tool_args:<Key>|all",
+      "  --field <spec>         content|thinking|tool_calls|tool_args|tool_args:<Key>|all (verbose)",
       "  --include-thinking     Search and include model thinking blocks",
       ...COMMON_DEEP_OPTS
     ],
@@ -176,7 +179,7 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript query --id <uuid> --roles error --summary",
       'agy-context transcript tools "run_command" --id <uuid> --field tool_args:CommandLine'
     ],
-    footer: "Note: --roles error matches ERROR status, nonzero exits, and failed background task notices\n(sets detectedError: true in JSON; '2>&1 || true' exits 0). Avoid full-session --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
+    footer: "Note: --roles error matches ERROR status, nonzero exits, and failed background task notices\n(sets detectedError: true; '2>&1 || true' exits 0 - scan via analyze). Avoid --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
@@ -185,7 +188,7 @@ const SUBCOMMAND_HELP = {
       "  --step <spec>          Step index, comma list (2,8,14), or range (2-10 / 2..10)",
       "  --start <N> / --end <N> Inclusive step range when --step is omitted",
       "  --id <uuid>            Conversation UUID (or positional #2)",
-      "  --field <spec>         content|thinking|tool_calls|tool_args|tool_args:<Key>|all",
+      "  --field <spec>         content|thinking|tool_calls|tool_args|tool_args:<Key>|all (verbose)",
       "  --head <N>             Return first N lines (alias: --head-lines)",
       "  --tail <N>             Return last N lines (alias: --tail-lines)",
       "  --line-start <N>       1-indexed start line for slice extraction",
@@ -197,7 +200,7 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript step 42 --id <uuid> --field tool_args:Content --line-start 174 --line-end 230",
       "agy-context transcript step 42 --id <uuid> --field content --head 40"
     ],
-    footer: "Reads full transcript_full.jsonl (9.2 KB inline + line-aware next cursors); omit bare --full.\nPipe --full or use --out <path> for >10 KiB; upstream spillovers print '[Upstream note: ...]'."
+    footer: "Reads full transcript_full.jsonl (9.2 KB inline + line-aware next cursors); omit bare --full.\nInline --max-chars and TTY --full cap at 9,200 B; use --out <path> or pipe --full for >9.2 KB."
   },
   analyze: {
     title: "transcript analyze",
@@ -206,19 +209,20 @@ const SUBCOMMAND_HELP = {
       "  --jq <expr>    jq filter over one authorized record array (in-session only)",
       "  --jq64 <expr>  Unpadded base64url UTF-8 alternative (use for single quotes/complex escapes)",
       "  Optional trusted jq 1.7/1.8; 16 MiB source/normalized input, 5 s timeout.",
-      "  Hard 9,200-byte output error (no truncation); omit raw content/tool_calls (use step for full text).",
-      "  No external pipes, redirects, --out, or \\(...) interpolation (use +/tostring); thinking omitted.",
+      "  Array >9,200 B auto-clamps (clamped:true, next:.[K:]); filter step_index before slicing .content.",
+      "  Scalars/single huge items/>64 KiB reject; no pipes, redirects, --out, or \\(...) (use +/tostring).",
       "  Perf: jq recompiles regexes per call; filter records before split(\"\\n\")[] | test(...), or use query.",
       "  Records: fileOrdinal (0-based), step_index (nullable/dup), status, type (USER_INPUT|PLANNER_RESPONSE|",
       "    GENERIC|SYSTEM_MESSAGE); optional (source, created_at, content, tool_calls, truncated_fields,",
       "    upstreamTruncated, detectedError) may be absent/null (guard with // [] or // \"\" or ?).",
-      "  JSON: {source, records, incompleteTrailingRecordOmitted, results}; results holds jq outputs."
+      "  JSON: {source, records, incompleteTrailingRecordOmitted, results[, clamped, shownItems, totalItems,",
+      "    next]}; append '| .[K:]' to continue clamped array results."
     ],
     examples: [
       "agy-context transcript analyze current --jq 'length'",
       "agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError)] | length'"
     ],
-    footer: "Project only needed fields or return counts. Check source and incompleteTrailingRecordOmitted.\nUse inline query --summary for overviews/text and step for full content/tool_calls."
+    footer: "Filter step_index before split(\"\\n\")|to_entries|map(select(.value|test(\"^(===|---)\"))) for sections.\nAppend '| .[K:]' to resume clamped arrays; use query --summary for text and step --field for payloads."
   },
   health: {
     title: "transcript health (aliases: stats, info)",
@@ -605,7 +609,10 @@ function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
   if (Buffer.byteLength(content, "utf8") <= maxBytes) return { content };
   const next = Object.entries(res.nextCursor ?? {}).map(([flag, value]) => `--${flag} ${value}`).join(" ");
   const nextHint = next ? `; next: ${next}` : "";
-  const notice = `\n\n[Output clamped at ${maxBytes} bytes${nextHint}; narrow the selection or use a larger --max-chars.]\n`;
+  const expandHint = pageOptions?.forOutFile || maxBytes < INLINE_SAFE_CHARS
+    ? "narrow the selection or use a larger --max-chars"
+    : "narrow the selection, use --out <path>, or pipe --full";
+  const notice = `\n\n[Output clamped at ${maxBytes} bytes${nextHint}; ${expandHint}.]\n`;
   const available = maxBytes - Buffer.byteLength(notice, "utf8");
   const heading = res.text.split("\n", 1)[0];
   if (available <= Buffer.byteLength(heading, "utf8")) {
@@ -620,7 +627,7 @@ function writeSafeTranscriptOutFile(rawOut, safeOutPath, res, asJson = false, {
   maxBytes = MAX_DEEP_OUTPUT_CHARS,
   ...pageOptions
 } = {}) {
-  const { content, metadata } = serializeTranscriptResult(res, asJson, maxBytes, pageOptions);
+  const { content, metadata } = serializeTranscriptResult(res, asJson, maxBytes, { ...pageOptions, forOutFile: true });
   validateSafeExportOutPath(rawOut);
   fs.mkdirSync(path.dirname(safeOutPath), { recursive: true });
   validateSafeExportOutPath(rawOut);
@@ -731,15 +738,17 @@ function parseStepRange(opts) {
   return { startStep, endStep };
 }
 
-function parseOutputOptions(opts, { stepMode = false } = {}) {
+function parseOutputOptions(opts) {
   const explicitFile = opts.file;
   const { rawOut, safeOutPath } = resolveOutFlag(opts);
   const parsedMaxChars = parseMaxCharsFlag(opts);
-  const isFull = Boolean(opts.full);
-  const effectiveMaxChars = stepMode
-    ? (parsedMaxChars ?? (safeOutPath && !isFull ? MAX_DEEP_OUTPUT_CHARS : undefined))
-    : (parsedMaxChars ?? (safeOutPath || isFull ? MAX_DEEP_OUTPUT_CHARS : INLINE_SAFE_CHARS));
-  return { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars };
+  const rawFull = Boolean(opts.full);
+  const allowDeep = Boolean(safeOutPath) || (rawFull && !process.stdout.isTTY);
+  const isFull = rawFull && allowDeep;
+  const effectiveMaxChars = allowDeep
+    ? (parsedMaxChars ?? MAX_DEEP_OUTPUT_CHARS)
+    : Math.min(parsedMaxChars ?? INLINE_SAFE_CHARS, INLINE_SAFE_CHARS);
+  return { explicitFile, rawOut, safeOutPath, allowDeep, isFull, effectiveMaxChars };
 }
 
 const parseLastTurns = (opts) => parseNonNegInt(opts["last-turns"] ?? opts.last ?? opts.tail, "last-turns");
@@ -859,7 +868,6 @@ const TRANSCRIPT_HANDLERS = {
         if (opts.id === undefined && positional.length >= 1) opts.id = positional.shift();
       }
       opts["include-tools"] = true;
-      if (opts.limit === undefined) opts.limit = (Boolean(opts.full) || opts.out !== undefined || opts.output !== undefined) ? "2000" : "500";
       if (opts.start === undefined && opts.end === undefined && opts.last === undefined && opts["last-turns"] === undefined && opts.tail === undefined) {
         opts.start = "0";
         opts.end = "999999";
@@ -868,9 +876,8 @@ const TRANSCRIPT_HANDLERS = {
     if (!isOutlineSub && opts.query === undefined && positional.length >= 1) opts.query = positional.shift();
     if (opts.id === undefined && positional.length >= 1) opts.id = positional.shift();
     pendingErrorGrantContext = { subcommand: sub, targetConvId: opts.id || null };
-    const { rawOut, safeOutPath } = resolveOutFlag(opts);
-    const isFull = Boolean(opts.full);
-    const effectiveMaxChars = parseMaxCharsFlag(opts) ?? (safeOutPath || isFull ? MAX_DEEP_OUTPUT_CHARS : INLINE_SAFE_CHARS);
+    const { rawOut, safeOutPath, allowDeep, isFull, effectiveMaxChars } = parseOutputOptions(opts);
+    if ((sub === "tools" || isOutlineSub) && opts.limit === undefined) opts.limit = allowDeep ? "2000" : "500";
     assertNoExtraPositionals(sub, positional);
     const mode = opts.mode || "auto";
     if (mode !== "auto" && mode !== "compact" && mode !== "full") {
@@ -913,7 +920,7 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.step === undefined && startStep === undefined && endStep === undefined) {
       throw new Error("Missing required flag '--step <N|N,M|N-M>' (or '--start N --end M') for 'transcript step'.");
     }
-    const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts, { stepMode: true });
+    const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts);
     const effectiveField = String(opts.field || "all").trim() || "all";
     const hasLineSlice = [headLines, tailLines, lineStart, lineEnd].some((n) => n !== undefined);
     const isTextualField = ["content", "thinking"].includes(effectiveField) ||
@@ -995,6 +1002,9 @@ const TRANSCRIPT_HANDLERS = {
       booleans: ["json", "lineage", "top-level", "has-children", "opening", "preview"],
       values: ["limit", "parent", "query", "kind"]
     });
+    if (opts.lineage && opts.parent === undefined && opts.query === undefined && positional.length === 1 && STRICT_UUID_RE.test(positional[0])) {
+      emitError("Ambiguous UUID with '--lineage'. Use '--parent <uuid> --lineage' for child sessions or '--query <uuid> --lineage' to search for UUID text.", Boolean(opts.json));
+    }
     if (opts.query === undefined && positional.length >= 1) opts.query = positional.shift();
     assertNoExtraPositionals(sub, positional);
     if (opts.parent !== undefined && !String(opts.parent).trim()) {

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 596" width="920" height="596" style="max-width:100%;height:auto" role="img" aria-labelledby="tx-bench-title tx-bench-desc">
   <title id="tx-bench-title">Agy-Context-Saver Transcript CLI Benchmark: v2.3.0 vs. Native Antigravity</title>
-  <desc id="tx-bench-desc">Adaptive light and dark benchmark dashboard comparing Agy-Context-Saver v2.3.0 against Native Antigravity on a matched 214-step forensic audit: 127 s vs. 332 s execution time (2.61x faster), 15 vs. 47 turns (-68.1%), 320.5 KB vs. 372.9 KB delivered bytes (-14.1%), and 0 vs. 25 output spillovers, alongside a six-iteration latency progression bar chart and key metrics.</desc>
+  <desc id="tx-bench-desc">Adaptive light and dark benchmark dashboard comparing Agy-Context-Saver v2.3.0 against Native Antigravity on a matched 214-step forensic audit: 127 s vs. 332 s execution time (2.61x faster), 15 vs. 47 turns (-68.1%), 320.5 KB vs. 372.9 KB delivered bytes (-14.1%), and 0 vs. 25 output spillovers, alongside a seven-iteration latency progression bar chart (with Iteration 7 completing in 143 s with 0 spillovers after follow-on CLI hardening) and key metrics.</desc>
   <defs>
     <linearGradient id="acsShieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#4F46E5"/>
@@ -232,41 +232,45 @@
       <text x="66" y="519.5">0</text>
     </g>
 
-    <!-- Bars (width=42, gap=13, x=89..461) -->
     <g id="bars">
+      <!-- Bars (width=36, gap=12, x=89..461) -->
       <!-- Native: 332 s (h=185.9, y=330.1) -->
-      <rect x="89" y="330.1" width="42" height="185.9" rx="3" fill="var(--bar-native)"/>
-      <text class="bar-val" x="110" y="322">332 s</text>
+      <rect x="89" y="330.1" width="36" height="185.9" rx="3" fill="var(--bar-native)"/>
+      <text class="bar-val" x="107" y="322">332 s</text>
 
       <!-- Iter 1: 205 s (h=114.8, y=401.2) -->
-      <rect x="144" y="401.2" width="42" height="114.8" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="165" y="393">205 s</text>
+      <rect x="137" y="401.2" width="36" height="114.8" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="155" y="393">205 s</text>
 
       <!-- Iter 2: 215 s (h=120.4, y=395.6) -->
-      <rect x="199" y="395.6" width="42" height="120.4" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="220" y="387">215 s</text>
+      <rect x="185" y="395.6" width="36" height="120.4" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="203" y="388">215 s</text>
 
       <!-- Iter 3: 238 s (h=133.3, y=382.7) -->
-      <rect x="254" y="382.7" width="42" height="133.3" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="275" y="374">238 s</text>
+      <rect x="233" y="382.7" width="36" height="133.3" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="251" y="375">238 s</text>
 
       <!-- Iter 4: 219 s (h=122.6, y=393.4) -->
-      <rect x="309" y="393.4" width="42" height="122.6" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="330" y="385">219 s</text>
+      <rect x="281" y="393.4" width="36" height="122.6" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="299" y="385">219 s</text>
 
       <!-- Iter 5: 187 s (h=104.7, y=411.3) -->
-      <rect x="364" y="411.3" width="42" height="104.7" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="385" y="403">187 s</text>
+      <rect x="329" y="411.3" width="36" height="104.7" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="347" y="403">187 s</text>
 
-      <!-- v2.3.0: 127 s (h=71.1, y=444.9) -->
-      <rect x="419" y="444.9" width="42" height="71.1" rx="3" fill="url(#acsBestBarGrad)"/>
-      <text class="bar-val" x="440" y="437" style="fill:var(--purple)">127 s</text>
+      <!-- Iter 6 (v2.3.0): 127 s (h=71.1, y=444.9) -->
+      <rect x="377" y="444.9" width="36" height="71.1" rx="3" fill="url(#acsBestBarGrad)"/>
+      <text class="bar-val" x="395" y="437" style="fill:var(--purple)">127 s</text>
 
-      <!-- Best result callout -->
-      <rect x="402" y="356" width="76" height="22" rx="5" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.2"/>
-      <text class="best-pill" x="440" y="370.5">Best result</text>
-      <path d="M440,378 V420" fill="none" stroke="var(--green)" stroke-width="1.5" stroke-linecap="round"/>
-      <polygon points="440,425 436.2,418 443.8,418" fill="var(--green)"/>
+      <!-- Iter 7: 143 s (h=80.1, y=435.9) -->
+      <rect x="425" y="435.9" width="36" height="80.1" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="443" y="428">143 s</text>
+
+      <!-- Best result callout (Iter 6) -->
+      <rect x="357" y="356" width="76" height="22" rx="5" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.2"/>
+      <text class="best-pill" x="395" y="370.5">Best result</text>
+      <path d="M395,378 V420" fill="none" stroke="var(--green)" stroke-width="1.5" stroke-linecap="round"/>
+      <polygon points="395,425 391.2,418 398.8,418" fill="var(--green)"/>
     </g>
 
     <!-- Axes & tick marks -->
@@ -275,15 +279,16 @@
 
     <!-- X-axis labels -->
     <g class="axis-label" text-anchor="middle">
-      <text x="110" y="537">Native</text>
-      <text x="165" y="537">Iter 1</text>
-      <text x="220" y="537">Iter 2</text>
-      <text x="275" y="537">Iter 3</text>
-      <text x="330" y="537">Iter 4</text>
-      <text x="385" y="537">Iter 5</text>
+      <text x="107" y="537">Native</text>
+      <text x="155" y="537">Iter 1</text>
+      <text x="203" y="537">Iter 2</text>
+      <text x="251" y="537">Iter 3</text>
+      <text x="299" y="537">Iter 4</text>
+      <text x="347" y="537">Iter 5</text>
+      <text x="443" y="537">Iter 7</text>
     </g>
-    <rect x="415" y="523" width="50" height="20" rx="5" fill="var(--green-badge-bg)"/>
-    <text class="best-pill" x="440" y="536.5">v2.3.0</text>
+    <rect x="370" y="523" width="50" height="20" rx="5" fill="var(--green-badge-bg)"/>
+    <text class="best-pill" x="395" y="536.5">v2.3.0</text>
   </g>
 
   <!-- ROW 2 TOP-RIGHT: SELECTED V2.3.0 METRICS -->

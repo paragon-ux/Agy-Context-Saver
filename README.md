@@ -38,7 +38,7 @@ Google Antigravity stores conversation history as raw JSON Lines files on disk w
 
 In a matched live 214-step session audit (same Antigravity model, setup, and prompt), `agy-context transcript` completed in `127 s` matched wall time across `15` turns with `0` stdout spillovers and `320.5 KB` delivered, compared to `332 s` across `47` turns with `25` spillovers and `372.9 KB` delivered in native Antigravity without ACS (`62%` faster wall time, `68%` fewer turns, and `14%` fewer delivered bytes). Delivered output bytes are not model token counts, and results vary by task and model.
 
-For subcommand workflows, the six-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
+For subcommand workflows, the seven-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
 
 ### Export a conversation
 

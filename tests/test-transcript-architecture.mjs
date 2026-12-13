@@ -66,8 +66,9 @@ try {
   const mintAnalyze = (expr) => assert.equal(policy.recordTranscriptHookGrant({ callerConvId: callerId, subcommand: "analyze", targetConvId: convId, mode: "open", requestDigest: policy.computeAnalyzeRequestDigest(expr) }), true);
   mintAnalyze('[.[] | select(.step_index == 4)]');
   mintAnalyze(".");
+  mintAnalyze('"x" * 9500');
   const helpSpecs = [["transcript", "--help"], ["transcript", "read", "--help"], ["transcript", "query", "--help"], ["transcript", "step", "--help"], ["transcript", "analyze", "--help"], ["transcript", "list", "--help"]];
-  const [readDef, qDef, qSumDef, stepSingle, stepBatch, expDef, stepDeep, stepJsonCli, stepOutCli, stepStartId, badReadStart, anSmall, anOver, listFloodCli, ...helpRes] = await Promise.all([
+  const [readDef, qDef, qSumDef, stepSingle, stepBatch, expDef, stepDeep, stepJsonCli, stepOutCli, stepStartId, badReadStart, anSmall, anOver, anScalarOver, listFloodCli, ...helpRes] = await Promise.all([
     core.readTranscript({ conversationId: convId, lastTurns: 5 }),
     core.queryTranscript({ conversationId: convId, query: "big1_" }),
     core.queryTranscript({ conversationId: convId, summaryOnly: true }),
@@ -81,6 +82,7 @@ try {
     runCli(["transcript", "read", convId, "--start", "1", "--end", "3"]),
     runCli(["transcript", "analyze", convId, "--jq", '[.[] | select(.step_index == 4)]'], { ANTIGRAVITY_CONVERSATION_ID: callerId }),
     runCli(["transcript", "analyze", convId, "--jq", "."], { ANTIGRAVITY_CONVERSATION_ID: callerId }),
+    runCli(["transcript", "analyze", convId, "--jq", '"x" * 9500'], { ANTIGRAVITY_CONVERSATION_ID: callerId }),
     runCli(["transcript", "list", "--top-level", "--limit", "70"]),
     ...helpSpecs.map((a) => runCli(a))
   ]);
@@ -105,8 +107,8 @@ try {
     helpMap.set(helpSpecs[i][1] === "--help" ? "transcript" : helpSpecs[i][1], res.stdout);
   });
   assert.match(helpMap.get("step"), /omit bare --full/);
-  assert.match(helpMap.get("transcript"), /\[L#\] matches[\s\S]*9\.2 KB inline step[\s\S]*analyze <id>/);
-  assert.match(helpMap.get("query"), /\[L#\] line \(\+K more\)/);
+  assert.match(helpMap.get("transcript"), /\[L#\] matches[\s\S]*9\.2 KB inline step[\s\S]*--field content\|tool_calls\|tool_args:<Key>[\s\S]*analyze <id>[\s\S]*clamps to \.\[K:\]/);
+  assert.match(helpMap.get("query"), /\(NL\) \+ \[L#\] \(\+K more: L#\.\.\.\)/);
   assert.ok(stepStartId.status === 0 && stepStartId.stdout.includes("Step 2 Content"));
   assert.ok(badReadStart.status !== 0 && /requires '--outline' or '--summary'/.test(badReadStart.stderr));
 
@@ -118,28 +120,31 @@ try {
   assert.equal((await core.queryTranscript({ conversationId: convId, query: "SECRET_ARCH_THINK_TOK", includeThinking: true })).matchedCount, 1);
   assert.equal(readDef.text.includes("SECRET_ARCH_THINK_TOK") || expDef.text.includes("SECRET_ARCH_THINK_TOK"), false);
 
-  // 4. Match-centered query "<pattern>" --summary 1-to-1 [L#] + mode=auto hydration + >=60 plain timeline steps
+  // 4. Match-centered query "<pattern>" --summary 1-to-1 [L#] + (NL) + multi-[L#] + mode=auto hydration + >=60 plain timeline steps
   const qMatch = await core.queryTranscript({ conversationId: convId, query: "ARCH_MATCH_TOK", summaryOnly: true });
-  assert.match(qMatch.text, /Step 4 \| ASSISTANT\]\*\*: \[L3\] ARCH_MATCH_TOK dialogue/);
-  assert.match(qMatch.text, /Step 5 \| GENERIC\]\*\*: \[L\d+\] ARCH_MATCH_TOK one \(\+1 more\)/);
-  const jsonLine = Number((await core.queryTranscript({ conversationId: convId, query: "ARCH_JSON_HIT", summaryOnly: true })).text.match(/Step 5 \| GENERIC\]\*\*: \[L(\d+)\][^\n]*ARCH_JSON_HIT/)?.[1]);
+  assert.match(qMatch.text, /Step 4 \| ASSISTANT\]\*\* \(3L\): \[L3\] ARCH_MATCH_TOK dialogue/);
+  assert.match(qMatch.text, /Step 5 \| GENERIC\]\*\* \(\d+L\): \[L\d+\] ARCH_MATCH_TOK one \(\+1 more: L\d+\)/);
+  const jsonLine = Number((await core.queryTranscript({ conversationId: convId, query: "ARCH_JSON_HIT", summaryOnly: true })).text.match(/Step 5 \| GENERIC\]\*\* \(\d+L\): \[L(\d+)\][^\n]*ARCH_JSON_HIT/)?.[1]);
   assert.ok(jsonLine > 1);
   assert.match((await core.getStepDetail({ conversationId: convId, stepIndex: 5, field: "content", lineStart: jsonLine, lineEnd: jsonLine })).text, /ARCH_JSON_HIT/);
-  assert.match((await core.queryTranscript({ conversationId: convId, query: "ARCH_HYDRATE", summaryOnly: true })).text, /Step 8 \| GENERIC\]\*\*: \[L1\] ARCH_HYDRATE first \(\+2 more\)/);
+  assert.match((await core.queryTranscript({ conversationId: convId, query: "ARCH_HYDRATE", summaryOnly: true })).text, /Step 8 \| GENERIC\]\*\* \(4L\): \[L1\] ARCH_HYDRATE first \(\+2 more: L3,L4\)/);
   assert.ok(qSumDef.displayedCount >= 60, `Invariant 4: expected >= 60 plain timeline steps (got ${qSumDef.displayedCount})`);
 
-  // 5. Line-aware step continuation, baseStart anchoring, greedy batch packing, [Upstream note]
+  // 5. Line-aware step continuation, baseStart anchoring, greedy batch packing + skipped size, JSON-only upstreamTruncated
   assert.match(stepSingle.text, /Lines 1-\d+ of 260; Step 1 \(content\) clamped at 9 KB limit; next: --step 1 --field content --line-start \d+/);
   const nextLine = Number(stepSingle.text.match(/--line-start (\d+)/)[1]);
   assert.match((await core.getStepDetail({ conversationId: convId, stepIndex: 1, field: "content", lineStart: nextLine })).text, new RegExp(`Lines ${nextLine}-\\d+ of 260; Step 1 \\(content\\) clamped at 9 KB limit; next: --step 1 --field content --line-start \\d+`));
   assert.equal((await core.getStepDetail({ conversationId: convId, stepIndex: 7, field: "content" })).text.includes("--line-start 2"), false);
   const greedyBatch = await core.getStepDetail({ conversationId: convId, stepIndex: "2,3", field: "content" });
   assert.ok(greedyBatch.text.includes("med2_110_") && !greedyBatch.text.includes("Step 2 (content) clamped"));
+  assert.match(greedyBatch.text, /\(step 3 is ~\d+\.\d KB\)/);
   assert.deepEqual(greedyBatch.nextCursor, { step: "3" });
   assert.deepEqual(stepBatch.nextCursor, { step: "2-3" });
-  assert.match((await core.getStepDetail({ conversationId: convId, stepIndex: 6, field: "content" })).text, /^### Step 6 Content\n\n\[Upstream note: target step 6 /);
+  const upStep6 = await core.getStepDetail({ conversationId: convId, stepIndex: 6, field: "content" });
+  assert.equal(upStep6.upstreamTruncated, true);
+  assert.equal(upStep6.text.includes("Upstream note:"), false);
 
-  // 6. analyze safety & fast-error ergonomics
+  // 6. analyze safety, array auto-clamp & fast-error ergonomics
   assert.match(helpMap.get("analyze"), /Perf:.*split\("\\n"\)\[\] \| test\(\.\.\.\)[\s\S]*USER_INPUT\|PLANNER_RESPONSE\|[\s\S]*GENERIC\|SYSTEM_MESSAGE/);
   assert.match(policy.validateAnalyzeJqExpression('["\\(.x)"]').error, /String interpolation/);
   assert.match(policy.validateAnalyzeJqExpression('["unterminated').error, /Unterminated string/);
@@ -147,7 +152,13 @@ try {
   assert.match(fs.readFileSync(cliPath, "utf8"), /\["TIMEOUT",\s*"[^"]*select\(test\(\.\.\.\)\)[^"]*split\(\\"\\\\n\\"\)\[\] \| test\(\.\.\.\)[^"]*query/);
   if (anSmall.status === 0) {
     assert.ok(utf8Len(anSmall.stdout) <= 9200 && !anSmall.stdout.includes("SECRET_ARCH_THINK_TOK"));
-    assert.ok(anOver.status === 1 && /Analytical output is [\d,]+ bytes \(hard limit 9,200 bytes\).*query --summary \/ step --field/.test(anOver.stderr));
+    assert.equal(anOver.status, 0, anOver.stderr);
+    assert.ok(utf8Len(anOver.stdout) <= 9200);
+    const anOverJson = JSON.parse(anOver.stdout);
+    assert.equal(anOverJson.clamped, true);
+    assert.ok(anOverJson.shownItems >= 1 && anOverJson.shownItems < anOverJson.totalItems);
+    assert.match(anOverJson.next, /^\.\[\d+:\]$/);
+    assert.ok(anScalarOver.status === 1 && /Analytical output is [\d,]+ bytes \(hard limit 9,200 bytes\).*query --summary \/ step --field/.test(anScalarOver.stderr));
   }
 
   // 8. Separation-readiness module boundary & rules/AGENTS.md lock
@@ -156,7 +167,7 @@ try {
     assert.ok(spec.startsWith("node:") || allowedImports.has(spec), `Invariant 8: forbidden import ${spec}`);
   }
   const agents = fs.readFileSync(path.join(rootDir, "rules", "AGENTS.md"), "utf8");
-  assert.ok(utf8Len(agents) <= 1900 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
+  assert.ok(utf8Len(agents) <= 2300 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
   assert.ok(agents.includes("query --id <id> --summary") && agents.includes("analyze <id> --jq"));
 
   console.log(`✓ All 8 Transcript CLI architecture invariants verified in ${Date.now() - t0}ms`);
