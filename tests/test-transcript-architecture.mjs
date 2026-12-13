@@ -171,7 +171,7 @@ try {
   assert.ok(utf8Len(agents) <= 2600 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
   assert.ok(agents.includes("query --id <id> --summary") && agents.includes("analyze <id> --jq"));
   assert.ok(agents.includes("--last-turns 1") && agents.includes("\\(...)") && agents.includes("// []"));
-  assert.ok(agents.includes("maskedError") && agents.includes("skip `--help`") && agents.includes(">120L"));
+  assert.ok(agents.includes("maskedError") && agents.includes("skip `--help`") && agents.includes("Batch related steps") && agents.includes("unless piped"));
 
   console.log(`✓ All 8 Transcript CLI architecture invariants verified in ${Date.now() - t0}ms`);
 } finally {

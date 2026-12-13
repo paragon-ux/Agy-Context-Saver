@@ -1530,6 +1530,51 @@ try {
     ].join("\n");
     assert.equal(stripSummaryStepBoilerplate(sysWrappedRaw), "SYSTEM_SIGNAL_OK");
 
+    // T11-15: stripSummaryStepBoilerplate compacts background-task SYSTEM_MESSAGE wrappers to [task-<N> exit <C>]
+    const sysTaskOk = [
+      "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.",
+      "",
+      "<SYSTEM_MESSAGE>",
+      '[Message] timestamp=2026-12-04T00:00:39Z sender=conv-1/task-93 priority=MESSAGE_PRIORITY_HIGH content=Task id "conv-1/task-93" finished with result:',
+      "Command exited with code 0.",
+      "",
+      "Command output:",
+      "TASK_OK_PAYLOAD",
+      "</SYSTEM_MESSAGE>"
+    ].join("\n");
+    assert.equal(stripSummaryStepBoilerplate(sysTaskOk), "[task-93 exit 0] TASK_OK_PAYLOAD");
+    assert.equal(stripSummaryStepBoilerplate(sysTaskOk, { stripWrappers: false }).includes('Task id "conv-1/task-93"'), true);
+
+    const sysTaskSpill = [
+      "<SYSTEM_MESSAGE>",
+      '[Message] timestamp=2026-12-04T00:00:03Z sender=conv-1/task-83 priority=MESSAGE_PRIORITY_HIGH content=Task id "conv-1/task-83" finished with result:',
+      "The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/u/.gemini/antigravity/brain/cid/.system_generated/steps/83/output.txt.",
+      "",
+      "Here is a preview with the middle of the output truncated:",
+      "Duration: 6m28s",
+      "Command exited with code 0.",
+      "",
+      "Command output:",
+      "SPILLED_TASK_BODY",
+      "</SYSTEM_MESSAGE>"
+    ].join("\n");
+    assert.equal(stripSummaryStepBoilerplate(sysTaskSpill), "[task-83 exit 0] [spill: steps/83] SPILLED_TASK_BODY");
+
+    const sysTaskFail = [
+      "<SYSTEM_MESSAGE>",
+      '[Message] timestamp=2026-12-09T02:47:09Z sender=conv-1/task-11 priority=MESSAGE_PRIORITY_HIGH content=Task id "conv-1/task-11" finished with result:',
+      "Duration: 13s",
+      "Command exited with code 1.",
+      "",
+      "Command output:",
+      "FAIL_DETAIL",
+      "</SYSTEM_MESSAGE>"
+    ].join("\n");
+    assert.equal(stripSummaryStepBoilerplate(sysTaskFail), "[task-11 exit 1] FAIL_DETAIL");
+
+    const sysMidBodyTask = '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-09T02:48:00Z sender=other priority=MESSAGE_PRIORITY_HIGH content=Audit report summary:\nTask id "x/task-1" finished with result:\nCommand exited with code 1.\n</SYSTEM_MESSAGE>';
+    assert.equal(stripSummaryStepBoilerplate(sysMidBodyTask).startsWith("Audit report summary:"), true);
+
     // 8.2 Build rich compact + full sibling conversation for Tier A / Tier B tests
     const convErg = "conv-ergonomics-two-tier";
     const ergLogsDir = path.join(brainDir, convErg, ".system_generated", "logs");
@@ -6785,6 +6830,10 @@ try {
       assert.match(errSummary.stdout, /Step 15 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 12 \(2 calls\)\]/);
       assert.match(errSummary.stdout, /Step 16 \| SYSTEM_MESSAGE\]\*\* \[ERROR\]/);
       assert.equal(errSummary.stdout.includes("Step 17"), false, "Passing SYSTEM_MESSAGE task (exit 0) must not match --roles error");
+      const sysSummary = runCli(["transcript", "query", "--id", mAudit, "--roles", "system", "--summary"]);
+      assert.equal(sysSummary.status, 0, sysSummary.stderr);
+      assert.match(sysSummary.stdout, /Step 16 \| SYSTEM_MESSAGE\]\*\* \[ERROR\][^\n]*\[task-9 exit 1\] AssertionError/);
+      assert.match(sysSummary.stdout, /Step 17 \| SYSTEM_MESSAGE\]\*\*[^\n]*\[task-10 exit 0\] All passed/);
       const errSummaryJson = JSON.parse(runCli(["transcript", "query", "--id", mAudit, "--roles", "error", "--summary", "--json"]).stdout);
       const err14Json = errSummaryJson.items.find((i) => i.step_index === 14);
       assert.equal(err14Json.precedingToolStep, 12);
