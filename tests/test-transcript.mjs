@@ -6903,6 +6903,14 @@ try {
         // CR-02: full-mode log AND full-only auto-mode preserve literal quoted toolSummary without compact unwrapping
         const fullQuoteOut = runCli(["transcript", "query", "--id", mBatchDup, "--mode", "full", "--roles", "error", "--summary"]).stdout;
         assert.match(fullQuoteOut, /Step 11 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#4 run_command \("Read spillover"\)\]/);
+        // Batched inline --field tool_calls compacts to 1 JSON object per line; single-step stays pretty-printed
+        const batchTc = await getStepDetail({ conversationId: mBatchDup, stepIndex: "1,5", field: "tool_calls" });
+        const batchTcBlocks = [...batchTc.text.matchAll(/```json\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+        assert.equal(batchTcBlocks.length, 2);
+        assert.match(batchTcBlocks[1], /^\[\n  \{"name":"read_file",/);
+        assert.equal(JSON.parse(batchTcBlocks[1]).length, 5);
+        const singleTc = await getStepDetail({ conversationId: mBatchDup, stepIndex: 5, field: "tool_calls" });
+        assert.match(singleTc.text, /```json\n\[\n  \{\n    "name": "read_file",/);
         fs.rmSync(path.join(brainDir, mBatchDup, ".system_generated", "logs", "transcript.jsonl"));
         const fullOnlyAutoOut = runCli(["transcript", "query", "--id", mBatchDup, "--roles", "error", "--summary"]).stdout;
         assert.match(fullOnlyAutoOut, /Step 11 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#4 run_command \("Read spillover"\)\]/);
@@ -6995,6 +7003,11 @@ try {
         } finally {
           fs.rmSync(path.join(brainDir, mAnalyzeCaller), { recursive: true, force: true });
         }
+        // health masked-error parity (including compact-truncated Step 8 hydrated from transcript_full.jsonl)
+        const hMasked = await checkContextHealth({ conversationId: mMasked });
+        assert.equal(hMasked.metrics.maskedErrorCount, 5);
+        assert.deepEqual(hMasked.metrics.maskedErrorSteps, [2, 3, 4, 5, 8]);
+        assert.match(hMasked.reportText, /Step Index Range: 1\.\.8 \(Masked: 5 \[2, 3, 4, 5, 8\]\)/);
       } finally {
         fs.rmSync(path.join(brainDir, mMasked), { recursive: true, force: true });
       }
@@ -7006,7 +7019,9 @@ try {
       assert.deepEqual(hAudit.metrics.checkpointSteps, [11]);
       assert.equal(hAudit.metrics.errorCount, 3);
       assert.deepEqual(hAudit.metrics.errorSteps, [14, 15, 16]);
-      assert.match(hAudit.reportText, /Step Index Range: 10\.\.17 \(Checkpoints: 1 \[11\]; Errors: 3 \[14, 15, 16\]\)/);
+      assert.equal(hAudit.metrics.backgroundTaskCount, 2);
+      assert.equal(hAudit.metrics.failedBackgroundTaskCount, 1);
+      assert.match(hAudit.reportText, /Step Index Range: 10\.\.17 \(Checkpoints: 1 \[11\]; Errors: 3 \[14, 15, 16\]; Tasks: 1 ok, 1 failed\)/);
 
       // 21.5 PKCS#8 BEGIN PRIVATE KEY detected & redacted by --user-export + --tail hint
       const warnExp = runCli(["transcript", "export", mAudit, "--user-export", mExportDir, "--level", "1"]);
@@ -7231,7 +7246,9 @@ try {
         const s22Health = await checkContextHealth({ conversationId: s22Edge });
         assert.equal(s22Health.metrics.stepGapCount, 2);
         assert.equal(s22Health.metrics.duplicateStepCount, 1);
-        assert.match(s22Health.reportText, /Step Index Range: 10\.\.19 \(2 step gaps; 1 duplicate step_index; Checkpoints: 1 \[15\]; Errors: 3 \[13, 17, 17\]\)/);
+        assert.equal(s22Health.metrics.backgroundTaskCount, 1);
+        assert.equal(s22Health.metrics.failedBackgroundTaskCount, 1);
+        assert.match(s22Health.reportText, /Step Index Range: 10\.\.19 \(2 step gaps; 1 duplicate step_index; Checkpoints: 1 \[15\]; Errors: 3 \[13, 17, 17\]; Tasks: 0 ok, 1 failed\)/);
 
         for (const [label, rec, expected] of [
           ["manage_task Log output FP", { type: "GENERIC", content: "Task: t1\nStatus: RUNNING\nLog: /tmp/a\nLog output:\nEncountered error in tool execution: bad\nCommand exited with code 1." }, false],

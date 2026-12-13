@@ -72,7 +72,7 @@ Transcript Commands:
   transcript query [pat] [id]  Search turns and tool calls (grep, search, find, tools)
   transcript step <N|N..M>     Retrieve full-log fields/slices (--field, --head <N>, --tail <N>)
   transcript analyze <id>      Filter, project, count, or join one authorized transcript
-  transcript health [id]       Audit turns, step range, checkpoints, errors, RTK, polling (stats, info)
+  transcript health [id]       Audit turns, range, checkpoints, errors/masked/tasks, RTK, polling (stats)
   transcript list [pat]        Discover/search sessions (--top-level, --query, --lineage; alias: ls)
   transcript export [id]       Export sanitized index (--sanitized) or readable .md (--user-export)
   transcript access            Manage child transcript access policy (alias: policy)
@@ -127,7 +127,7 @@ const SUBCOMMAND_HELP = {
       "  analyze <id>         Local jq counts/joins (--jq/--jq64; array >9.2 KB clamps to .[K:], no pipes)",
       "                       keys: fileOrdinal,step_index,type,status,created_at,content,tool_calls,",
       "                       truncated_fields,upstreamTruncated,detectedError,maskedError",
-      "  health [id]          Turns, step range, checkpoints, errors, size, RTK, polling (stats, info)",
+      "  health [id]          Turns, range, checkpoints, errors/masked/tasks, size, RTK, polling (stats, info)",
       "  list [pat]           Search/list sessions (--top-level, --query, --has-children, --lineage)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
