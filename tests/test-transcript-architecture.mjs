@@ -109,6 +109,7 @@ try {
   assert.match(helpMap.get("step"), /omit bare --full/);
   assert.match(helpMap.get("transcript"), /\[L#\] matches[\s\S]*9\.2 KB inline step[\s\S]*--field content\|tool_calls\|tool_args:<Key>[\s\S]*analyze <id>[\s\S]*clamps to \.\[K:\]/);
   assert.match(helpMap.get("query"), /\(NL\) \+ \[L#\] \(\+K more: L#\.\.\.\)/);
+  assert.match(helpMap.get("query"), /\[MASKED-ERROR\], maskedError: true/);
   assert.ok(stepStartId.status === 0 && stepStartId.stdout.includes("Step 2 Content"));
   assert.ok(badReadStart.status !== 0 && /requires '--outline' or '--summary'/.test(badReadStart.stderr));
 
@@ -169,6 +170,7 @@ try {
   const agents = fs.readFileSync(path.join(rootDir, "rules", "AGENTS.md"), "utf8");
   assert.ok(utf8Len(agents) <= 2300 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
   assert.ok(agents.includes("query --id <id> --summary") && agents.includes("analyze <id> --jq"));
+  assert.ok(agents.includes("--last-turns 2") && agents.includes("\\(...)") && agents.includes("// []"));
 
   console.log(`✓ All 8 Transcript CLI architecture invariants verified in ${Date.now() - t0}ms`);
 } finally {

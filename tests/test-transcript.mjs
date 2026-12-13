@@ -6859,6 +6859,70 @@ try {
         fs.rmSync(path.join(brainDir, mBatchDup), { recursive: true, force: true });
       }
 
+      // T11-11: Built-in masked exit-0 error detection strictly on --roles error (with || true / || : / ; true; / 2>&1 | + mode=auto hydration)
+      const mMasked = "11111111-1111-4111-8111-bbbbbbbbbbbb";
+      try {
+        const compactMaskedRecs = [
+          { step_index: 1, type: "PLANNER_RESPONSE", tool_calls: [
+            { name: "run_command", args: { CommandLine: "\"ls missing 2>&1 || true\"", toolSummary: "List missing paths" } },
+            { name: "run_command", args: { CommandLine: "\"python3 bad.py || :\"", toolSummary: "Run colon fallback" } },
+            { name: "run_command", args: { CommandLine: "\"gh search repos x; true; echo ok\"", toolSummary: "Mid-script semicolon true" } },
+            { name: "run_command", args: { CommandLine: "\"curl -s https://example.com 2>&1 | head -n 5\"", toolSummary: "Piped stderr masker" } },
+            { name: "run_command", args: { CommandLine: "\"echo ok || true\"", toolSummary: "Indented source line" } },
+            { name: "run_command", args: { CommandLine: "\"gh api repos/x/y\"", toolSummary: "Unmasked command" } },
+            { name: "run_command", args: { CommandLine: "\"cat big.log 2>&1 || true\"", toolSummary: "Compact truncated masked" } }
+          ] },
+          { step_index: 2, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\nok line\nls: cannot access '/missing/a': No such file or directory\nls: cannot access '/missing/b': No such file or directory\n" },
+          { step_index: 3, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\nTraceback (most recent call last):\n  File \"bad.py\", line 1\nSyntaxError: invalid syntax\n" },
+          { step_index: 4, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\nUnknown output field: \"bad\"\n" },
+          { step_index: 5, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\nHTTP Error 404\n" },
+          { step_index: 6, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\n  SyntaxError: indented code sample\n  ls: cannot access indented doc\n" },
+          { step_index: 7, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\nUnknown output field: \"bad\"\nls: cannot access '/unmasked': No such file or directory\n" },
+          { step_index: 8, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\nok preview", truncated_fields: ["content"] }
+        ];
+        const fullMaskedRecs = compactMaskedRecs.map((rec, idx) => idx === 7
+          ? { step_index: 8, type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\nok preview\nmore ok\njq: error (at <stdin>:1): Cannot index\n" }
+          : (rec.type === "PLANNER_RESPONSE"
+            ? { ...rec, tool_calls: rec.tool_calls.map((tc) => ({ ...tc, args: { ...tc.args, CommandLine: JSON.parse(tc.args.CommandLine) } })) }
+            : rec));
+        writeSessionLogs(mMasked, compactMaskedRecs, fullMaskedRecs);
+
+        const mErrSum = runCli(["transcript", "query", "--id", mMasked, "--roles", "error", "--summary"]);
+        assert.equal(mErrSum.status, 0, mErrSum.stderr);
+        assert.match(mErrSum.stdout, /Matched Steps: 5\b/);
+        assert.match(mErrSum.stdout, /Step 2 \| GENERIC\]\*\* \[MASKED-ERROR\] \(6L\) \[prev tool: Step 1#0 run_command \(List missing paths\)\]: \[L5\] ls: cannot access '\/missing\/a'.*\(\+1 more: L6\)/);
+        assert.match(mErrSum.stdout, /Step 3 \| GENERIC\]\*\* \[MASKED-ERROR\] \(6L\) \[prev tool: Step 1#1 run_command \(Run colon fallback\)\]: \[L4\] Traceback.*\(\+1 more: L6\)/);
+        assert.match(mErrSum.stdout, /Step 4 \| GENERIC\]\*\* \[MASKED-ERROR\] \(4L\) \[prev tool: Step 1#2 run_command \(Mid-script semicolon true\)\]: \[L4\] Unknown output field:/);
+        assert.match(mErrSum.stdout, /Step 5 \| GENERIC\]\*\* \[MASKED-ERROR\] \(4L\) \[prev tool: Step 1#3 run_command \(Piped stderr masker\)\]: \[L4\] HTTP Error 404/);
+        assert.match(mErrSum.stdout, /Step 8 \| GENERIC\]\*\* \[MASKED-ERROR\] \(6L\) \[prev tool: Step 1#6 run_command \(Compact truncated masked\)\]: \[L6\] jq: error/);
+        assert.equal(mErrSum.stdout.includes("Step 6 |"), false, "Indented stderr lines must not match --roles error");
+        assert.equal(mErrSum.stdout.includes("Step 7 |"), false, "Unmasked command printing stderr must not match --roles error");
+
+        const mSumJson = JSON.parse(runCli(["transcript", "query", "--id", mMasked, "--roles", "error", "--summary", "--json"]).stdout);
+        const s2Sum = mSumJson.items.find((i) => i.step_index === 2);
+        assert.equal(s2Sum.status, "OK", "Masked error summary JSON must preserve truthful status OK");
+        assert.equal(s2Sum.maskedError, true);
+        assert.equal(s2Sum.precedingToolCallIndex, 0);
+        assert.equal("_maskedError" in s2Sum, false);
+
+        const mRawRes = runCli(["transcript", "query", "--id", mMasked, "--roles", "error"]);
+        assert.equal(mRawRes.status, 0, mRawRes.stderr);
+        assert.match(mRawRes.stdout, /\[Step 2 \| GENERIC\] \[MASKED-ERROR\]/);
+        assert.match(mRawRes.stdout, /\[Step 8 \| GENERIC\] \[MASKED-ERROR\]/);
+        const mRawJson = JSON.parse(runCli(["transcript", "query", "--id", mMasked, "--roles", "error", "--json"]).stdout);
+        assert.equal(mRawJson.matchedCount, 5);
+        for (const it of mRawJson.items) {
+          assert.equal(it.maskedError, true);
+          assert.equal(it.detectedError, undefined, "O-B1b D3: masked errors must not set structured detectedError");
+          assert.equal("_maskedError" in it, false, "Non-summary query JSON must not leak _maskedError");
+        }
+        assert.deepEqual(detectedErrorMetadata(fullMaskedRecs[1]), {}, "detectedErrorMetadata must stay empty for exit-0 steps");
+        const mPlainAll = runCli(["transcript", "query", "--id", mMasked, "--summary"]);
+        assert.equal(mPlainAll.stdout.includes("[MASKED-ERROR]"), false, "Default roles=all summary must not surface [MASKED-ERROR]");
+      } finally {
+        fs.rmSync(path.join(brainDir, mMasked), { recursive: true, force: true });
+      }
+
       const hAudit = await checkContextHealth({ conversationId: mAudit });
       assert.equal(hAudit.metrics.firstStepIndex, 10);
       assert.equal(hAudit.metrics.lastStepIndex, 17);

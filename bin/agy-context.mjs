@@ -179,7 +179,7 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript query --id <uuid> --roles error --summary",
       'agy-context transcript tools "run_command" --id <uuid> --field tool_args:CommandLine'
     ],
-    footer: "Note: --roles error matches ERROR status, nonzero exits, and failed background task notices\n(sets detectedError: true; '2>&1 || true' exits 0 - scan via analyze). Avoid --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
+    footer: "Note: --roles error matches ERROR status, nonzero exits, failed background tasks (detectedError:\n  true), and masked exit-0 shell failures ([MASKED-ERROR], maskedError: true); omit\n  --include-thinking. Use --id <uuid> for a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
