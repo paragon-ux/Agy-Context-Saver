@@ -4519,10 +4519,10 @@ try {
     fs.appendFileSync(projectionLog, [step(10, { content: JSON.stringify({ payload: "x".repeat(30000) }) + "\nstatus" }),
       step(11, { content: "short" })].join("\n") + "\n");
     const priorArtifact = fs.readFileSync(outPath);
-    for (const [flags, expectedBudget] of [[["--head", "1"], 9200], [["--head", "1", "--out", outPath], 24000], [[], 9200]]) {
+    for (const [flags, expectedBudget, expectedExpand] of [[["--head", "1"], 9200, "use --out <path> or pipe --full"], [["--head", "1", "--out", outPath], 24000, "increase --max-chars"], [[], 9200, "use --out <path> or pipe --full"]]) {
       const oversized = project("10,11", "content", "--max-chars", "24000", ...flags);
       assert.equal(oversized.status, 1, oversized.stdout);
-      assert.match(oversized.stderr, new RegExp(`Step 10 cannot fit the ${expectedBudget}-byte JSON budget.*Narrow the slice`));
+      assert.match(oversized.stderr, new RegExp(`Step 10 cannot fit the ${expectedBudget}-byte JSON budget\\. Narrow the slice or ${expectedExpand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`));
     }
     assert.deepEqual(fs.readFileSync(outPath), priorArtifact);
     const narrower = project("10,11,12", "content", "--tail", "1", "--max-chars", "24000");
@@ -4653,7 +4653,7 @@ try {
       { step_index: 12, type: "GENERIC", status: "DONE", content: mkLines("step12", 240, 45, "w") },
       { step_index: 13, type: "GENERIC", status: "DONE", content: `GIANT_FIRST_LINE_${"g".repeat(10200)}\nsecond_line_after_giant` },
       { step_index: 14, type: "GENERIC", status: "DONE", content: "step14_small_tail_body", thinking: "HIDDEN_THINK_ONLY_TOK" },
-      { step_index: 15, type: "GENERIC", status: "DONE", content: Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? `MULTI_SIX_HIT row ${i + 1}` : `plain ${i + 1}`)).join("\n") }
+      { step_index: 15, type: "GENERIC", status: "DONE", created_at: "2026-12-08T01:02:03Z", content: Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? `MULTI_SIX_HIT row ${i + 1}` : `plain ${i + 1}`)).join("\n") }
     ];
     const mcFullSteps = mcCompactSteps.map((s) => s.step_index === 4
       ? { step_index: 4, type: "GENERIC", status: "DONE", content: "Created At: 2026-12-08T00:00:03Z\nMATCH_HYDRATE_TOK compact stub hit\nmid1\nmid2\nMATCH_HYDRATE_TOK deep 2\nMATCH_HYDRATE_TOK deep 3" }
@@ -4675,7 +4675,7 @@ try {
     for (const [pat, mustMatch, mustNotInclude] of [
       ["MATCH_TOK", [/Step 1 \| GENERIC\]\*\* \(8L\): \[L5\] MATCH_TOK first hit \(\+2 more: L7,L8\)/, /Step 2 \| ASSISTANT\]\*\* \(3L\): \[L3\] MATCH_TOK dialogue line three(?:\n|$)/], []],
       ["MATCH_HYDRATE_TOK", [/Step 4 \| GENERIC\]\*\* \(5L\): \[L1\] MATCH_HYDRATE_TOK compact stub hit \(\+2 more: L4,L5\)/], []],
-      ["MULTI_SIX_HIT", [/Step 15 \| GENERIC\]\*\* \(12L\): \[L1\] MULTI_SIX_HIT row 1 \(\+5 more: L3,L5,L7,L9\.\.\.\)/], []],
+      ["MULTI_SIX_HIT", [/Step 15 \| GENERIC\]\*\* \(01:02:03Z, 12L\): \[L1\] MULTI_SIX_HIT row 1 \(\+5 more: L3,L5,L7,L9\.\.\.\)/], []],
       ["CENTER_B64_MATCH_TOK", [/Step 5 \| GENERIC\]\*\* \(2L\): \[L1\][^\n]*CENTER_B64_MATCH_TOK/], [rawB64Token.slice(0, 80)]],
       ["SINGLE_LONG_LINE_MATCH", [/Step 6 \| GENERIC\]\*\*: \.\.\.[^\n]*SINGLE_LONG_LINE_MATCH[^\n]*\.\.\./], ["[L1]", "(1L)"]],
       ["CROSS_TOP\\nCROSS_BOTTOM", [/Step 7 \| GENERIC\]\*\* \(4L\): \[L2\][^\n]*CROSS_TOP CROSS_BOTTOM/], []],
@@ -4691,10 +4691,13 @@ try {
     for (const [stepId, lineNo, tok] of [["1", "5", "MATCH_TOK first hit"], ["2", "3", "MATCH_TOK dialogue line three"], ["3", jsonLineNum, "JSON_PRETTY_MATCH_HIT"]]) {
       assert.ok(sOut(stepId, "content", "--line-start", lineNo, "--line-end", lineNo).includes(tok), `[L${lineNo}] parity failed on step ${stepId}`);
     }
+    const qSumMultiJson = JSON.parse(runCli(["transcript", "query", "MULTI_SIX_HIT", "--id", mcConv, "--summary", "--json"]).stdout);
+    assert.equal(qSumMultiJson.items[0].totalLines, 12, "query <pat> --summary --json must emit totalLines");
     const batchPack = sOut("10,11", "content");
     assert.match(batchPack, /step10_line_120_/);
     assert.equal(batchPack.includes("Step 10 (content) clamped"), false);
     assert.match(batchPack, /next: `--step 11` \(step 11 is ~\d+\.\d KB\)/);
+    assert.match(sOut("10,12", "content"), /next: `--step 12` \(step 12 is >=\d+\.\d KB\)/);
     const batchBig = sOut("12,14", "content");
     assert.match(batchBig, /Lines 1-\d+ of 240; Step 12 \(content\) clamped in batch view at 9 KB; next: --step 12 --field content --line-start \d+/);
     assert.match(batchBig, /next: `--step 14` \(step 14 is ~\d+\.\d KB\)/);
@@ -5306,6 +5309,21 @@ try {
         assert.equal(singleHugeItemRes.status, 1, "A05 single oversized array item must still fail closed");
         assert.equal(singleHugeItemRes.stdout, "");
         assert.match(singleHugeItemRes.stderr, /item 0 is [\d,]+ B \(max [\d,]+ B after envelope\)/);
+        // Multi-byte UTF-8 + bestK 9->10 digit boundary + 2-item envelope-crossing fallback (bestK === 0 -> try .[:1])
+        const utfDigitExpr = '[range(0;20) | {i:., pad:("é" * 440)}]';
+        mintAnalyze(aTop, aTarget, utfDigitExpr);
+        const utfDigitRes = runAnalyzeCli([aTarget, "--jq", utfDigitExpr], topEnv);
+        assert.equal(utfDigitRes.status, 0, utfDigitRes.stderr);
+        assert.ok(Buffer.byteLength(utfDigitRes.stdout, "utf8") <= 9200);
+        const utfDigitJson = JSON.parse(utfDigitRes.stdout);
+        assert.equal(utfDigitJson.clamped, true);
+        assert.equal(utfDigitJson.shownItems, 10, "A05 multi-byte UTF-8 digit-boundary 9->10 fit check");
+        assert.equal(utfDigitJson.next, ".[10:]");
+        const envCrossTwoExpr = '[("x" * 9080), ("y" * 200)]';
+        mintAnalyze(aTop, aTarget, envCrossTwoExpr);
+        const envCrossTwoRes = runAnalyzeCli([aTarget, "--jq", envCrossTwoExpr], topEnv);
+        assert.equal(envCrossTwoRes.status, 1, "A05 2-item envelope-crossing array (bestK === 0) must fail closed");
+        assert.match(envCrossTwoRes.stderr, /\[2 items,.*1 fit, try \.\[:1\]\]/);
 
         // Multi-value ordering + timeout enforcement
         mintAnalyze(aTop, aTarget, "1, 2, 3");
@@ -6807,17 +6825,36 @@ try {
           { step_index: 2, type: "GENERIC", content: "occ1 post-cp" },
           { step_index: 4, type: "GENERIC", content: "step4" },
           { step_index: 5, type: "PLANNER_RESPONSE", tool_calls: [
-            { name: "read_file", args: { Path: "\"/home/u/steps/27/output.txt\"", StartLine: 1, EndLine: 800 } },
+            { name: "read_file", args: { Path: "\"/home/u/steps/27/output.txt\"", StartLine: "1", EndLine: "800" } },
+            { name: "read_file", args: { Path: "\"/home/u/very-long-workspace-dir-alpha/another-long-nested-package-dir/target_file.ts\"", StartLine: 10, EndLine: 200 } },
+            { name: "read_file", args: { Path: "\"/a/b/nullrange.txt\"", StartLine: "null", EndLine: "" } },
+            { name: "read_file", args: { Path: "\"/a/b/boolrange.txt\"", StartLine: true, EndLine: false } },
             { name: "run_command", args: { toolSummary: "\"Read spillover\"" } }
           ] },
-          { step_index: 6, type: "GENERIC", status: "ERROR", content: "denied 1" },
-          { step_index: 7, type: "GENERIC", status: "ERROR", content: "denied 2" }
+          { step_index: 6, type: "SYSTEM_MESSAGE", content: "background ping" },
+          { step_index: 7, type: "GENERIC", status: "ERROR", content: "denied 1" },
+          { step_index: 8, type: "GENERIC", status: "ERROR", content: "denied 2" },
+          { step_index: 9, type: "GENERIC", status: "ERROR", content: "denied 3" },
+          { step_index: 10, type: "GENERIC", status: "ERROR", content: "denied 4" },
+          { step_index: 11, type: "GENERIC", status: "ERROR", content: "denied 5" }
         ]);
         const bdJson = JSON.parse(runCli(["transcript", "step", "2,4", mBatchDup, "--json"]).stdout);
         assert.equal(bdJson.steps.find((s) => s.stepIndex === 2).precedingToolStep, undefined, "T-11 (D-17b): duplicate step after CHECKPOINT must clear stale precedingToolStep");
         const compactHintOut = runCli(["transcript", "query", "--id", mBatchDup, "--roles", "error", "--summary"]).stdout;
-        assert.match(compactHintOut, /\[prev tool: Step 5#0 read_file \(steps\/27\/output\.txt L1-800\)\]/);
-        assert.match(compactHintOut, /\[prev tool: Step 5#1 run_command \(Read spillover\)\]/);
+        assert.match(compactHintOut, /Step 7 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#0 read_file \(steps\/27\/output\.txt L1-800\)\]/);
+        assert.match(compactHintOut, /Step 8 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#1 read_file \([^\n]*target_file\.ts L10-200\)\]/);
+        assert.match(compactHintOut, /Step 9 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#2 read_file \(a\/b\/nullrange\.txt\)\]/);
+        assert.match(compactHintOut, /Step 10 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#3 read_file \(a\/b\/boolrange\.txt\)\]/);
+        assert.match(compactHintOut, /Step 11 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#4 run_command \(Read spillover\)\]/);
+        // CR-01: plain-literal prefilter skip across SYSTEM_MESSAGE must degrade to (5 calls), never fabricate wrong #idx
+        const sawSkipOut = runCli(["transcript", "query", "denied 2", "--id", mBatchDup, "--roles", "error", "--summary"]).stdout;
+        assert.match(sawSkipOut, /Step 8 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5 \(5 calls\)\]/);
+        // CR-02: full-mode log AND full-only auto-mode preserve literal quoted toolSummary without compact unwrapping
+        const fullQuoteOut = runCli(["transcript", "query", "--id", mBatchDup, "--mode", "full", "--roles", "error", "--summary"]).stdout;
+        assert.match(fullQuoteOut, /Step 11 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#4 run_command \("Read spillover"\)\]/);
+        fs.rmSync(path.join(brainDir, mBatchDup, ".system_generated", "logs", "transcript.jsonl"));
+        const fullOnlyAutoOut = runCli(["transcript", "query", "--id", mBatchDup, "--roles", "error", "--summary"]).stdout;
+        assert.match(fullOnlyAutoOut, /Step 11 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#4 run_command \("Read spillover"\)\]/);
       } finally {
         fs.rmSync(path.join(brainDir, mBatchDup), { recursive: true, force: true });
       }

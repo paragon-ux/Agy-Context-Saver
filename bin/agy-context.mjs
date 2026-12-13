@@ -478,7 +478,7 @@ function parseMaxCharsFlag(opts) {
   return parsed;
 }
 
-function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryStart, summaryEnd, summaryDirection } = {}) {
+function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryStart, summaryEnd, summaryDirection, allowDeep, forOutFile } = {}) {
   const encode = (obj, indent) => JSON.stringify(obj, null, indent) + "\n";
   const fits = (text) => Buffer.byteLength(text, "utf8") <= maxBytes;
   const tryFit = (obj, includeMeta = true) => {
@@ -494,11 +494,15 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
   const key = Array.isArray(payload.items) ? "items" : "steps";
   const entries = payload[key];
   const total = entries?.length || (payload.stepIndex !== undefined ? 1 : 0);
+  const canRaiseMaxChars = Boolean(allowDeep || forOutFile) || maxBytes < INLINE_SAFE_CHARS;
+  const expandHint = canRaiseMaxChars ? "increase --max-chars" : "use --out <path> or pipe --full";
   const meta = (included) => ({
     jsonTruncated: true,
     jsonItemsIncluded: included,
     jsonItemsTotal: total,
-    jsonTruncatedReason: "Output exceeds the byte budget. Use a larger budget or a narrower selection."
+    jsonTruncatedReason: canRaiseMaxChars
+      ? "Output exceeds the byte budget. Use a larger budget or a narrower selection."
+      : "Output exceeds the inline byte budget. Use --out <path>, pipe --full, or a narrower selection."
   });
 
   if (entries?.length) {
@@ -576,7 +580,7 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
     }
     const compactCount = fitCount();
     if (isBatch && compactCount === 0) {
-      throw new Error(`Step ${entries[0].stepIndex} cannot fit the ${maxBytes}-byte JSON budget. Narrow the slice or increase --max-chars.`);
+      throw new Error(`Step ${entries[0].stepIndex} cannot fit the ${maxBytes}-byte JSON budget. Narrow the slice or ${expandHint}.`);
     }
     const page = build(compactCount);
     const fitted = compactCount === 0
@@ -590,7 +594,7 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
     if (fitted) return fitted;
   }
 
-  throw new Error(`The ${maxBytes}-byte budget is too small for transcript JSON metadata. Narrow the selection or increase --max-chars.`);
+  throw new Error(`The ${maxBytes}-byte budget is too small for transcript JSON metadata. Narrow the selection or ${expandHint}.`);
 }
 
 function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
@@ -609,14 +613,15 @@ function serializeTranscriptResult(res, asJson, maxBytes, pageOptions) {
   if (Buffer.byteLength(content, "utf8") <= maxBytes) return { content };
   const next = Object.entries(res.nextCursor ?? {}).map(([flag, value]) => `--${flag} ${value}`).join(" ");
   const nextHint = next ? `; next: ${next}` : "";
-  const expandHint = pageOptions?.forOutFile || maxBytes < INLINE_SAFE_CHARS
+  const canRaiseMaxChars = Boolean(pageOptions?.forOutFile || pageOptions?.allowDeep) || maxBytes < INLINE_SAFE_CHARS;
+  const expandHint = canRaiseMaxChars
     ? "narrow the selection or use a larger --max-chars"
     : "narrow the selection, use --out <path>, or pipe --full";
   const notice = `\n\n[Output clamped at ${maxBytes} bytes${nextHint}; ${expandHint}.]\n`;
   const available = maxBytes - Buffer.byteLength(notice, "utf8");
   const heading = res.text.split("\n", 1)[0];
   if (available <= Buffer.byteLength(heading, "utf8")) {
-    throw new Error(`The ${maxBytes}-byte budget is too small for transcript Markdown metadata. Narrow the selection or increase --max-chars.`);
+    throw new Error(`The ${maxBytes}-byte budget is too small for transcript Markdown metadata. Narrow the selection or ${canRaiseMaxChars ? "increase --max-chars" : "use --out <path> or pipe --full"}.`);
   }
   return { content: utf8SliceToBytes(res.text, available).trimEnd() + notice };
 }
@@ -808,7 +813,7 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.id === undefined && positional.length === 1) opts.id = positional.shift();
     pendingErrorGrantContext = { subcommand: sub, targetConvId: opts.id || null };
     assertNoExtraPositionals(sub, positional);
-    const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts);
+    const { explicitFile, rawOut, safeOutPath, allowDeep, isFull, effectiveMaxChars } = parseOutputOptions(opts);
     const limit = parsePositiveInt(opts.limit, "limit");
     const lastTurns = parseLastTurns(opts);
 
@@ -820,12 +825,12 @@ const TRANSCRIPT_HANDLERS = {
       pendingErrorGrantContext = null;
       const res = await queryTranscript({
         conversationId: opts.id, filePath: explicitFile, startStep: effectiveStart, endStep: effectiveEnd, lastTurns,
-        maxResults: limit ?? ((isFull || safeOutPath) ? 2000 : 500), summaryOnly: true, includeToolCalls: true,
+        maxResults: limit ?? (allowDeep ? 2000 : 500), summaryOnly: true, includeToolCalls: true,
         fullArgs: Boolean(opts["full-args"]), full: isFull, maxOutputChars: effectiveMaxChars,
         includeThinking: Boolean(opts["include-thinking"]), allowExternalPaths: false, subcommand: sub
       });
       return emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
-        label: `transcript ${sub}`, maxBytes: effectiveMaxChars,
+        label: `transcript ${sub}`, maxBytes: effectiveMaxChars, allowDeep,
         summaryStart: effectiveStart, summaryEnd: effectiveStart !== undefined ? effectiveEnd : undefined
       });
     }
@@ -844,7 +849,7 @@ const TRANSCRIPT_HANDLERS = {
       includeThinking: Boolean(opts["include-thinking"]), full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
     });
     emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
-      label: `transcript read (${res.mode})`, maxBytes: effectiveMaxChars,
+      label: `transcript read (${res.mode})`, maxBytes: effectiveMaxChars, allowDeep,
       readPageSize: offset !== undefined || limit !== undefined ? Math.min(MAX_BOUNDED_READ_STEPS, limit ?? 50) : undefined
     });
   },
@@ -894,7 +899,7 @@ const TRANSCRIPT_HANDLERS = {
       field: opts.field, includeThinking: Boolean(opts["include-thinking"]), allowExternalPaths: false, subcommand: sub
     });
     emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
-      label: `transcript ${sub}`, maxBytes: effectiveMaxChars,
+      label: `transcript ${sub}`, maxBytes: effectiveMaxChars, allowDeep,
       summaryStart: (opts.summary || opts.outline) ? startStep : undefined,
       summaryEnd: (opts.summary || opts.outline) && startStep !== undefined ? endStep : undefined
     });
@@ -920,7 +925,7 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.step === undefined && startStep === undefined && endStep === undefined) {
       throw new Error("Missing required flag '--step <N|N,M|N-M>' (or '--start N --end M') for 'transcript step'.");
     }
-    const { explicitFile, rawOut, safeOutPath, isFull, effectiveMaxChars } = parseOutputOptions(opts);
+    const { explicitFile, rawOut, safeOutPath, allowDeep, isFull, effectiveMaxChars } = parseOutputOptions(opts);
     const effectiveField = String(opts.field || "all").trim() || "all";
     const hasLineSlice = [headLines, tailLines, lineStart, lineEnd].some((n) => n !== undefined);
     const isTextualField = ["content", "thinking"].includes(effectiveField) ||
@@ -944,7 +949,7 @@ const TRANSCRIPT_HANDLERS = {
       );
     }
     emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
-      label: "transcript step", maxBytes: effectiveMaxChars ?? (isFull ? MAX_DEEP_OUTPUT_CHARS : INLINE_SAFE_CHARS)
+      label: "transcript step", maxBytes: effectiveMaxChars, allowDeep
     });
   },
 
@@ -1155,19 +1160,20 @@ const TRANSCRIPT_HANDLERS = {
     }
     if (opts.level !== undefined) throw new Error("Flag '--level' on 'transcript export' is only supported with '--user-export [dir]'.");
     if (opts.redact !== undefined || opts["redact-paths"] !== undefined) throw new Error("Flag '--redact'/'--redact-paths' on 'transcript export' is only supported with '--user-export [dir]'.");
-    const { explicitFile, rawOut, safeOutPath, effectiveMaxChars } = parseOutputOptions(opts);
+    const { explicitFile, rawOut, safeOutPath, allowDeep, effectiveMaxChars } = parseOutputOptions(opts);
     pendingErrorGrantContext = null;
     const res = await exportSanitizedTranscript({
       conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, sanitized: Boolean(opts.sanitized),
       startStep, endStep, limit: parsedLimit,
-      maxOutputChars: effectiveMaxChars, outputFormat: asJson ? "json" : "markdown", allowExternalPaths: false
+      maxOutputChars: effectiveMaxChars, allowDeep, outputFormat: asJson ? "json" : "markdown", allowExternalPaths: false
     });
     emitTranscriptResult(res, asJson, rawOut, safeOutPath, {
       label: "sanitized transcript export",
       customMessage: safeOutPath
         ? ({ lineCount, bytesWritten }) => `[OK] Exported sanitized transcript index (${res.exportedCount} session(s), ${lineCount} lines, ${bytesWritten} bytes) to: ${safeOutPath}`
         : undefined,
-      maxBytes: effectiveMaxChars
+      maxBytes: effectiveMaxChars,
+      allowDeep
     });
   },
 
