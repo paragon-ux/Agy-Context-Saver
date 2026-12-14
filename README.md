@@ -6,51 +6,87 @@
 [![CI](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/ci-matrix.yml/badge.svg)](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/ci-matrix.yml)
 [![CodeQL](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql)
 
-Agy-Context-Saver packages two distinct modules for Google Antigravity on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies):
+Agy-Context-Saver keeps Google Antigravity sessions focused and fast on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). It ships two independent modules in one package:
 
-- **ACS-Transcript (`agy-context transcript`):** A local recall, forensics, and export CLI for Antigravity's JSONL session logs. It inspects conversations 4.26x faster with 85% fewer turns, 49% less delivered context, and zero stdout spillovers while preserving exact step-level recall after `/compact`. It sits behind an isolated module boundary (`lib/transcript-core.mjs`) so it does not depend on hook governance and can be extracted into a standalone tool later.
-- **Core ACS (`agy-context` + `PreToolUse` hook + RTK `>= 1.1.0`):** Active-session context protection that compresses noisy terminal output through RTK, bounds large workspace file reads, guards protected state and configuration files, and backs off background-task polling loops.
+- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched live audit, it ran 4.26x faster with 85% fewer turns and 49% less delivered context than reading raw logs, while keeping exact earlier commands and outputs recoverable after `/compact`.
+- **Core ACS** (`agy-context` + hook + RTK): Live-session context protection that compresses noisy terminal output, keeps large file reads bounded, guards configuration files, and stops background-task polling loops.
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](docs/assets/transcript-cli-benchmark.svg)
 
 ## Quickstart
 
-Requires Node.js 22 or newer and Google Antigravity 2.0+. Setup installs both Core ACS and ACS-Transcript, using an existing RTK 1.1.0+ binary or downloading a SHA-256-verified binary automatically. Run `agy-context setup` (rather than `agy plugin install` alone) to provision RTK, install the `agy-context` CLI shims, and register the global `PreToolUse` hook across top-level sessions, subagents, and `/swarm` workers.
+You need Node.js 22 or newer and Google Antigravity 2.0+. Setup installs both Core ACS and ACS-Transcript, reusing an existing RTK 1.1.0+ binary or downloading a SHA-256-verified one automatically.
+
+Run `agy-context setup` rather than `agy plugin install` alone. Setup configures RTK, installs the CLI shims, and registers the global hook so top-level sessions, subagents, and `/swarm` workers all stay covered.
 
 ```bash
-# Install Core ACS (PreToolUse hook + RTK) and ACS-Transcript (agy-context CLI)
+# Install Core ACS and ACS-Transcript
 npx --package=agy-context-saver agy-context setup
 
-# Verify installation and active policy status
+# Check installation and active policy status
 npx --package=agy-context-saver agy-context status
 ```
 
-Reload Antigravity Desktop IDE or start a new session after setup or uninstall finishes so hook registrations activate or clear from memory cleanly. Disabling `agy-context-saver` in Antigravity Customizations (or via `agy plugin disable agy-context-saver`) pauses the Core ACS `PreToolUse` hook automatically while leaving `agy-context transcript` available from the terminal. For shell PATH configuration, local checkout setup, v1.x upgrades, and clean uninstallation, see the [Installation and setup guide](https://paragon-ux.github.io/Agy-Context-Saver/installation/).
+Reload Antigravity Desktop IDE or start a new session after setup or uninstall so the hook reloads cleanly. Disabling the plugin in Antigravity Customizations (or running `agy plugin disable agy-context-saver`) pauses the live-session hook while leaving `agy-context transcript` working from your terminal. For PATH setup, local checkouts, v1.x upgrades, and uninstallation, see the [Installation and setup guide](https://paragon-ux.github.io/Agy-Context-Saver/installation/).
 
-## ACS-Transcript (`agy-context transcript`)
+## ACS-Transcript
 
-Google Antigravity writes conversation history as raw JSON Lines files on disk without a dedicated transcript tool. Inspecting those logs by hand means locating session IDs across separate folders, matching cut-off outputs between compact and full logs, and risking `~10 KiB` stdout spillovers.
+Google Antigravity saves conversation history as raw JSON Lines files on disk without a built-in search or inspection tool. Reading those files directly means hunting for session IDs across separate folders, piecing together truncated outputs by hand, and triggering ~10 KB terminal spillovers.
 
-ACS-Transcript reads those same local logs within a `9,200`-byte inline ceiling: discovering sessions and child worker teams (`list`), checking turns, errors, masked exit-0 failures, and background-task counts (`health`), searching both content and `tool_calls` with match-centered `[L#]` line summaries (`query --summary`), running bounded local `jq` counts and joins (`analyze`), extracting exact fields or line slices (`step`), and exporting readable local Markdown snapshots (`export --user-export`). When Core ACS is also active, the `PreToolUse` hook adds automatic `--id` binding inside chat and enforces optional parent-to-child `access` policies.
+ACS-Transcript reads those local logs directly and keeps every default response under 9.2 KB so output never spills:
 
-In a matched live 214-step session audit (same Antigravity model, setup, and prompt; `N=3` median), ACS-Transcript finished in `78 s` (`76 s` to `78 s`) across `7` turns with `0` stdout spillovers and `191.5 KB` delivered (`148.0 KB` to `215.3 KB`), compared to `332 s` across `47` turns with `25` spillovers and `372.9 KB` delivered in native Antigravity (`4.26x` faster wall time, `85%` fewer turns, and `49%` less delivered context). Cutting the payload nearly in half keeps the active context window open for ongoing work while letting agents recover exact pre-compaction commands, masked failures, and file slices that `/compact` summaries drop. Delivered output bytes are not model token counts, and results vary by task and model.
+| Command | What it does |
+| :--- | :--- |
+| `list` | Finds recent sessions and traces child subagent or `/swarm` teams. |
+| `health` | Summarizes turn counts, errors, silent shell failures, and background tasks. |
+| `query` | Searches conversation text and tool calls, pointing to exact matching lines. |
+| `step` | Pulls full pre-compaction commands, tool outputs, or targeted line slices. |
+| `analyze` | Runs bounded local `jq` filters for structured counts and cross-step joins. |
+| `export` | Writes readable local Markdown snapshots or redacted summary indexes. |
 
-For the side-by-side comparison diagram, eight-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [ACS-Transcript vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
+ACS-Transcript stays isolated from the hook code so it can work on its own and move to a standalone package later. When Core ACS is also active inside Antigravity, the hook automatically fills in the current conversation ID and lets parent sessions restrict child access with `access`.
+
+### Measured performance vs. raw logs
+
+We audited the same 214-step conversation using the same Antigravity model, setup, and prompt (three matched runs, median reported):
+
+| Metric | Native Antigravity | ACS-Transcript | Difference |
+| :--- | :---: | :---: | :---: |
+| Wall time | 332 s | 78 s (76 to 78 s) | 4.26x faster |
+| Turns | 47 | 7 | 85% fewer |
+| Delivered output | 372.9 KB | 191.5 KB (148.0 to 215.3 KB) | 49% smaller |
+| Terminal spillovers | 25 | 0 | Zero spills |
+
+Cutting the payload nearly in half leaves more room in the active context window for real work. Because `query` and `step` read the full log on disk, Antigravity can still recover exact commands, masked shell failures, and file slices that `/compact` summaries drop. Delivered output bytes are not model token counts, and results vary by task and model.
+
+For the full eight-iteration benchmark, side-by-side diagram, output budgets, and design invariants, read the [ACS-Transcript vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
 
 ### Export a conversation
 
-Ask Antigravity to export the current conversation for review or handoff. ACS-Transcript writes a local Markdown snapshot directly from the same zero-dependency CLI (no external exporter or separate runtime required) after explicit user approval, saving non-overwriting indexed files (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`, mode `0600` on POSIX) into `~/.gemini/transcripts` (auto-created with mode `0700` on first approved export) and returning only the path and step receipt so the transcript body never enters model context.
+Ask Antigravity to export the current conversation whenever you want a readable copy for review or handoff. After you approve the prompt, ACS-Transcript writes a Markdown file into `~/.gemini/transcripts` using the same zero-dependency CLI. Repeat exports increment the filename (`<convId>.md`, `<convId>-2.md`) so older snapshots stay intact, and only the output path returns to chat so the transcript text never enters model context.
 
-The default Context level (`--level 2`) includes dialogue, cleaned system messages, checkpoints, errors, and compact tool activity. Request conversation only (`--level 1`) or full recorded tool details (`--level 3`) when needed, and request recorded thinking (`--include-thinking`) separately. The exporter balances Markdown code fences and HTML comments per step, strips Antigravity host transport headers, and falls back to `logs/chunks/` when consolidated logs are absent. For external sharing, pass `--redact` and `--redact-paths` for best-effort secret and local-path redaction (ACS-Transcript also warns on stderr when potential secrets appear without `--redact`) and review the exported file before sharing. Exports come from recorded JSONL logs rather than a native database dump.
+Choose how much detail to keep:
+
+- `--level 1`: Conversation dialogue only.
+- `--level 2` (default): Dialogue, cleaned system messages, checkpoints, errors, and compact tool summaries.
+- `--level 3`: Full recorded tool arguments and outputs.
+
+Pass `--include-thinking` to include recorded reasoning, and pass `--redact --redact-paths` before sharing externally to scrub potential secrets and local paths (always review the file before sharing). Exports are built from Antigravity's recorded JSONL logs rather than a native database dump.
 
 ```bash
-# Inside Antigravity chat (pass an explicit <convId> in a standalone terminal)
+# Inside Antigravity chat (pass a conversation ID in a standalone terminal)
 agy-context transcript export current --user-export --level 2 --redact --redact-paths
 ```
 
-## Core ACS (`agy-context` + hook + RTK)
+## Core ACS
 
-Core ACS layers a lightweight `PreToolUse` hook and RTK (`>= 1.1.0`) proxy on top of Google Antigravity's native shell, file, and background-task tools during live sessions rather than replacing them. It compresses noisy test, build, lint, container, and `git` output through RTK while leaving precision inspection tools lossless, keeps large workspace file reads bounded to explicit slices, blocks shell and file mutations targeting protected hook and configuration paths, prevents background polling loops, and lets parent sessions restrict child transcript access:
+Core ACS runs a lightweight pre-tool hook alongside RTK (1.1.0 or newer) on top of Google Antigravity's built-in shell, file, and task tools. It keeps active sessions clean without replacing the tools you already use:
+
+- Compresses noisy test, build, lint, container, and `git` output through RTK while leaving inspection tools like `rg`, `git diff`, and `ls` lossless.
+- Keeps large workspace file reads bounded to explicit line slices while letting normal files (up to 800 lines and 45 KiB) pass directly.
+- Blocks accidental edits to protected hook, state, and configuration files.
+- Stops background-task polling loops with exponential backoff so agents wait for completion notifications instead of spinning.
+- Lets parent sessions limit which transcripts child subagents and `/swarm` workers can read.
 
 ![Default Antigravity session vs. Antigravity with Agy-Context-Saver](docs/assets/default-vs-context-saver.svg)
 
