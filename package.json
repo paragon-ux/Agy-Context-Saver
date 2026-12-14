@@ -1,7 +1,7 @@
 {
   "name": "agy-context-saver",
   "version": "2.3.0",
-  "description": "Cut Antigravity context bloat with RTK shell compression, bounded file reads, and a 4x-faster CLI for post-compaction step-level transcript forensics.",
+  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 4.26x faster with post-compaction recall.",
   "main": "lib/transcript-core.mjs",
   "bin": {
     "agy-context": "bin/agy-context.mjs",
