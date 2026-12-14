@@ -234,24 +234,24 @@ agy-context transcript step 12,18 --id <worker-id> --field content --head 40
 
 ## Live Audit Benchmark vs. Native Antigravity
 
-To verify the `v2.3.0` Transcript CLI design under real multi-step forensic work, we ran a matched live audit of a 214-step session (~1.4 MB raw log, 18,765 lines) using the same Antigravity reasoning model, configuration, and audit prompt in an isolated no-ACS native profile and across seven iterative CLI refinements.
+To verify the Transcript CLI design under real multi-step forensic work, we ran a matched live audit of a 214-step session (~1.4 MB raw log, 18,765 lines) using the same Antigravity reasoning model, configuration, and audit prompt in an isolated no-ACS native profile and across eight iterative CLI refinements (with three matched runs and one omitted-rule spill-safety check in Iteration 8).
 
-![Agy-Context-Saver v2.3.0 Transcript CLI benchmark vs. Native Antigravity](assets/transcript-cli-benchmark.svg)
+![Agy-Context-Saver Transcript CLI benchmark vs. Native Antigravity](assets/transcript-cli-benchmark.svg)
 
-| Metric | Native (no ACS) | Iter 1 | Iter 2 | Iter 3 | Iter 4 | Iter 5 | `v2.3.0` (Iter 6) | Iter 7 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Matched wall time | `332 s` | `205 s` | `215 s` | `238 s` | `219 s` | `187 s` | **`127 s`** (`-62%`) | `143 s` (`-57%`) |
-| Model think / tool exec | n/a | `129 s` / `76 s` | `132 s` / `83 s` | `147 s` / `91 s` | `142 s` / `77 s` | `110 s` / `76 s` | **`80 s` / `47 s`** | `83 s` / `60 s` |
-| Total turns (tool turns) | `47` | `19` (`18`) | `26` (`25`) | `23` (`22`) | `22` (`21`) | `24` (`23`) | **`15` (`14`)** (`-68%`) | `16` (`15`) (`-66%`) |
-| Total shell commands | `43` | `82` | `112` | `91` | `109` | `91` | **`65`** | `79` |
-| Delivered output bytes | `372.9 KB` | `435.7 KB` | `487.6 KB` | `373.4 KB` | `521.3 KB` | `420.7 KB` | **`320.5 KB`** (`-14%`) | `405.4 KB` |
-| Stdout spillovers | `25` | `12` | `18` | `5` | `12` | `2` | **`0`** | `0` |
-| Bare `--full` calls | n/a | `25` | `74` | `0` | `0` | `28` | **`0`** | `0` |
-| `step` calls (sliced) | `0` | `47` | `65` | `44` (`18`) | `82` (`41`) | `55` (`18`) | **`42` (`5`)** | `53` (`30`) |
-| `analyze` calls (budget rejects) | `0` | `21` (`3`) | `30` (`7`) | `32` (`5`) | `14` (`3`) | `21` (`2`) | **`14` (`1`)** | `16` (`3`) |
-| Hook denials / `jq` syntax errors | `0` / n/a | `0` / n/a | `0` / `0` | `2` / `0` | `0` / `0` | `0` / `0` | **`0` / `0`** | `0` / `0` |
+| Metric | Native (no ACS) | Iter 1 | Iter 2 | Iter 3 | Iter 4 | Iter 5 | `v2.3.0` (Iter 6) | Iter 7 | Iter 8 (`N=3` median) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Matched wall time | `332 s` | `205 s` | `215 s` | `238 s` | `219 s` | `187 s` | `127 s` (`-62%`) | `143 s` (`-57%`) | **`78 s`** (`-77%`; `76-78 s`) |
+| Model think / tool exec | n/a | `129 s` / `76 s` | `132 s` / `83 s` | `147 s` / `91 s` | `142 s` / `77 s` | `110 s` / `76 s` | `80 s` / `47 s` | `83 s` / `60 s` | **`68 s` / `10 s`** |
+| Total turns (tool turns) | `47` | `19` (`18`) | `26` (`25`) | `23` (`22`) | `22` (`21`) | `24` (`23`) | `15` (`14`) (`-68%`) | `16` (`15`) (`-66%`) | **`7` (`6`)** (`-85%`; `6-7`) |
+| Total shell commands | `43` | `82` | `112` | `91` | `109` | `91` | `65` | `79` | **`36`** (`28-41`) |
+| Delivered output bytes | `372.9 KB` | `435.7 KB` | `487.6 KB` | `373.4 KB` | `521.3 KB` | `420.7 KB` | `320.5 KB` (`-14%`) | `405.4 KB` | **`191.5 KB`** (`-49%`; `148.0-215.3 KB`) |
+| Stdout spillovers | `25` | `12` | `18` | `5` | `12` | `2` | `0` | `0` | **`0`** (`0/3`) |
+| Bare `--full` calls | n/a | `25` | `74` | `0` | `0` | `28` | `0` | `0` | **`0`** (`0/3`) |
+| `step` calls (sliced) | `0` | `47` | `65` | `44` (`18`) | `82` (`41`) | `55` (`18`) | `42` (`5`) | `53` (`30`) | **`28` (`4`)** (`22-32`) |
+| `analyze` calls (budget rejects) | `0` | `21` (`3`) | `30` (`7`) | `32` (`5`) | `14` (`3`) | `21` (`2`) | `14` (`1`) | `16` (`3`) | **`0` (`0`)** (`0/3`) |
+| Hook denials / `jq` syntax errors | `0` / n/a | `0` / n/a | `0` / `0` | `2` / `0` | `0` / `0` | `0` / `0` | `0` / `0` | `0` / `0` | **`0` / `0`** (`0/3`) |
 
-In `v2.3.0` (Iteration 6), all 13 factual audit markers from the target session appeared accurately in the final `22,438`-character report, and total elapsed time including final report synthesis was `177 s`. In Iteration 7 (post-release hardening), all factual audit markers (14 structured errors, both masked exit-zero shell errors, all 4 accepted plugins, all 7 rejected candidates, and inspected source details) appeared in a `23,922`-character report (`210 s` total elapsed time).
+In `v2.3.0` (Iteration 6), all 13 factual audit markers from the target session appeared accurately in the final `22,438`-character report, and total elapsed time including final report synthesis was `177 s`. In Iteration 7 (post-release hardening), all factual audit markers (14 structured errors, both masked exit-zero shell errors, all 4 accepted plugins, all 7 rejected candidates, and inspected source details) appeared in a `23,922`-character report (`210 s` total elapsed time). In Iteration 8, all three matched runs verified every factual audit marker (`21,781`, `21,720`, and `23,530` characters) across `76 s`, `78 s`, and `78 s` matched wall time with zero stdout spillovers, zero bare `--full` calls, zero `--field all` calls, zero hook denials, and zero budget rejections.
 
 ### What drove the progression
 
@@ -261,10 +261,11 @@ In `v2.3.0` (Iteration 6), all 13 factual audit markers from the target session 
 - Iteration 5 added match-centered `[L#]` line previews to `query "<pattern>" --summary` (compiling ACS's bounded Thompson NFA once in ~`30 ms`) and aligned `step`'s default ceiling to `9,200` bytes with line-aware `next: --line-start` cursors and greedy whole-step batch packing. Default spillovers dropped to `0`, sliced `step` calls fell from `41` to `18`, and matched wall time dropped to `187 s`.
 - Iteration 6 (`v2.3.0`) removed bare `--full` recommendations from help and clamp footers, excluded thinking blocks by default in `step --field all` and `query`, tightened plain timeline summaries (`80` content and `130` tool characters), and removed CLI argument friction (`step --start/--end <uuid>` binding and strict `read --start/--end` validation). Bare `--full` calls and spillovers both reached `0`, sliced `step` calls fell to `5`, delivered bytes dropped below native Antigravity (`320.5 KB` vs. `372.9 KB`), and matched wall time reached `127 s` (`80 s` think / `47 s` tool).
 - Iteration 7 added cross-session `list` search, `health` step-range and error-index summaries, `[prev tool]` context pointers, and `analyze` prefix-fit slice hints (`try .[:K]`). The run kept `0` spillovers, `0` bare `--full` calls, `0` hook denials, and `0` `jq` syntax errors (`143 s` matched wall time, `83 s` think / `60 s` tool), while deeper line-sliced `step` inspection (`53` calls, `30` sliced) and `14` `update_focus` status calls in the host tool catalog accompanied `405.4 KB` delivered across `79` shell commands.
+- Iteration 8 added built-in masked exit-0 error detection across `query --roles error`, `analyze`, and `health`, added background-task pass/fail counts to `health` and `[task-<N> exit <C>]` tags to `query --summary`, surfaced `(NL)` total lines and multi-`[L#]` hits in pattern summaries alongside exact `[prev tool: Step P#idx toolName (hint)]` caller pointers, auto-clamped oversized `analyze` arrays at `9,200` bytes, enforced the `9,200`-byte cap on inline `--max-chars` and direct TTY `--full`, compacted batched inline `step --field tool_calls` Markdown arrays to one JSON call per line with skipped-step size estimates, moved `upstreamTruncated` to JSON-only metadata, and updated `rules/AGENTS.md` to eliminate redundant error sweeps and duplicate step re-fetches. Across three matched runs, median wall time fell to `78 s` (`68 s` think and host gaps / `10 s` tool exec), tool turns fell to `6` (`5` to `6`), shell commands fell to `36` (`28` to `41`), delivered output fell to `191.5 KB` (`148.0 KB` to `215.3 KB`), and spillovers, crashes, `--field all` calls, and bare `--full` calls all stayed at `0`. In an additional control run with `rules/AGENTS.md` omitted, runtime CLI caps still held spillovers to `0` and `analyze` budget rejections to `0` across `12` `analyze` calls (`169 s` matched wall time, `21` turns, `75` shell commands, `361.2 KB`, and `1` blocked chained `--help` call).
 
 ### Benchmark scope and caveats
 
-This series measures one matched 214-step forensic audit with the same model, configuration, and prompt. Matched wall time spans from the first tool call through the final tool response. Delivered output bytes measure serialized command output and are not provider model token counts (billing tokens and prompt caching are separate). Iteration 7 also had `update_focus` enabled in the host tool catalog (`14` status-update calls alongside `79` shell commands). Actual time, turn, and payload differences vary by task type, session length, and model.
+This series measures one matched 214-step forensic audit with the same model, configuration, and prompt. Matched wall time spans from the first tool call through the final tool response. Delivered output bytes measure serialized command output and are not provider model token counts (billing tokens and prompt caching are separate). Iteration 7 (`14` status calls) and Iteration 8 (`5` to `6` status calls per run) had `update_focus` enabled in the host tool catalog alongside shell commands. Actual time, turn, and payload differences vary by task type, session length, server latency, and model.
 
 ---
 

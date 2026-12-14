@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 596" width="920" height="596" style="max-width:100%;height:auto" role="img" aria-labelledby="tx-bench-title tx-bench-desc">
-  <title id="tx-bench-title">Agy-Context-Saver Transcript CLI Benchmark: v2.3.0 vs. Native Antigravity</title>
-  <desc id="tx-bench-desc">Adaptive light and dark benchmark dashboard comparing Agy-Context-Saver v2.3.0 against Native Antigravity on a matched 214-step forensic audit: 127 s vs. 332 s execution time (2.61x faster), 15 vs. 47 turns (-68.1%), 320.5 KB vs. 372.9 KB delivered bytes (-14.1%), and 0 vs. 25 output spillovers, alongside a seven-iteration latency progression bar chart (with Iteration 7 completing in 143 s with 0 spillovers after follow-on CLI hardening) and key metrics.</desc>
+  <title id="tx-bench-title">Agy-Context-Saver Transcript CLI Benchmark: Iter 8 vs. Native Antigravity</title>
+  <desc id="tx-bench-desc">Adaptive light and dark benchmark dashboard comparing Agy-Context-Saver Iteration 8 (N=3 median) against Native Antigravity on a matched 214-step forensic audit: 78 s vs. 332 s execution time (4.26x faster), 7 vs. 47 turns (-85.1%), 191.5 KB vs. 372.9 KB delivered bytes (-48.6%), and 0 vs. 25 output spillovers, alongside an eight-iteration latency progression bar chart and key metrics.</desc>
   <defs>
     <linearGradient id="acsShieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#4F46E5"/>
@@ -112,12 +112,12 @@
     </g>
 
     <line x1="66" y1="21" x2="66" y2="57" stroke="var(--card-border)" stroke-width="1.25"/>
-    <text class="hdr-title" x="80" y="38">ACS Transcript CLI Benchmark: v2.3.0 vs. Native Antigravity</text>
-    <text class="hdr-sub" x="80" y="57">Matched 214-step forensic audit (same reasoning model, setup, and prompt)</text>
+    <text class="hdr-title" x="80" y="38">ACS Transcript CLI Benchmark: Iter 8 vs. Native Antigravity</text>
+    <text class="hdr-sub" x="80" y="57">Matched 214-step forensic audit (same reasoning model, setup, and prompt; Iter 8 N=3 median)</text>
 
     <!-- Right version & status pill -->
     <rect x="768" y="24" width="136" height="28" rx="14" fill="var(--purple-badge-bg)" stroke="var(--band-purple-border)" stroke-width="1"/>
-    <text class="hdr-pill" x="836" y="42">v2.3.0 | 0 spills</text>
+    <text class="hdr-pill" x="836" y="42">Iter 8 | 0 spills</text>
   </g>
 
   <!-- ROW 1: 4 KPI SUMMARY CARDS -->
@@ -132,15 +132,15 @@
       <line x1="5.5" y1="1.5" x2="9.5" y2="1.5"/>
     </g>
     <text class="kpi-title" x="50" y="102">Matched execution time</text>
-    <text class="kpi-label" x="30" y="126">ACS v2.3.0</text>
-    <text class="kpi-val-acs" x="30" y="153">127 s</text>
+    <text class="kpi-label" x="30" y="126">ACS (Iter 8)</text>
+    <text class="kpi-val-acs" x="30" y="153">78 s</text>
     <line class="divider" x1="120" y1="118" x2="120" y2="158"/>
     <text class="kpi-label" x="132" y="126">Native</text>
     <text class="kpi-val-nat" x="132" y="153">332 s</text>
     <rect x="28" y="170" width="189" height="42" rx="6" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1"/>
     <path d="M77,178 L71.5,186.5 L75.5,186.5 L73.5,193 L80.5,184 L76.2,184 Z" fill="var(--green)"/>
-    <text class="delta-main" x="85" y="189">2.61x faster</text>
-    <text class="delta-sub" x="122.5" y="205" style="fill:var(--green)">-205 s (-62%) vs. Native</text>
+    <text class="delta-main" x="85" y="189">4.26x faster</text>
+    <text class="delta-sub" x="122.5" y="205" style="fill:var(--green)">-254 s (-77%) vs. Native</text>
 
     <!-- Card 2: Total turns -->
     <rect x="241" y="78" width="213" height="146" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
@@ -152,15 +152,15 @@
       <polyline points="2.5,14 2.5,10.5 6,10.5"/>
     </g>
     <text class="kpi-title" x="275" y="102">Total turns</text>
-    <text class="kpi-label" x="255" y="126">ACS v2.3.0</text>
-    <text class="kpi-val-acs" x="255" y="153">15</text>
+    <text class="kpi-label" x="255" y="126">ACS (Iter 8)</text>
+    <text class="kpi-val-acs" x="255" y="153">7</text>
     <line class="divider" x1="345" y1="118" x2="345" y2="158"/>
     <text class="kpi-label" x="357" y="126">Native</text>
     <text class="kpi-val-nat" x="357" y="153">47</text>
     <rect x="253" y="170" width="189" height="42" rx="6" fill="var(--audit-bg)"/>
     <path d="M316,179 V189 M312.5,185.5 L316,189.5 L319.5,185.5" fill="none" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    <text class="delta-main" x="326" y="189">-68.1%</text>
-    <text class="delta-sub" x="347.5" y="205">32 fewer turns</text>
+    <text class="delta-main" x="326" y="189">-85.1%</text>
+    <text class="delta-sub" x="347.5" y="205">40 fewer turns</text>
 
     <!-- Card 3: Delivered bytes -->
     <rect x="466" y="78" width="213" height="146" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
@@ -171,15 +171,15 @@
       <path d="M2,8 C2,9.2 4.5,10.2 7.5,10.2 C10.5,10.2 13,9.2 13,8"/>
     </g>
     <text class="kpi-title" x="500" y="102">Delivered bytes</text>
-    <text class="kpi-label" x="478" y="126">ACS v2.3.0</text>
-    <text class="kpi-val-acs-sm" x="478" y="151">320.5 KB</text>
+    <text class="kpi-label" x="478" y="126">ACS (Iter 8)</text>
+    <text class="kpi-val-acs-sm" x="478" y="151">191.5 KB</text>
     <line class="divider" x1="572" y1="118" x2="572" y2="158"/>
     <text class="kpi-label" x="582" y="126">Native</text>
     <text class="kpi-val-nat-sm" x="582" y="151">372.9 KB</text>
     <rect x="478" y="170" width="189" height="42" rx="6" fill="var(--audit-bg)"/>
     <path d="M541,179 V189 M537.5,185.5 L541,189.5 L544.5,185.5" fill="none" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    <text class="delta-main" x="551" y="189">-14.1%</text>
-    <text class="delta-sub" x="572.5" y="205">-52.4 KB vs. Native</text>
+    <text class="delta-main" x="551" y="189">-48.6%</text>
+    <text class="delta-sub" x="572.5" y="205">-181.4 KB vs. Native</text>
 
     <!-- Card 4: Output spillovers -->
     <rect x="691" y="78" width="213" height="146" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
@@ -190,7 +190,7 @@
       <circle cx="7.5" cy="11.6" r="0.6" fill="var(--fg)"/>
     </g>
     <text class="kpi-title" x="725" y="102">Output spillovers</text>
-    <text class="kpi-label" x="705" y="126">ACS v2.3.0</text>
+    <text class="kpi-label" x="705" y="126">ACS (Iter 8)</text>
     <text class="kpi-val-acs" x="705" y="153">0</text>
     <line class="divider" x1="795" y1="118" x2="795" y2="158"/>
     <text class="kpi-label" x="807" y="126">Native</text>
@@ -233,44 +233,48 @@
     </g>
 
     <g id="bars">
-      <!-- Bars (width=36, gap=12, x=89..461) -->
+      <!-- Bars (width=32, gap=11, pitch=43, x=87..463) -->
       <!-- Native: 332 s (h=185.9, y=330.1) -->
-      <rect x="89" y="330.1" width="36" height="185.9" rx="3" fill="var(--bar-native)"/>
-      <text class="bar-val" x="107" y="322">332 s</text>
+      <rect x="87" y="330.1" width="32" height="185.9" rx="3" fill="var(--bar-native)"/>
+      <text class="bar-val" x="103" y="322">332 s</text>
 
       <!-- Iter 1: 205 s (h=114.8, y=401.2) -->
-      <rect x="137" y="401.2" width="36" height="114.8" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="155" y="393">205 s</text>
+      <rect x="130" y="401.2" width="32" height="114.8" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="146" y="393">205 s</text>
 
       <!-- Iter 2: 215 s (h=120.4, y=395.6) -->
-      <rect x="185" y="395.6" width="36" height="120.4" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="203" y="388">215 s</text>
+      <rect x="173" y="395.6" width="32" height="120.4" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="189" y="388">215 s</text>
 
       <!-- Iter 3: 238 s (h=133.3, y=382.7) -->
-      <rect x="233" y="382.7" width="36" height="133.3" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="251" y="375">238 s</text>
+      <rect x="216" y="382.7" width="32" height="133.3" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="232" y="375">238 s</text>
 
       <!-- Iter 4: 219 s (h=122.6, y=393.4) -->
-      <rect x="281" y="393.4" width="36" height="122.6" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="299" y="385">219 s</text>
+      <rect x="259" y="393.4" width="32" height="122.6" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="275" y="385">219 s</text>
 
       <!-- Iter 5: 187 s (h=104.7, y=411.3) -->
-      <rect x="329" y="411.3" width="36" height="104.7" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="347" y="403">187 s</text>
+      <rect x="302" y="411.3" width="32" height="104.7" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="318" y="403">187 s</text>
 
       <!-- Iter 6 (v2.3.0): 127 s (h=71.1, y=444.9) -->
-      <rect x="377" y="444.9" width="36" height="71.1" rx="3" fill="url(#acsBestBarGrad)"/>
-      <text class="bar-val" x="395" y="437" style="fill:var(--purple)">127 s</text>
+      <rect x="345" y="444.9" width="32" height="71.1" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="361" y="437">127 s</text>
 
       <!-- Iter 7: 143 s (h=80.1, y=435.9) -->
-      <rect x="425" y="435.9" width="36" height="80.1" rx="3" fill="var(--bar-iter)"/>
-      <text class="bar-val" x="443" y="428">143 s</text>
+      <rect x="388" y="435.9" width="32" height="80.1" rx="3" fill="var(--bar-iter)"/>
+      <text class="bar-val" x="404" y="428">143 s</text>
 
-      <!-- Best result callout (Iter 6) -->
-      <rect x="357" y="356" width="76" height="22" rx="5" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.2"/>
-      <text class="best-pill" x="395" y="370.5">Best result</text>
-      <path d="M395,378 V420" fill="none" stroke="var(--green)" stroke-width="1.5" stroke-linecap="round"/>
-      <polygon points="395,425 391.2,418 398.8,418" fill="var(--green)"/>
+      <!-- Iter 8 (N=3 median): 78 s (h=43.7, y=472.3) -->
+      <rect x="431" y="472.3" width="32" height="43.7" rx="3" fill="url(#acsBestBarGrad)"/>
+      <text class="bar-val" x="447" y="464" style="fill:var(--purple)">78 s</text>
+
+      <!-- Best result callout (Iter 8) -->
+      <rect x="409" y="380" width="76" height="22" rx="5" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.2"/>
+      <text class="best-pill" x="447" y="394.5">Best result</text>
+      <path d="M447,402 V449" fill="none" stroke="var(--green)" stroke-width="1.5" stroke-linecap="round"/>
+      <polygon points="447,454 443.2,447 450.8,447" fill="var(--green)"/>
     </g>
 
     <!-- Axes & tick marks -->
@@ -279,19 +283,20 @@
 
     <!-- X-axis labels -->
     <g class="axis-label" text-anchor="middle">
-      <text x="107" y="537">Native</text>
-      <text x="155" y="537">Iter 1</text>
-      <text x="203" y="537">Iter 2</text>
-      <text x="251" y="537">Iter 3</text>
-      <text x="299" y="537">Iter 4</text>
-      <text x="347" y="537">Iter 5</text>
-      <text x="443" y="537">Iter 7</text>
+      <text x="103" y="537">Native</text>
+      <text x="146" y="537">Iter 1</text>
+      <text x="189" y="537">Iter 2</text>
+      <text x="232" y="537">Iter 3</text>
+      <text x="275" y="537">Iter 4</text>
+      <text x="318" y="537">Iter 5</text>
+      <text x="361" y="537">Iter 6</text>
+      <text x="404" y="537">Iter 7</text>
     </g>
-    <rect x="370" y="523" width="50" height="20" rx="5" fill="var(--green-badge-bg)"/>
-    <text class="best-pill" x="395" y="536.5">v2.3.0</text>
+    <rect x="424" y="523" width="46" height="20" rx="5" fill="var(--green-badge-bg)"/>
+    <text class="best-pill" x="447" y="536.5">Iter 8</text>
   </g>
 
-  <!-- ROW 2 TOP-RIGHT: SELECTED V2.3.0 METRICS -->
+  <!-- ROW 2 TOP-RIGHT: SELECTED ITER 8 METRICS -->
   <g id="metrics-panel">
     <rect x="506" y="238" width="398" height="176" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.25"/>
     <!-- Layers icon -->
@@ -300,7 +305,7 @@
       <polyline points="1,8.5 7.5,12 14,8.5"/>
       <polyline points="1,12 7.5,15.5 14,12"/>
     </g>
-    <text class="panel-title" x="541" y="266">Selected v2.3.0 metrics</text>
+    <text class="panel-title" x="541" y="266">Selected Iter 8 metrics (N=3 median)</text>
 
     <!-- Grid dividers -->
     <line class="divider" x1="520" y1="342" x2="890" y2="342"/>
@@ -313,10 +318,10 @@
 
     <!-- Row 1 metrics -->
     <text class="metric-lbl" x="522" y="296">Tool turns</text>
-    <text class="metric-val" x="522" y="325">14</text>
+    <text class="metric-val" x="522" y="325">6</text>
 
     <text class="metric-lbl" x="610" y="296">Shell commands</text>
-    <text class="metric-val" x="610" y="325">65</text>
+    <text class="metric-val" x="610" y="325">36</text>
 
     <text class="metric-lbl" x="708" y="296">Bare --full</text>
     <text class="metric-val" x="708" y="325">0</text>
@@ -326,16 +331,16 @@
 
     <!-- Row 2 metrics -->
     <text class="metric-lbl" x="522" y="366">analyze / rej.</text>
-    <text class="metric-val" x="522" y="395">14 / 1</text>
+    <text class="metric-val" x="522" y="395">0 / 0</text>
 
     <text class="metric-lbl" x="610" y="366">step (sliced)</text>
-    <text class="metric-val" x="610" y="395">42 <tspan class="metric-unit">(5)</tspan></text>
+    <text class="metric-val" x="610" y="395">28 <tspan class="metric-unit">(4)</tspan></text>
 
     <text class="metric-lbl" x="708" y="366">query / read</text>
-    <text class="metric-val" x="708" y="395">6 / 0</text>
+    <text class="metric-val" x="708" y="395">7 / 0</text>
 
     <text class="metric-lbl" x="794" y="366">Final report</text>
-    <text class="metric-val" x="794" y="395">22,438 <tspan class="metric-unit">chars</tspan></text>
+    <text class="metric-val" x="794" y="395">21,781 <tspan class="metric-unit">chars</tspan></text>
   </g>
 
   <!-- ROW 2 BOTTOM-RIGHT: KEY TAKEAWAYS (ACS Purple Band) -->
@@ -350,15 +355,15 @@
     <text class="panel-title" x="541" y="454" style="fill:var(--purple)">Key takeaways</text>
 
     <circle cx="526" cy="477" r="3" fill="var(--purple)"/>
-    <text class="takeaway" x="538" y="481">Zero spills, zero bare --full calls, and zero hook denials.</text>
+    <text class="takeaway" x="538" y="481">Zero spills, bare --full calls, or hook denials (3/3 runs).</text>
 
     <circle cx="526" cy="504" r="3" fill="var(--purple)"/>
-    <text class="takeaway" x="538" y="508">Line-aware 9.2 KB step cursors cut sliced calls from 41 to 5.</text>
+    <text class="takeaway" x="538" y="508">Health masked-error and task counts cut blind error sweeps.</text>
 
     <circle cx="526" cy="531" r="3" fill="var(--purple)"/>
-    <text class="takeaway" x="538" y="535">Tighter 80c/130c summaries cut the 214-step overview to 3 pages.</text>
+    <text class="takeaway" x="538" y="535">Compact batched tool calls cut shell commands from 79 to 36.</text>
   </g>
 
   <!-- FOOTER -->
-  <text class="foot-note" x="16" y="582">Matched 214-step forensic audit (same model, setup, and prompt). Delivered output bytes are not model token counts.</text>
+  <text class="foot-note" x="16" y="582">Matched 214-step forensic audit (Iter 8 N=3 median; same model and prompt). Delivered bytes are not token counts.</text>
 </svg>

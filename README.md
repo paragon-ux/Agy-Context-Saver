@@ -36,9 +36,9 @@ Google Antigravity stores conversation history as raw JSON Lines files on disk w
 
 ![Native Antigravity logs vs. agy-context Transcript CLI](docs/assets/transcript-cli-vs-native.svg)
 
-In a matched live 214-step session audit (same Antigravity model, setup, and prompt), `agy-context transcript` completed in `127 s` matched wall time across `15` turns with `0` stdout spillovers and `320.5 KB` delivered, compared to `332 s` across `47` turns with `25` spillovers and `372.9 KB` delivered in native Antigravity without ACS (`62%` faster wall time, `68%` fewer turns, and `14%` fewer delivered bytes). Delivered output bytes are not model token counts, and results vary by task and model.
+In a matched live 214-step session audit (same Antigravity model, setup, and prompt; `N=3` median for the current iteration), `agy-context transcript` completed in `78 s` matched wall time (`76 s` to `78 s` across three runs) across `7` turns with `0` stdout spillovers and `191.5 KB` delivered (`148.0 KB` to `215.3 KB`), compared to `332 s` across `47` turns with `25` spillovers and `372.9 KB` delivered in native Antigravity without ACS (`77%` faster wall time, `85%` fewer turns, and `49%` fewer delivered bytes). Delivered output bytes are not model token counts, and results vary by task and model.
 
-For subcommand workflows, the seven-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
+For subcommand workflows, the eight-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
 
 ### Export a conversation
 
