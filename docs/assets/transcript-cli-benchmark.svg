@@ -355,13 +355,13 @@
     <text class="panel-title" x="541" y="454" style="fill:var(--purple)">Key takeaways</text>
 
     <circle cx="526" cy="477" r="3" fill="var(--purple)"/>
-    <text class="takeaway" x="538" y="481">Zero spills, bare --full calls, or hook denials (3/3 runs).</text>
+    <text class="takeaway" x="538" y="481">Zero spills, bare --full, or denials (even without rules).</text>
 
     <circle cx="526" cy="504" r="3" fill="var(--purple)"/>
-    <text class="takeaway" x="538" y="508">Health masked-error and task counts cut blind error sweeps.</text>
+    <text class="takeaway" x="538" y="508">49% smaller payload leaves more active context for real work.</text>
 
     <circle cx="526" cy="531" r="3" fill="var(--purple)"/>
-    <text class="takeaway" x="538" y="535">Compact batched tool calls cut shell commands from 79 to 36.</text>
+    <text class="takeaway" x="538" y="535">Exact step-level error and slice recall survives /compact.</text>
   </g>
 
   <!-- FOOTER -->

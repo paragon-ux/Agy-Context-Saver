@@ -6,9 +6,9 @@
 [![CI](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/ci-matrix.yml/badge.svg)](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/ci-matrix.yml)
 [![CodeQL](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql)
 
-![Agy-Context-Saver and RTK execution topology](assets/architecture-overview.svg)
+Agy-Context-Saver is a PreToolUse execution hook and local transcript CLI for Google Antigravity on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). It pairs RTK (1.1.0 or newer) shell compression, bounded file reads, and background-task backoff with `agy-context transcript`, a local CLI that inspects Antigravity logs 4.26x faster with 85% fewer turns, 49% less context payload, and zero stdout spillovers while keeping exact step-level recall intact even after `/compact`.
 
-Agy-Context-Saver is a PreToolUse execution hook and transcript CLI for Google Antigravity on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). Paired with RTK (1.1.0 or newer), a CLI proxy that compresses noisy shell and test output, it shrinks command logs, keeps workspace file reads bounded, stops background-task polling loops, and lets parent sessions govern child subagent and swarm transcript access.
+![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](docs/assets/transcript-cli-benchmark.svg)
 
 ## Quickstart
 
@@ -24,21 +24,15 @@ npx --package=agy-context-saver agy-context status
 
 Reload Antigravity Desktop IDE or start a new session after setup or uninstall finishes so hook registrations activate or clear from memory cleanly. Disabling `agy-context-saver` in Antigravity Customizations (or via `agy plugin disable agy-context-saver`) also pauses the `PreToolUse` hook automatically. For shell PATH configuration, local checkout setup, v1.x upgrades, and clean uninstallation, see the [Installation and setup guide](https://paragon-ux.github.io/Agy-Context-Saver/installation/).
 
-## How Agy-Context-Saver guards a default session
-
-Agy-Context-Saver layers a lightweight pre-tool hook on top of Google Antigravity's native shell, file, and background-task tools rather than replacing them. It compresses noisy terminal output through RTK, keeps workspace file reads focused, blocks shell and file mutations targeting protected hook and configuration paths, prevents background polling loops, and lets parent sessions control child transcript access:
-
-![Default Antigravity session vs. Antigravity with Agy-Context-Saver](docs/assets/default-vs-context-saver.svg)
-
 ## Transcript CLI vs. native Antigravity
 
-Google Antigravity stores conversation history as raw JSON Lines files on disk without a dedicated transcript tool. Rather than locating session IDs by hand, opening multi-megabyte logs directly, or matching cut-off outputs across a second file, `agy-context transcript` discovers sessions and child worker teams automatically, searches transcripts with match-centered `[L#]` line summaries (`query --summary`), runs bounded local `jq` counts and joins (`analyze`), reads step fields safely within a `9,200`-byte inline ceiling (`step`), checks session and team health (`health`), and lets parent sessions govern child access or export readable snapshots:
+Google Antigravity stores conversation history as raw JSON Lines files on disk without a dedicated transcript tool. Inspecting those logs by hand means locating session IDs across separate folders, matching cut-off outputs between compact and full logs, and risking `~10 KiB` stdout spillovers.
 
-![Native Antigravity logs vs. agy-context Transcript CLI](docs/assets/transcript-cli-vs-native.svg)
+`agy-context transcript` reads those same local logs within a `9,200`-byte inline ceiling: discovering sessions and child worker teams (`list`), checking turns, errors, masked exit-0 failures, and background-task counts (`health`), searching both content and `tool_calls` with match-centered `[L#]` line summaries (`query --summary`), running bounded local `jq` counts and joins (`analyze`), extracting exact fields or line slices (`step`), governing child access (`access`), and exporting readable local Markdown snapshots (`export --user-export`).
 
-In a matched live 214-step session audit (same Antigravity model, setup, and prompt; `N=3` median for the current iteration), `agy-context transcript` completed in `78 s` matched wall time (`76 s` to `78 s` across three runs) across `7` turns with `0` stdout spillovers and `191.5 KB` delivered (`148.0 KB` to `215.3 KB`), compared to `332 s` across `47` turns with `25` spillovers and `372.9 KB` delivered in native Antigravity without ACS (`77%` faster wall time, `85%` fewer turns, and `49%` fewer delivered bytes). Delivered output bytes are not model token counts, and results vary by task and model.
+In a matched live 214-step session audit (same Antigravity model, setup, and prompt; `N=3` median), `agy-context transcript` finished in `78 s` (`76 s` to `78 s`) across `7` turns with `0` stdout spillovers and `191.5 KB` delivered (`148.0 KB` to `215.3 KB`), compared to `332 s` across `47` turns with `25` spillovers and `372.9 KB` delivered in native Antigravity (`4.26x` faster wall time, `85%` fewer turns, and `49%` less delivered context). Cutting the payload nearly in half keeps the active context window free for ongoing work while letting agents recover exact pre-compaction commands, masked failures, and file slices that `/compact` summaries drop. Delivered output bytes are not model token counts, and results vary by task and model.
 
-For subcommand workflows, the eight-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
+For the side-by-side comparison diagram, eight-iteration benchmark breakdown, output budgets, and locked architecture invariants, see the [Transcript CLI vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
 
 ### Export a conversation
 
@@ -50,6 +44,12 @@ The default Context level (`--level 2`) includes dialogue, cleaned system messag
 # Inside Antigravity chat (pass an explicit <convId> in a standalone terminal)
 agy-context transcript export current --user-export --level 2 --redact --redact-paths
 ```
+
+## How Agy-Context-Saver guards a default session
+
+Agy-Context-Saver layers a lightweight pre-tool hook on top of Google Antigravity's native shell, file, and background-task tools rather than replacing them. It compresses noisy terminal output through RTK, keeps workspace file reads focused, blocks shell and file mutations targeting protected hook and configuration paths, prevents background polling loops, and lets parent sessions control child transcript access:
+
+![Default Antigravity session vs. Antigravity with Agy-Context-Saver](docs/assets/default-vs-context-saver.svg)
 
 ## Documentation
 
