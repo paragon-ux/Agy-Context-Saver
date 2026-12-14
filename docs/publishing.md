@@ -85,7 +85,7 @@ Validates Markdown links, navigation entries, and SVG assets.
 
 ## Tagging & Publishing (`release-tag.yml`)
 
-Pushing a `v*` tag triggers `.github/workflows/release-tag.yml`, which runs the verification matrix across Linux, macOS, and Windows (Node 22 and 24), creates the GitHub Release, and publishes to npm via OIDC Trusted Publishing (`npm publish --access public --provenance`):
+Pushing a `v*` tag triggers `.github/workflows/release-tag.yml`, which runs the verification matrix across Linux, macOS, and Windows (Node 22 and 24), creates the GitHub Release, and publishes to npm via OIDC Trusted Publishing (`npm publish --access public --provenance`). If the workflow creates the GitHub Release via `--generate-notes`, update the release body (`gh release edit vX.Y.Z --notes-file ...`) with plain-English user-facing notes matching `CHANGELOG.md` instead of leaving raw commit titles:
 
 ```bash
 git commit -m "chore(release): v2.3.0"

@@ -9,6 +9,7 @@
 - **Node.js**: Version 22.0.0 or later (`>=22` required; tested on Node 22 and 24 across Windows, macOS, and Linux).
 - **Google Antigravity**: Antigravity 2.0+ (Windows, macOS, or Linux).
 - **RTK (`>= 1.1.0`)**: Either pre-installed on `PATH` (`brew install rtk`, `cargo install --locked rtk`, or the official install script) or automatically downloaded into `bin/` during `agy-context setup` and verified against pinned `rtk v1.1.0` SHA-256 release checksums (on Windows ARM64, install `rtk` manually or pass `--allow-degraded`; see [RTK Support Matrix](RTK-SUPPORT-MATRIX.md)).
+- **Optional `jq` (`1.7` or `1.8`, for `agy-context transcript analyze` only)**: Must live in a trusted system path (`/usr/bin/jq`, `/usr/local/bin/jq`, `/opt/homebrew/bin/jq`, or `/opt/local/bin/jq` with non-group/world-writable ancestor directories on POSIX; `%ProgramFiles%\jq\jq.exe` or `%ProgramFiles%\jq.exe` on Windows; user `PATH` shims are ignored; see [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze)).
 
 ---
 
@@ -76,8 +77,8 @@ npx --package=agy-context-saver agy-context status
 npx --package=agy-context-saver agy-context uninstall
 ```
 
-> [!NOTE]
-> **RTK Default Configuration Notice**: To protect agent context and prevent shell command corruption, `Agy-Context-Saver` sets `suppress_hook_warning = true` in RTK's user configuration (`%APPDATA%\rtk\config.toml` on Windows, `~/Library/Application Support/rtk/config.toml` on macOS, or `~/.config/rtk/config.toml` on Linux). This silences upstream promotional banners while preserving all existing user settings. See [RTK Support Matrix](RTK-SUPPORT-MATRIX.md) for full details.
+!!! note "RTK Default Configuration Notice"
+    To protect agent context and prevent shell command corruption, `Agy-Context-Saver` sets `suppress_hook_warning = true` in RTK's user configuration (`%APPDATA%\rtk\config.toml` on Windows, `~/Library/Application Support/rtk/config.toml` on macOS, or `~/.config/rtk/config.toml` on Linux). This silences upstream promotional banners while preserving all existing user settings. See [RTK Support Matrix](RTK-SUPPORT-MATRIX.md) for full details.
 
 ### Option 2: Local Repository Setup
 
@@ -157,8 +158,8 @@ npx --package=agy-context-saver agy-context uninstall
 npx --package=agy-context-saver agy-context uninstall --restore-backups
 ```
 
-> [!IMPORTANT]
-> **Reload Antigravity after `uninstall`:** After `agy-context uninstall` finishes, reload Antigravity Desktop IDE or start a new session so cached in-memory `PreToolUse` hook registrations clear cleanly before running further tool calls.
+!!! important "Reload Antigravity after `uninstall`"
+    After `agy-context uninstall` finishes, reload Antigravity Desktop IDE or start a new session so cached in-memory `PreToolUse` hook registrations clear cleanly before running further tool calls.
 
 Uninstall removes the global `agy-context-saver` hook entry, plugin link, CLI shims, and hook state directory, and automatically cleans up any legacy `~/.gemini/config/scripts/execution-guard-hook.mjs` mirror or legacy managed Windows `~/.gemini/config/node.cmd` wrapper (restoring `node.cmd.bak` if present). When `--restore-backups` (or `agy-context restore-backups`) is run, namespaced backups (`hooks.json.agy-context-saver.bak`, `mcp_config.json.agy-context-saver.bak`) are validated as JSON objects and key-merge restored without clobbering other installed plugins' hooks or MCP servers.
 

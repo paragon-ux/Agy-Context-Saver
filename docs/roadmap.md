@@ -20,7 +20,7 @@
 
 1. **RTK `>= 1.1.0` delegation and bounded file slices:**
    - Delegated shell command rewriting to `rtk hook antigravity`, reverting lossy implicit `wc`/`ls`/`diff` rewrites and falling back to `rtk grep` when host `rg` is absent.
-   - Enforced bounded `read_file` slices (`<= 150` lines, or full-file reads `<= 800` lines and `<= 45 KiB`) paired with `rtk grep`, `rtk find`, and `rtk ls`, while routing step spillovers and completed task logs to `rtk read`.
+   - Enforced bounded `read_file` slices (`<= 150` lines, or full-file reads `<= 800` lines and `<= 45 KiB`) paired with `rtk grep`, `rtk find`, and `rtk ls`, while routing step spillovers and completed task logs to `rtk read` (raised to unified `800`-line slices with native workspace discovery unblocked in `v2.1.2`/`v2.2.0`).
 2. **CLI-first transcript engine (`bin/agy-context.mjs`, `lib/transcript-core.mjs`):**
    - Retired default MCP registration so idle sessions pay zero tool-schema token overhead.
    - Shipped `agy-context transcript` subcommands and aliases (`read`, `query` + `grep`/`search`/`find`/`tools`/`outline`/`summary`, `step` with multi-step ranges `N,M`, `N-M`, `N..M` and `--head`/`--tail`/`--full`, `health` + `stats`/`info`, `list` + `ls`, `access` + `policy`) plus `--field` projection, expanded with `list --parent <uuid> --lineage` and sanitized `export --sanitized` (`dump`).

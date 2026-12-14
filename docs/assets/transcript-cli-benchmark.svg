@@ -258,7 +258,7 @@
       <rect x="302" y="411.3" width="32" height="104.7" rx="3" fill="var(--bar-iter)"/>
       <text class="bar-val" x="318" y="403">187 s</text>
 
-      <!-- Iter 6 (v2.3.0): 127 s (h=71.1, y=444.9) -->
+      <!-- Iter 6: 127 s (h=71.1, y=444.9) -->
       <rect x="345" y="444.9" width="32" height="71.1" rx="3" fill="var(--bar-iter)"/>
       <text class="bar-val" x="361" y="437">127 s</text>
 
@@ -266,7 +266,7 @@
       <rect x="388" y="435.9" width="32" height="80.1" rx="3" fill="var(--bar-iter)"/>
       <text class="bar-val" x="404" y="428">143 s</text>
 
-      <!-- Iter 8 (N=3 median): 78 s (h=43.7, y=472.3) -->
+      <!-- Iter 8 (v2.3.0, N=3 median): 78 s (h=43.7, y=472.3) -->
       <rect x="431" y="472.3" width="32" height="43.7" rx="3" fill="url(#acsBestBarGrad)"/>
       <text class="bar-val" x="447" y="464" style="fill:var(--purple)">78 s</text>
 
@@ -355,7 +355,7 @@
     <text class="panel-title" x="541" y="454" style="fill:var(--purple)">Key takeaways</text>
 
     <circle cx="526" cy="477" r="3" fill="var(--purple)"/>
-    <text class="takeaway" x="538" y="481">Zero spills, bare --full, or denials (even without rules).</text>
+    <text class="takeaway" x="538" y="481">Zero spills, bare --full, or denials (0 spills even without rules).</text>
 
     <circle cx="526" cy="504" r="3" fill="var(--purple)"/>
     <text class="takeaway" x="538" y="508">49% smaller payload leaves more active context for real work.</text>
