@@ -33,14 +33,14 @@ Reload Antigravity Desktop IDE or start a new session after setup or uninstall s
 
 Google Antigravity saves conversation history as raw JSON Lines files on disk without a built-in search or inspection tool. Reading those files directly means hunting for session IDs across separate folders, piecing together truncated outputs by hand, and triggering ~10 KB terminal spillovers.
 
-ACS-Transcript reads those local logs directly and keeps every default response under 9.2 KB so output never spills:
+ACS-Transcript reads Antigravity's recorded JSONL logs directly and keeps every default response under 9.2 KB so output never spills (for host-internal SQLite diagnostics such as API quota errors or pre-fork rows, Core ACS guards read-only native database fallback separately):
 
 | Command | What it does |
 | :--- | :--- |
-| `list` | Finds recent sessions and traces child subagent or `/swarm` teams. |
+| `list` | Finds recent sessions by text or ID prefix and traces child subagent or `/swarm` teams. |
 | `health` | Summarizes turn counts, errors, silent shell failures, and background tasks. |
 | `query` | Searches conversation text and tool calls, pointing to exact matching lines. |
-| `step` | Pulls full pre-compaction commands, tool outputs, or targeted line slices. |
+| `step` | Pulls full pre-compaction commands, individual tool calls (`494#7`), outputs, or targeted line slices. |
 | `analyze` | Runs bounded local `jq` filters for structured counts and cross-step joins. |
 | `export` | Writes readable local Markdown snapshots or redacted summary indexes. |
 
@@ -84,7 +84,7 @@ Core ACS runs a lightweight pre-tool hook alongside RTK (1.1.0 or newer) on top 
 
 - Compresses noisy test, build, lint, container, and `git` output through RTK while leaving inspection tools like `rg`, `git diff`, and `ls` lossless.
 - Keeps large workspace file reads bounded to explicit line slices while letting normal files (up to 800 lines and 45 KiB) pass directly.
-- Blocks accidental edits to protected hook, state, and configuration files.
+- Blocks accidental edits to protected hook, state, conversation database, and configuration files, and gates read-only native SQLite database diagnostics behind user confirmation or explicit parent authorization.
 - Stops background-task polling loops with exponential backoff so agents wait for completion notifications instead of spinning.
 - Lets parent sessions limit which transcripts child subagents and `/swarm` workers can read.
 

@@ -122,13 +122,14 @@ const SUBCOMMAND_HELP = {
     body: [
       "  read [id]            Recent turns (--last-turns, --offset, --limit; 9.2 KB inline default)",
       "  query [pat] [id]     Search/timeline (--summary gives (NL) + [L#] matches, --roles, --start/--end)",
-      "  step <N|N..M> [id]   9.2 KB inline step (full log; --field content|tool_calls|tool_args:<Key>|all,",
-      "                       --head/--tail/--line-start/--line-end; omit bare --full)",
+      "  step <N|N#C|N..M>    9.2 KB inline step (full log; --field content|tool_calls|tool_args:<Key>|all,",
+      "                       --call <C>, --head/--tail/--line-start/--line-end; omit bare --full)",
       "  analyze <id>         Local jq counts/joins (--jq/--jq64; array >9.2 KB clamps to .[K:], no pipes)",
-      "                       keys: fileOrdinal,step_index,type,status,created_at,content,tool_calls,",
-      "                       truncated_fields,upstreamTruncated,detectedError,maskedError",
+      "                       keys: fileOrdinal,step_index,type,status,created_at,model,exit_code,",
+      "                       input_tokens,output_tokens,cache_read_tokens,content,tool_calls,",
+      "                       truncated_fields,upstreamTruncated,hookRewritten,detectedError,maskedError",
       "  health [id]          Turns, range, checkpoints, errors/masked/tasks, size, RTK, polling (stats, info)",
-      "  list [pat]           Search/list sessions (--top-level, --query, --has-children, --lineage)",
+      "  list [pat]           Search/list sessions (--id-prefix, --top-level, --query, --lineage)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
     ],
@@ -182,9 +183,10 @@ const SUBCOMMAND_HELP = {
   },
   step: {
     title: "transcript step",
-    usage: "agy-context transcript step [<N|N,M|N-M|N..M>] [<id>] [options]",
+    usage: "agy-context transcript step [<N|N#C|N,M|N-M|N..M>] [<id>] [options]",
     body: [
-      "  --step <spec>          Step index, comma list (2,8,14), or range (2-10 / 2..10)",
+      "  --step <spec>          Step index, step#call (494#7), comma list (2,8,14), or range (2-10 / 2..10)",
+      "  --call <N>             0-indexed tool call inside step (default --field tool_args; same as N#C)",
       "  --start <N> / --end <N> Inclusive step range when --step is omitted",
       "  --id <uuid>            Conversation UUID (or positional #2)",
       "  --field <spec>         content|thinking|tool_calls|tool_args|tool_args:<Key>|all (verbose)",
@@ -212,8 +214,9 @@ const SUBCOMMAND_HELP = {
       "  Scalars/single huge items/>64 KiB reject; no pipes, redirects, --out, or \\(...) (use +/tostring).",
       "  Perf: jq recompiles regexes per call; filter records before split(\"\\n\")[] | test(...), or use query.",
       "  Records: fileOrdinal (0-based), step_index (nullable/dup), status, type (USER_INPUT|PLANNER_RESPONSE|",
-      "    GENERIC|SYSTEM_MESSAGE); optional (source, created_at, content, tool_calls, truncated_fields,",
-      "    upstreamTruncated, detectedError, maskedError) may be absent/null (guard // [] or // \"\" or ?).",
+      "    GENERIC|SYSTEM_MESSAGE); optional (source, created_at, model, input_tokens, output_tokens,",
+      "    cache_read_tokens, exit_code, content, tool_calls, truncated_fields, upstreamTruncated,",
+      "    hookRewritten, detectedError, maskedError) may be absent/null (guard // [] or // \"\" or ?).",
       "  JSON: {source, records, incompleteTrailingRecordOmitted, results[, clamped, shownItems, totalItems,",
       "    next]}; append '| .[K:]' to continue clamped array results."
     ],
@@ -244,6 +247,7 @@ const SUBCOMMAND_HELP = {
     usage: "agy-context transcript list [<pattern>] [options]",
     body: [
       "  --query <regex>        Search conversations by phrase/regex (or pass as positional #1)",
+      "  --id-prefix <hex>      Filter conversations whose ID starts with <hex> (directory lookup)",
       "  --opening              With --query, match only each session's opening prompt/task brief",
       "  --kind <kind>          Filter session kind: top-level | subagent | swarm | all",
       "  --top-level            Shorthand for --kind top-level (top-level user sessions only)",
@@ -367,8 +371,11 @@ function parseFlags(argv, spec) {
   const opts = {};
   const positional = [];
 
+  let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
+    if (afterDoubleDash) { positional.push(token); continue; }
+    if (token === "--") { afterDoubleDash = true; continue; }
     if (!token.startsWith("-") || token === "-") { positional.push(token); continue; }
     if (token === "-h") { opts.help = true; continue; }
     if (token === "-v") { opts.version = true; continue; }
@@ -516,7 +523,7 @@ function serializeBoundedJsonPayload(payload, maxBytes, { readPageSize, summaryS
 
     const computeCursor = (retained, count) => {
       if (isBatch) {
-        const pending = entries.slice(count || 1).map((entry) => entry.stepIndex);
+        const pending = entries.slice(count || 1).map((entry) => (Array.isArray(entry.callIndices) && entry.callIndices.length ? entry.callIndices.map((c) => `${entry.stepIndex}#${c}`).join(",") : entry.stepIndex));
         if (payload.nextCursor) pending.push(payload.nextCursor.step);
         return pending.length ? { step: pending.join(",") } : undefined;
       }
@@ -907,13 +914,14 @@ const TRANSCRIPT_HANDLERS = {
   async step(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
       booleans: ["json", "full", "include-thinking"],
-      values: ["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]
+      values: ["id", "step", "call", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]
     });
     if (opts.step === undefined && opts.start === undefined && opts.end === undefined && positional.length >= 1) opts.step = positional.shift();
     if (opts.id === undefined && positional.length >= 1) opts.id = positional.shift();
     pendingErrorGrantContext = { subcommand: sub, targetConvId: opts.id || null };
     assertNoExtraPositionals(sub, positional);
     const { startStep, endStep } = parseStepRange(opts);
+    const callIndex = parseNonNegInt(opts.call, "call");
     const tailLines = parsePositiveInt(opts["tail-lines"] ?? opts.tail, "tail");
     const headLines = parsePositiveInt(opts["head-lines"] ?? opts.head, "head");
     const lineStart = parsePositiveInt(opts["line-start"], "line-start");
@@ -922,10 +930,11 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error(`Invalid line slice '--line-start ${lineStart} --line-end ${lineEnd}': '--line-end' must be >= '--line-start'.`);
     }
     if (opts.step === undefined && startStep === undefined && endStep === undefined) {
-      throw new Error("Missing required flag '--step <N|N,M|N-M>' (or '--start N --end M') for 'transcript step'.");
+      throw new Error("Missing required flag '--step <N|N#C|N,M|N-M>' (or '--start N --end M') for 'transcript step'.");
     }
     const { explicitFile, rawOut, safeOutPath, allowDeep, isFull, effectiveMaxChars } = parseOutputOptions(opts);
-    const effectiveField = String(opts.field || "all").trim() || "all";
+    const hasCallSelector = callIndex !== undefined || String(opts.step || "").includes("#");
+    const effectiveField = String(opts.field || (hasCallSelector ? "tool_args" : "all")).trim() || (hasCallSelector ? "tool_args" : "all");
     const hasLineSlice = [headLines, tailLines, lineStart, lineEnd].some((n) => n !== undefined);
     const isTextualField = ["content", "thinking"].includes(effectiveField) ||
       (effectiveField.startsWith("tool_args:") && effectiveField.slice("tool_args:".length).trim() !== "");
@@ -937,7 +946,7 @@ const TRANSCRIPT_HANDLERS = {
     }
     pendingErrorGrantContext = null;
     const res = await getStepDetail({
-      conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
+      conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, callIndex, startStep, endStep,
       field: effectiveField, headLines, tailLines, lineStart, lineEnd, slicedJson: Boolean(opts.json && hasLineSlice),
       full: isFull, includeThinking: Boolean(opts["include-thinking"]), maxOutputChars: effectiveMaxChars, allowExternalPaths: false
     });
@@ -1004,7 +1013,7 @@ const TRANSCRIPT_HANDLERS = {
   async list(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
       booleans: ["json", "lineage", "top-level", "has-children", "opening", "preview"],
-      values: ["limit", "parent", "query", "kind"]
+      values: ["limit", "parent", "query", "kind", "id-prefix"]
     });
     if (opts.lineage && opts.parent === undefined && opts.query === undefined && positional.length === 1 && STRICT_UUID_RE.test(positional[0])) {
       emitError("Ambiguous UUID with '--lineage'. Use '--parent <uuid> --lineage' for child sessions or '--query <uuid> --lineage' to search for UUID text.", Boolean(opts.json));
@@ -1013,6 +1022,9 @@ const TRANSCRIPT_HANDLERS = {
     assertNoExtraPositionals(sub, positional);
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
+    }
+    if (opts["id-prefix"] !== undefined && !String(opts["id-prefix"]).trim()) {
+      throw new Error("Flag '--id-prefix' must be a non-empty conversation ID prefix.");
     }
     if (opts["top-level"] && opts.kind && String(opts.kind).trim().toLowerCase() !== "top-level") {
       throw new Error(`Conflicting flags: '--top-level' cannot be combined with '--kind ${opts.kind}'.`);
@@ -1025,13 +1037,14 @@ const TRANSCRIPT_HANDLERS = {
     const limit = parsePositiveInt(opts.limit, "limit") ?? (opts.parent !== undefined ? 50 : 10);
     pendingErrorGrantContext = null;
     const wantJsonPreview = Boolean(opts.preview);
-    const wantMarkdownPreview = Boolean(opts.preview || opts.lineage || opts.parent || opts.query || effectiveKind || opts["has-children"]);
+    const wantMarkdownPreview = Boolean(opts.preview || opts.lineage || opts.parent || opts.query || effectiveKind || opts["has-children"] || opts["id-prefix"]);
     const listed = listTranscriptConversations({
       limit,
       parentId: opts.parent,
       includeLineage: Boolean(opts.lineage),
       query: opts.query,
       kind,
+      idPrefix: opts["id-prefix"],
       hasChildren: Boolean(opts["has-children"]),
       openingOnly: Boolean(opts.opening),
       includePreview: opts.json ? wantJsonPreview : wantMarkdownPreview
@@ -1042,7 +1055,7 @@ const TRANSCRIPT_HANDLERS = {
       console.log(JSON.stringify(payload));
       return;
     }
-    const hasExtendedFilter = Boolean(listed.query || listed.kindFilter || listed.hasChildrenFilter);
+    const hasExtendedFilter = Boolean(listed.query || listed.kindFilter || listed.hasChildrenFilter || listed.idPrefixFilter);
     const scanCaveats = collectListScanCaveats(listed);
     const dirLabel = listed.brainDirs.length === 1 ? listed.brainDirs[0] : listed.brainDirs.join(", ");
     const queryLabel = listed.query && Buffer.byteLength(listed.query, "utf8") > 80
@@ -1051,6 +1064,7 @@ const TRANSCRIPT_HANDLERS = {
     const filters = [
       listed.parentFilter && `parent: ${listed.parentFilter}`,
       listed.kindFilter && `kind: ${listed.kindFilter}`,
+      listed.idPrefixFilter && `id-prefix: ${listed.idPrefixFilter}`,
       listed.hasChildrenFilter && "has-children",
       queryLabel && `query: "${queryLabel}"${listed.openingOnly ? " (opening)" : ""}`
     ].filter(Boolean);

@@ -449,6 +449,106 @@ export function hasCodeInterpreterUserExportMutation(text, cwd = "", { includeRe
   return Boolean(includeReads && (targetsGeminiAnc || targetsCwdGemini || (cwdReal && cwdReal === geminiReal)) && /\b(?:walk|rglob|glob|iglob|readdir|readdirSync|readDir|readDirSync|listdir|scandir|opendir|recursive|Get-ChildItem)\b/i.test(text));
 }
 
+const NATIVE_DB_CHILD_DIRS = ["conversations", "annotations", "chapter_titles"];
+const NATIVE_DB_FILE_RE = /^(?:conversation_summaries\.db(?:-(?:wal|shm|journal)|\?.*)?|[a-z0-9_]+_summaries_proto\.pb)$/i;
+const NATIVE_DB_FAST_RE = /(?:conversations|annotations|chapter_titles|conversation_summaries\.db|_summaries_proto\.pb|\.gemini|antigravity|\.\.|[~${}])/i;
+const NATIVE_DB_MENTION_RE = /(?:^|[\s'"`=(,;:/\\])(?:\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+(?:conversations(?:$|[\/\\'"`\s;|&)])|annotations(?:$|[\/\\'"`\s;|&)])|chapter_titles(?:$|[\/\\'"`\s;|&)])|conversation_summaries\.db\b|[a-z0-9_]+_summaries_proto\.pb\b)|(?:agyhub|jetbox)_summaries_proto\.pb\b)/i;
+const NATIVE_DB_SQL_WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+(?:OR\s+\w+\s+)?[\w"'`[\].]+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE|CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)|REPLACE\s+INTO|VACUUM\b|ATTACH\s+DATABASE|DETACH\s+DATABASE|REINDEX\b|PRAGMA\s+[a-z_]+\s*=|PRAGMA\s+(?:writable_schema|journal_mode|synchronous|locking_mode|auto_vacuum|foreign_keys|temp_store|user_version|application_id|wal_checkpoint|incremental_vacuum|optimize|shrink_memory)\s*\()|\.commit\s*\(|(?:^|[\s'"`;])\.(?:backup|save|clone|dump|restore|import|output|once|shell|system|open|load|read)\b(?!\s*\(|[/\\])/i;
+const NATIVE_DB_CLI_OPEN_RE = /(?:^|[;|&(\n]|["'])\s*(?:[\w./-]+\/)?sqlite3(?:\.exe)?(?:\s|$|["',])/i;
+const NATIVE_DB_CLI_RO_RE = /(?:^|[\s'"[,])--?readonly\b/i;
+const NATIVE_DB_URI_RO_RE = /[?&](?:mode=ro|immutable=1)\b/i;
+const NATIVE_DB_JS_RO_RE = /\breadOnly\s*:\s*true\b|\breadonly\s*:\s*true\b|\bSQLITE_OPEN_READONLY\b|[?&](?:mode=ro|immutable=1)\b/i;
+
+function extractCallArgSlices(text, openerRe) {
+  const slices = [], re = new RegExp(openerRe.source, openerRe.flags.includes("g") ? openerRe.flags : openerRe.flags + "g");
+  for (let m; (m = re.exec(text)) !== null; ) {
+    let depth = 1, quote = "", i = m.index + m[0].length;
+    for (; i < text.length && depth > 0; i++) {
+      const ch = text[i];
+      if (quote) { if (ch === "\\" && quote !== "`") i++; else if (ch === quote) quote = ""; }
+      else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+      else if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+    }
+    slices.push(depth === 0 ? text.slice(m.index + m[0].length, i - 1) : null);
+  }
+  return slices;
+}
+
+function getAntigravityRootDirs(ctx = {}) {
+  const home = getProfileHomeDir();
+  const rawRoots = [
+    ...getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" }).map((b) => path.dirname(b)),
+    path.join(home, ".gemini", "antigravity"),
+    path.join(home, ".gemini", "antigravity-cli"),
+    path.join(home, ".gemini", "antigravity-ide")
+  ];
+  return [...new Set(rawRoots.flatMap((r) => [r, resolveRealOrAncestorPath(r)]).filter(Boolean))];
+}
+
+export function isAntigravityRootDir(dirPath, ctx = {}) {
+  if (!dirPath || typeof dirPath !== "string" || !/(?:\.gemini|antigravity)/i.test(dirPath)) return false;
+  const canon = normCi(resolveRealOrAncestorPath(dirPath).replace(/\\/g, "/").replace(/\/+$/, ""));
+  return getAntigravityRootDirs(ctx).some((r) => normCi(r.replace(/\\/g, "/").replace(/\/+$/, "")) === canon);
+}
+
+export function isNativeConversationDbPath(rawPath, cwd = "", ctx = {}, { includeAncestors = false } = {}) {
+  if (!rawPath || typeof rawPath !== "string") return false;
+  if (!includeAncestors && !NATIVE_DB_FAST_RE.test(rawPath) && !NATIVE_DB_FAST_RE.test(cwd)) return false;
+  if (includeAncestors && !NATIVE_DB_FAST_RE.test(rawPath) && !NATIVE_DB_FAST_RE.test(cwd) && rawPath !== "." && rawPath !== "/") return false;
+  const roots = getAntigravityRootDirs(ctx);
+  return expandSimpleBraces(cleanFileToken(rawPath)).some((cand) =>
+    expandAndResolvePathVariants(expandLeadingHomePrefix(cand), cwd).some((v) => {
+      const vNorm = normCi(v.replace(/\\/g, "/"));
+      return roots.some((root) => {
+        if (includeAncestors && isContainedInDir(root, v)) return true;
+        if (NATIVE_DB_CHILD_DIRS.some((sub) => {
+          const targetDir = path.join(root, sub);
+          return isContainedInDir(v, targetDir) || (includeAncestors && isContainedInDir(targetDir, v));
+        })) return true;
+        const rNorm = normCi(root.replace(/\\/g, "/").replace(/\/+$/, ""));
+        if (!vNorm.startsWith(rNorm + "/")) return false;
+        const firstSeg = vNorm.slice(rNorm.length + 1).split("/")[0];
+        return NATIVE_DB_FILE_RE.test(firstSeg) || (includeAncestors && [...NATIVE_DB_CHILD_DIRS, "conversation_summaries.db"].some((n) => globMatchesLiteral(firstSeg, n)));
+      });
+    })
+  );
+}
+
+export function mentionsNativeConversationDb(text) {
+  return Boolean(text && typeof text === "string" && NATIVE_DB_MENTION_RE.test(text));
+}
+
+export function classifyNativeDbShellWriteRisk(text, { checkCli = true } = {}) {
+  const none = { isMutation: false, isBulkCopy: false, isWriteMode: false };
+  if (!text || typeof text !== "string") return none;
+  if (NATIVE_DB_SQL_WRITE_RE.test(text) || CODE_USER_EXPORT_MUTATION_RE.test(text)) return { isMutation: true, isBulkCopy: false, isWriteMode: true };
+  const pyRe = /\b(?:import\s+sqlite3|from\s+sqlite3\s+import)\b/.test(text) ? /\b(?:[A-Za-z_]\w*\.)?connect\s*\(/gi : /\bsqlite3\.connect\s*\(/gi;
+  const badPy = extractCallArgSlices(text, pyRe).some((s) => s === null || (!/\bSQLITE_OPEN_READONLY\b/.test(s) && !(NATIVE_DB_URI_RO_RE.test(s) && /\buri\s*=\s*True\b/.test(s))));
+  const jsSlices = extractCallArgSlices(text, /\b(?:DatabaseSync|new\s+Database)\s*\(/gi);
+  const badJs = jsSlices.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)) ||
+    (/\bbetter-sqlite3\b/i.test(text) && !jsSlices.length && ((c) => !c.length || c.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)))(extractCallArgSlices(text, /\bnew\s+[A-Za-z_$][\w$]*\s*\(/gi)));
+  const badCli = checkCli && text.split(/\r?\n|&&|\|\||;/).some((part) => NATIVE_DB_CLI_OPEN_RE.test(part) && !NATIVE_DB_CLI_RO_RE.test(part));
+  return { ...none, isWriteMode: badPy || badJs || badCli };
+}
+
+export function evaluateNativeDbAccess(convId, ctx = {}, { isMutation = false, isBulkCopy = false, isWriteMode = false, callerAccess = null } = {}) {
+  if (isMutation || isBulkCopy) {
+    return { decision: "deny", reason: isBulkCopy ? "Antigravity Execution Governance: Copying, archiving, or dumping Antigravity conversation database files is prohibited (use user-approved 'agy-context transcript export --user-export' for exports)." : "Antigravity Execution Governance: Direct mutation of Antigravity conversation database files is strictly prohibited." };
+  }
+  if (!convId || convId === "global") return { decision: "deny", reason: "Antigravity Execution Governance: Verified caller identity is required for Antigravity conversation database inspection." };
+  const access = callerAccess || evaluateCallerTranscriptAccess(convId, ctx), lineage = getCallerLineage(convId, ctx);
+  if (access.error || !access.allowed || access.mode === "self-only" || access.isRestrictedChild || lineage.lineageStatus === "indeterminate") {
+    return { decision: "deny", reason: "Antigravity Execution Governance: Direct access to Antigravity conversation databases is prohibited for this session under Parent Transcript Isolation." };
+  }
+  if (isWriteMode) return { decision: "deny", reason: "Antigravity Execution Governance: Antigravity conversation databases must be opened strictly read-only (for example 'sqlite3 -readonly' or 'sqlite3.connect(\"file:...?mode=ro\", uri=True)' with SELECT-only queries) to avoid corrupting live WAL state." };
+  if ((lineage.isChildSession || lineage.isSwarmChild) && access.allowed && access.mode === "open" && (access.source === "cli-allow-list" || access.source === "launch-directive")) return { decision: "allow" };
+  return {
+    decision: "force_ask",
+    reason: "[NATIVE CONVERSATION DB ACCESS] Allow read-only inspection of Antigravity's internal conversation database? Routine transcript work should use 'agy-context transcript'; confirm for DB-only diagnostics (for example HTTP 429 errors, post-hook rewritten arguments, or pre-fork history)."
+  };
+}
+
 export function isProtectedBenchmarkFilePath(rawPath, cwd = "") {
   return expandAndResolvePathVariants(rawPath, cwd).some(isProtectedBenchmarkPath);
 }

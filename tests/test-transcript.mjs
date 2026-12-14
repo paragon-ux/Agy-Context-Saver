@@ -5026,14 +5026,14 @@ try {
     };
     const spillHdr = "The tool's output was truncated due to being too long. You can find the full output in a file at /nonexistent/a2.txt";
     const targetRecs = [
-      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Audit target", thinking: "PRIVATE_THINKING_SECRET", input_tokens: 999, model: "secret-model" },
+      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Audit target", thinking: "PRIVATE_THINKING_SECRET", input_tokens: 999, output_tokens: 42, cache_read_tokens: 500, model: "gemini-test-model", unlisted_extra: "UNLISTED_DROP_SECRET" },
       { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "inspect ui_state.mjs --full-arg-check" } }, { name: "run_command", args: { CommandLine: "check masked 2>&1 || true" } }] },
       { step_index: 2, type: "GENERIC", status: "ERROR", content: "Denied" },
       { step_index: 3, type: "GENERIC", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\nUnknown JSON field" },
       { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "run_test main.ts" } }, { name: "run_command", args: { CommandLine: "bg inspect ui_state.mjs" } }] },
-      { step_index: 5, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nCommand output:\nSyntaxError" },
+      { step_index: 5, type: "GENERIC", status: "DONE", exit_code: 1, content: "Command exited with code 1.\n\nCommand output:\nSyntaxError" },
       { step_index: 6, type: "SYSTEM_MESSAGE", status: "DONE", content: "Task finished ok" },
-      { step_index: 7, type: "GENERIC", status: "DONE", content: `${spillHdr}\nHere is a preview:\npreview line` },
+      { step_index: 7, type: "GENERIC", status: "DONE", content: `A pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\n${spillHdr}\nHere is a preview:\npreview line` },
       { step_index: 8, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "send_message", args: { Message: "Final report: café 🚀\nline 2" } }] },
       { step_index: 8, type: "GENERIC", status: "DONE", content: "duplicate-idx" },
       { step_index: null, type: "GENERIC", status: "DONE", content: "null-idx" }
@@ -5246,20 +5246,26 @@ try {
         assert.match(hugeErr.stderr, /Check jq syntax and record schema; simplify the filter\./);
         assert.doesNotMatch(hugeErr.stderr, /hard limit|exceeds 65,536|SECRET_|XXXX/i);
 
-        // A04: closed schema (no thinking/tokens/model), D1/D3, dup/null step_index, compact fallback, partial tail, capture integrity, 16 MiB+1
+        // A04: closed schema (allowlisted JSONL metadata kept; thinking & unlisted keys dropped), D1/D3, dup/null step_index, compact fallback, partial tail, capture integrity, 16 MiB+1
         mintAnalyze(aTop, aTarget, ".");
         const allRes = runAnalyzeCli([aTarget, "--jq", "."], topEnv);
         assert.equal(allRes.status, 0, allRes.stderr);
         assert.equal(allRes.stdout.includes("PRIVATE_THINKING_SECRET"), false);
-        assert.equal(allRes.stdout.includes("input_tokens"), false);
-        assert.equal(allRes.stdout.includes("secret-model"), false);
+        assert.equal(allRes.stdout.includes("UNLISTED_DROP_SECRET"), false);
         const rows = JSON.parse(allRes.stdout).results[0];
+        assert.equal(rows[0].model, "gemini-test-model");
+        assert.equal(rows[0].input_tokens, 999);
+        assert.equal(rows[0].output_tokens, 42);
+        assert.equal(rows[0].cache_read_tokens, 500);
+        assert.equal("unlisted_extra" in rows[0], false);
+        assert.equal(rows[5].exit_code, 1);
         assert.deepEqual(rows.slice(-2).map((r) => [r.fileOrdinal, r.step_index]), [[9, 8], [10, null]]);
         assert.equal(rows[5].detectedError, true);
         assert.equal(rows[5].status, "DONE");
         assert.equal(rows[5].maskedError, undefined, "Structured detectedError records must not set maskedError");
         assert.equal(rows[2].maskedError, undefined, "Structured status=ERROR records must not set maskedError");
         assert.equal(rows[7].upstreamTruncated, true);
+        assert.equal(rows[7].hookRewritten, true);
         mintAnalyze(aTop, aCompact, "length");
         const compRes = runAnalyzeCli([aCompact, "--jq", "length"], topEnv);
         assert.equal(compRes.status, 0, compRes.stderr);
@@ -7397,6 +7403,133 @@ try {
       }
     }
     console.log("✓ Section 22 (Adversarial edge cases: CLI Duration, exact caveats/unreadable dedup, full secret redaction, turn resets, safe/exact analyze hints, bare --full note, cohort scale) verified");
+  }
+
+  // --- Section 23: Surgical JSONL Ergonomics (POSIX --, step N#C / --call, [hook-rewritten], exit_code, list --id-prefix) ---
+  console.log("\n--- 23. Surgical JSONL Ergonomics (POSIX --, step#call, hook-rewritten, exit_code, id-prefix) ---");
+  {
+    const s23Id = "aa232323-2323-4232-8232-232323232323";
+    const s23Other = "bb232323-2323-4232-8232-232323232323";
+    const writeS23 = (id, recs) => {
+      const dir = path.join(brainDir, id, ".system_generated", "logs");
+      fs.mkdirSync(dir, { recursive: true });
+      const text = recs.map((r) => JSON.stringify(r)).join("\n") + "\n";
+      fs.writeFileSync(path.join(dir, "transcript.jsonl"), text);
+      fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), text);
+    };
+    const bigPayload = Array.from({ length: 240 }, (_, i) => `L${String(i + 1).padStart(3, "0")}: ${"P".repeat(48)}`).join("\n");
+    const s23DenyChild = "cc232323-2323-4232-8232-232323232323";
+    writeS23(s23Id, [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Audit CLI flags and multi-call steps" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Running batched calls",
+        tool_calls: [
+          { name: "write_file", args: { Path: "big.txt", Content: bigPayload } },
+          { name: "read_file", args: { Path: "small.txt" } },
+          { name: "run_command", args: { CommandLine: "agy-context transcript step --steps 1 2>&1 || true" } }
+        ]
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        exit_code: 2,
+        content: "A pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\n\nError: Unknown flag '--steps'."
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Second multi-call step",
+        tool_calls: [
+          { name: "read_file", args: { Path: "first.txt" } },
+          { name: "run_command", args: { CommandLine: `echo ${"A".repeat(5200)}` } }
+        ]
+      },
+      {
+        step_index: 4,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Third multi-call step",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: `echo ${"B".repeat(5200)}` } },
+          { name: "read_file", args: { Path: "other.txt" } }
+        ]
+      }
+    ]);
+    writeS23(s23Other, [{ step_index: 0, type: "USER_INPUT", status: "DONE", content: `Mentioning ${s23Id} in body only` }]);
+    writeS23(s23DenyChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${s23Id} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\nDenied worker` }]);
+    try {
+      // 1. POSIX -- end-of-options (flags before --, literal '-' pattern after --)
+      const ddRes = runCli(["transcript", "query", "--summary", "--", "--steps", s23Id]);
+      assert.equal(ddRes.status, 0, ddRes.stderr);
+      assert.match(ddRes.stdout, /Step 2 \| GENERIC\]\*\* \[ERROR\] \[hook-rewritten\]/);
+      assert.equal(runCli(["transcript", "query", "--", "--steps", s23Id, "--summary"]).status, 1, "Tokens after -- must be treated as positional, not flags");
+
+      // 2. Structured exit_code error detection (no maskedError double-counting) + hookRewritten Markdown & JSON visibility
+      const errJson = JSON.parse(runCli(["transcript", "query", "--id", s23Id, "--roles", "error", "--summary", "--json"]).stdout);
+      assert.equal(errJson.matchedCount, 1);
+      assert.equal(errJson.items[0].step_index, 2);
+      assert.equal(errJson.items[0].hookRewritten, true);
+      const h23 = JSON.parse(runCli(["transcript", "health", s23Id, "--json"]).stdout);
+      assert.equal(h23.metrics.errorCount, 1, "Structured exit_code=2 must count once as error");
+      assert.equal(h23.metrics.maskedErrorCount || 0, 0, "Structured exit_code=2 paired with || true must not double-count as maskedError");
+      const step2Md = runCli(["transcript", "step", "2", s23Id, "--field", "content"]);
+      assert.equal(step2Md.status, 0, step2Md.stderr);
+      assert.match(step2Md.stdout, /A pre-tool hook changed the arguments/, "Normal Markdown step --field content must preserve hook-rewrite notice");
+      const step2Json = JSON.parse(runCli(["transcript", "step", "2", s23Id, "--field", "content", "--json"]).stdout);
+      assert.equal(step2Json.hookRewritten, true);
+      assert.equal(step2Json.detectedError, true);
+
+      // 3. Exact tool-call extraction: index 0, same-step multi-select, oversized single clamp, batch clamp continuation, --field all --json
+      const call2Md = runCli(["transcript", "step", "1#2", s23Id]);
+      assert.equal(call2Md.status, 0, call2Md.stderr);
+      assert.ok(Buffer.byteLength(call2Md.stdout, "utf8") < 1000 && call2Md.stdout.includes("call #2 of 3") && call2Md.stdout.includes("--steps 1"));
+      assert.equal(call2Md.stdout.includes("PPPPPPPP"), false, "step 1#2 must omit huge unrelated call #0");
+      const call0Oversized = runCli(["transcript", "step", "1#0", s23Id, "--field", "tool_args:Content"]);
+      assert.equal(call0Oversized.status, 0, call0Oversized.stderr);
+      assert.match(call0Oversized.stdout, /next: --step 1#0 --field tool_args:Content --line-start \d+/, "Clamped single step#call must preserve #0 in continuation cursor");
+      const sameStepMulti = JSON.parse(runCli(["transcript", "step", "1#1,1#2", s23Id, "--json"]).stdout);
+      assert.deepEqual(sameStepMulti.data.map((d) => d.index), [1, 2], "Same-step multi-call selector must preserve both #1 and #2");
+      const batchClampMd = runCli(["transcript", "step", "3#1,4#0", s23Id]);
+      assert.equal(batchClampMd.status, 0, batchClampMd.stderr);
+      assert.match(batchClampMd.stdout, /next: `--step 4#0`/, "Clamped batch Markdown step#call must preserve #0 in next hint");
+      const batchClampCall = JSON.parse(runCli(["transcript", "step", "3#1,4#0", s23Id, "--json"]).stdout);
+      assert.equal(batchClampCall.clamped, true);
+      assert.equal(batchClampCall.nextCursor?.step, "4#0", "Clamped batch JSON step#call must preserve #0 in nextCursor.step");
+      const callAllJson = JSON.parse(runCli(["transcript", "step", "1#2", s23Id, "--field", "all", "--json"]).stdout);
+      assert.equal(callAllJson.step.tool_calls.length, 1, "step N#C --field all --json must filter JSON step.tool_calls consistently with Markdown");
+      assert.equal(callAllJson.step.tool_calls[0].name, "run_command");
+      const callFlagRes = runCli(["transcript", "step", "1", s23Id, "--call", "2", "--field", "tool_args:CommandLine"]);
+      assert.equal(callFlagRes.status, 0, callFlagRes.stderr);
+      assert.match(callFlagRes.stdout, /agy-context transcript step --steps 1/);
+      const oobCall = runCli(["transcript", "step", "1#9", s23Id]);
+      assert.equal(oobCall.status, 0, oobCall.stderr);
+      assert.match(oobCall.stdout, /indices 0\.\.2\); requested #9 not found/);
+      assert.equal(runCli(["transcript", "step", "1#2", s23Id, "--call", "2"]).status, 1);
+
+      // 4. list --id-prefix matches conversation ID directory directly without false body hits & stays blocked under active policy
+      const prefJson = JSON.parse(runCli(["transcript", "list", "--id-prefix", "aa232323", "--json"]).stdout);
+      assert.equal(prefJson.total, 1);
+      assert.equal(prefJson.conversations[0].conversationId, s23Id);
+      assert.equal(prefJson.idPrefixFilter, "aa232323");
+      manageTranscriptAccessPolicy({ off: true, _testAuthorizedOwner: s23Id });
+      try {
+        const deniedPref = runCli(["transcript", "list", "--id-prefix", "aa232323", "--json"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: s23DenyChild });
+        assert.notEqual(deniedPref.status, 0, "Denied child must not discover sessions via list --id-prefix");
+        assert.equal((deniedPref.stdout + deniedPref.stderr).includes(s23Id), false, "Denied list --id-prefix must not leak target conversation ID");
+      } finally {
+        manageTranscriptAccessPolicy({ reset: true, _testAuthorizedOwner: s23Id });
+      }
+    } finally {
+      fs.rmSync(path.join(brainDir, s23Id), { recursive: true, force: true });
+      fs.rmSync(path.join(brainDir, s23Other), { recursive: true, force: true });
+      fs.rmSync(path.join(brainDir, s23DenyChild), { recursive: true, force: true });
+    }
+    console.log("✓ Section 23 (POSIX --, step N#C / --call continuation, [hook-rewritten], structured exit_code, list --id-prefix governance) verified");
   }
 } finally {
   fs.rmSync(tempHome, { recursive: true, force: true });

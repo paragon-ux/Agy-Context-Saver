@@ -7699,6 +7699,188 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
   console.log("✓ Group AB: Benchmark-mined list search/filter hook governance verified");
 }
 
+// ============================================================================
+// Group AC: Missing-Ancestor read_file Fix, Guarded Native DB Policy (A+B) & CLI Parity
+// ============================================================================
+{
+  const acWs = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ac-ws-"));
+  const acBrain = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain");
+  const acAgyRoot = path.join(hermetic.profileDir, ".gemini", "antigravity");
+  const acConvDir = path.join(acAgyRoot, "conversations");
+  const acAnnDir = path.join(acAgyRoot, "annotations");
+  fs.mkdirSync(acConvDir, { recursive: true });
+  fs.mkdirSync(acAnnDir, { recursive: true });
+  const acDbFile = path.join(acConvDir, "conv-ac-target.db");
+  const acSumDb = path.join(acAgyRoot, "conversation_summaries.db");
+  fs.writeFileSync(acDbFile, "");
+  fs.writeFileSync(acSumDb, "");
+  const acTop = "conv-ac-top-001";
+  const acDenyChild = "conv-ac-deny-002";
+  const acSelfChild = "conv-ac-self-003";
+  const acAllowChild = "conv-ac-allow-004";
+  const acDefaultChild = "conv-ac-def-005";
+  const acCliAllowChild = "conv-ac-cliallow-006";
+  const acExtDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ac-ext-"));
+  const writeAc = (id, lines) => {
+    const dir = path.join(acBrain, id, ".system_generated", "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "transcript.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  };
+  writeAc(acTop, [{ step_index: 0, type: "USER_INPUT", content: "Top-level DB guard test" }]);
+  writeAc(acDenyChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${acTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\nDenied worker` }]);
+  writeAc(acSelfChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${acTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nSelf-only worker` }]);
+  writeAc(acAllowChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${acTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nAuthorized DB debugger` }]);
+  writeAc(acDefaultChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${acTop} priority=MESSAGE_PRIORITY_HIGH content=Plain child without directive` }]);
+  writeAc(acCliAllowChild, [{ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${acTop} priority=MESSAGE_PRIORITY_HIGH content=CLI-allowed child` }]);
+  const prevAcPolicy = fs.existsSync(accessFile) ? fs.readFileSync(accessFile, "utf8") : null;
+  const setAcPolicy = (pol) => {
+    if (pol === null) { try { fs.unlinkSync(accessFile); } catch {} return; }
+    fs.writeFileSync(accessFile, typeof pol === "string" ? pol : JSON.stringify(pol));
+  };
+  try {
+    // 1. Missing-ancestor read_file fix (V2-B05-acs Step 25) + canonical containment & fail-closed invariants
+    fs.writeFileSync(path.join(acWs, "regular.txt"), "hello\n");
+    fs.mkdirSync(path.join(acWs, "real-sub"), { recursive: true });
+    const danglingLink = path.join(acWs, "dangling.md");
+    const extLink = path.join(acWs, "ext-link");
+    const inLink = path.join(acWs, "in-link");
+    try { fs.symlinkSync(path.join(acWs, "does-not-exist-target"), danglingLink); } catch {}
+    try { fs.symlinkSync(acExtDir, extLink); } catch {}
+    try { fs.symlinkSync(path.join(acWs, "real-sub"), inLink); } catch {}
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: path.join(acWs, "scratch", "cohort-handoff.md") } } }).decision, "allow", "Missing file in missing workspace subdir must allow");
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: path.join(acWs, "a", "b", "c", "missing.md") } } }).decision, "allow", "Missing file in nested missing workspace subdirs must allow");
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: path.join(acWs, "regular.txt", "child.md") } } }).decision, "deny", "ENOTDIR under regular file must stay fail-closed deny");
+    if (fs.lstatSync(danglingLink, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: danglingLink } } }).decision, "deny", "Dangling symlink must stay fail-closed deny");
+    }
+    if (fs.lstatSync(extLink, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: path.join(extLink, "missing-sub", "file.md") } } }).decision, "deny", "Missing subdir under external symlink must fail closed (canonical containment)");
+    }
+    if (fs.lstatSync(inLink, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: path.join(inLink, "missing-sub", "file.md") } } }).decision, "allow", "Missing subdir under workspace-contained symlink must allow");
+    }
+
+    // 2. Guarded Native DB Policy (Option A + Option B)
+    const roSqlite = `sqlite3 -readonly "${acDbFile}" "SELECT COUNT(*) FROM steps"`;
+    const roPragmaInfo = `sqlite3 -readonly "${acDbFile}" "PRAGMA table_info(steps)" 2>/dev/null`;
+    const roPy = `python3 -c 'import sqlite3; sqlite3.connect("file:${acSumDb}?mode=ro", uri=True)'`;
+    const roPyEsc = `python3 -c "import sqlite3; sqlite3.connect(\\"file:${acSumDb}?mode=ro\\", uri=True)"`;
+    const roNode = `node -e 'import {DatabaseSync} from "node:sqlite"; new DatabaseSync("${acDbFile}", {readOnly: true})'`;
+    const lsConv = `ls "${acConvDir}"`;
+    const rwSqlite = `sqlite3 "${acDbFile}" "SELECT COUNT(*) FROM steps"`;
+    const rwPy = `python3 -c 'import sqlite3; sqlite3.connect("${acDbFile}")'`;
+    const rwPyNoUri = `python3 -c 'import sqlite3; sqlite3.connect("file:${acSumDb}?mode=ro")'`;
+    const rwPySecond = `python3 -c 'import sqlite3; sqlite3.connect("file:${acSumDb}?mode=ro", uri=True); sqlite3.connect("${acDbFile}")'`;
+    const rwNode = `node -e 'import {DatabaseSync} from "node:sqlite"; new DatabaseSync("${acDbFile}")'`;
+    const spoofEcho = `echo mode=ro && sqlite3 "${acDbFile}" "SELECT 1"`;
+    const multiOpen = `sqlite3 -readonly "${acSumDb}" "SELECT 1" && sqlite3 "${acDbFile}" "SELECT 1"`;
+    const sqlDel = `sqlite3 -readonly "${acDbFile}" "DELETE FROM steps"`;
+    const pipedDel = `echo "DELETE FROM steps;" | sqlite3 -readonly "${acDbFile}"`;
+    const pragmaWrite = `sqlite3 -readonly "${acDbFile}" "PRAGMA journal_mode(DELETE)"`;
+    const dotBackup = `sqlite3 -readonly "${acDbFile}" ".backup ./copy.db"`;
+    const dotDump = `sqlite3 -readonly "${acDbFile}" ".dump"`;
+    const dotShell = `sqlite3 -readonly "${acDbFile}" ".shell id"`;
+    const rmDb = `rm "${acDbFile}"`;
+    const bulkCmds = [
+      `cp "${acSumDb}" "${path.join(acWs, "copy.db")}"`,
+      `tar -cf "${path.join(acWs, "dump.tar")}" "${acConvDir}"`,
+      `zip -r "${path.join(acWs, "dump.zip")}" "${acConvDir}"`,
+      `cat "${acSumDb}" > "${path.join(acWs, "copy.db")}"`,
+      `cat "${acSumDb}" | tee "${path.join(acWs, "copy.db")}"`,
+      `sqlite3 -readonly "${acSumDb}" "SELECT 1" > "${path.join(acWs, "dump.txt")}"`,
+      `python3 -c 'import shutil; shutil.copy("${acSumDb}", "${path.join(acWs, "copy.db")}")'`
+    ];
+
+    // Top-level: read-only -> force_ask; non-readonly / mutations / bulk copy -> deny
+    for (const cmd of [roSqlite, roPragmaInfo, roPy, roPyEsc, roNode, lsConv]) {
+      const r = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(r.decision, "force_ask", `Top-level read-only DB access must force_ask: ${cmd} -> ${JSON.stringify(r)}`);
+      assert.match(r.reason || "", /NATIVE CONVERSATION DB ACCESS/);
+    }
+    for (const cmd of [rwSqlite, rwPy, rwPyNoUri, rwPySecond, rwNode, spoofEcho, multiOpen, sqlDel, pipedDel, pragmaWrite, dotBackup, dotDump, dotShell, rmDb, ...bulkCmds]) {
+      assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `Top-level unsafe/bulk DB access must deny: ${cmd}`);
+    }
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: acConvDir } } }).decision, "force_ask");
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "write_file", args: { Path: path.join(acAnnDir, "a.pbtxt"), Content: "x" } } }).decision, "deny");
+    assert.equal(runHook({ conversationId: "global", cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Missing/global caller identity must fail closed on DB access");
+
+    // Restricted children (deny + self-only): hard deny everywhere (never force_ask)
+    for (const childId of [acDenyChild, acSelfChild]) {
+      for (const cmd of [roSqlite, roPy, lsConv]) {
+        assert.equal(runHook({ conversationId: childId, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `Restricted child (${childId}) must hard-deny DB read: ${cmd}`);
+      }
+      assert.equal(runHook({ conversationId: childId, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: acConvDir } } }).decision, "deny");
+      assert.equal(runHook({ conversationId: childId, cwd: acWs, toolCall: { name: "write_file", args: { Path: path.join(acWs, "probe.py"), Content: `import sqlite3\nsqlite3.connect("file:${acDbFile}?mode=ro", uri=True)\n` } } }).decision, "deny");
+    }
+
+    // Orchestrator-approved child ([agy-transcript-access: allow]): read-only -> allow; unsafe/bulk/Pure Yield -> deny
+    for (const cmd of [roSqlite, roPragmaInfo, roPy, roPyEsc, roNode, lsConv]) {
+      assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `Orchestrator-approved child must allow read-only DB access without prompting: ${cmd}`);
+    }
+    assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: acConvDir } } }).decision, "allow");
+    for (const cmd of [rwSqlite, rwPyNoUri, rwPySecond, spoofEcho, multiOpen, sqlDel, pipedDel, pragmaWrite, dotBackup, dotDump, dotShell, rmDb, ...bulkCmds]) {
+      assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `Orchestrator-approved child must still deny unsafe/bulk DB access: ${cmd}`);
+    }
+    // Pure Yield & compound deny+ask precedence remain intact
+    assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: "gh pr checks --watch", WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Authorized DB child must still honor Pure Yield watch-loop denial");
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `${roSqlite} && cat "${path.join(acBrain, acTop, ".system_generated", "logs", "transcript.jsonl")}"`, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Compound DB force_ask + .system_generated deny must resolve to deny");
+
+    // Exhaustive G01 policy precedence table (owner, cli-allow-list, cli-deny overriding launch allow, cohort-open default, corrupt policy)
+    setAcPolicy({
+      version: 2, activeOwnerId: acTop,
+      policies: { [acTop]: { ownerId: acTop, mode: "allowlist", allow: [acCliAllowChild], deny: [acAllowChild], updatedAt: Date.now(), ttlMs: 3600000 } }
+    });
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", "Policy owner (source=owner) must force_ask for read-only DB");
+    assert.equal(runHook({ conversationId: acCliAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "CLI --allow child (source=cli-allow-list) must allow read-only DB");
+    assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Tier 2 CLI --deny must override Tier 4 launch allow on DB access");
+    assert.equal(runHook({ conversationId: acDefaultChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Unmatched allowlist child must hard-deny DB access");
+    setAcPolicy({
+      version: 2, activeOwnerId: acTop,
+      policies: { [acTop]: { ownerId: acTop, mode: "open", allow: [], deny: [], updatedAt: Date.now(), ttlMs: 3600000 } }
+    });
+    assert.equal(runHook({ conversationId: acDefaultChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", "Cohort-wide open without individual allow/directive must force_ask");
+    setAcPolicy("{corrupt-json");
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Corrupt policy state must fail closed on DB access");
+    setAcPolicy(prevAcPolicy);
+
+    // Zero false positives on prose, rg pattern, heredoc doc writes, and unrelated /tmp files
+    for (const okCmd of [
+      `git commit -m "guard conversation_summaries.db and conversations/"`,
+      `rg "conversation_summaries.db" "${acWs}"`,
+      `cat <<'EOF' > "${path.join(acWs, "notes.md")}"\nDocumented ~/.gemini/antigravity/conversation_summaries.db\nEOF`,
+      `ls "${path.join(acWs, "conversation_summaries.db")}"`
+    ]) {
+      assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: okCmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `Non-DB command must not false-positive: ${okCmd}`);
+    }
+
+    // 3. CLI hook parity for POSIX -- (including self-only rewriting), step N#C / --call, and list --id-prefix
+    for (const cliCmd of [
+      `agy-context transcript query -- "--steps" ${acTop}`,
+      `agy-context transcript step 494#7 ${acTop}`,
+      `agy-context transcript step 494 ${acTop} --call 7`,
+      `agy-context transcript list --id-prefix conv-ac`
+    ]) {
+      assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cliCmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `New CLI syntax must pass hook: ${cliCmd}`);
+    }
+    const selfDD1 = runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript query --summary -- "--steps"`, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(selfDD1.decision, "allow", `self-only with -- must allow: ${JSON.stringify(selfDD1)}`);
+    assert.match(selfDD1.overwrite?.CommandLine || "", new RegExp(`--id ${acSelfChild} -- "--steps"`), `self-only must inject --id BEFORE --: ${selfDD1.overwrite?.CommandLine}`);
+    const selfDD2 = runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript query --summary -- "--steps" current`, WaitMsBeforeAsync: 5000 } } });
+    assert.equal(selfDD2.decision, "allow");
+    assert.match(selfDD2.overwrite?.CommandLine || "", new RegExp(`-- "--steps" ${acSelfChild}$`), `self-only must replace post--- current with bare UUID: ${selfDD2.overwrite?.CommandLine}`);
+    assert.equal(runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript list --id-prefix conv-ac`, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "self-only child must be denied list --id-prefix");
+    assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript list --id-prefix conv-ac`, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "deny child must be denied list --id-prefix");
+  } finally {
+    setAcPolicy(prevAcPolicy);
+    fs.rmSync(acWs, { recursive: true, force: true });
+    fs.rmSync(acExtDir, { recursive: true, force: true });
+    for (const p of [acDbFile, acSumDb, path.join(acBrain, acTop), path.join(acBrain, acDenyChild), path.join(acBrain, acSelfChild), path.join(acBrain, acAllowChild), path.join(acBrain, acDefaultChild), path.join(acBrain, acCliAllowChild)]) {
+      fs.rmSync(p, { recursive: true, force: true });
+    }
+  }
+  console.log("✓ Group AC: Missing-ancestor read_file fix, Guarded Native DB policy (A+B, G01-G04), and CLI syntax parity verified");
+}
+
 hermetic.cleanup();
 console.log("\n=================================================");
 console.log("ALL 2.0 PRETOOLUSE HOOK GOVERNANCE TESTS PASSED!");

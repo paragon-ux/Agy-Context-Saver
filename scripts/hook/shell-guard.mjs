@@ -63,6 +63,11 @@ import {
   isProtectedUserExportDirPath,
   hasCodeInterpreterUserExportMutation,
   mentionsProtectedUserExportDir,
+  isAntigravityRootDir,
+  isNativeConversationDbPath,
+  mentionsNativeConversationDb,
+  classifyNativeDbShellWriteRisk,
+  evaluateNativeDbAccess,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
@@ -1168,6 +1173,12 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
         if (!isCanonicalAgyNode && cmdCwds.some((c) => hasCodeInterpreterUserExportMutation(joined, c))) {
           return { decision: "deny", reason: "Antigravity Execution Governance: Direct script mutation of the user transcript export directory ('~/.gemini/transcripts') is prohibited." };
         }
+        if (!isCanonicalAgyNode && (mentionsNativeConversationDb(joined) || cmdCwds.some((c) => isNativeConversationDbPath(c, "", ctx)))) {
+          const dbRisk = classifyNativeDbShellWriteRisk(joined);
+          if (dbRisk.isMutation || dbRisk.isBulkCopy) {
+            return evaluateNativeDbAccess(convId, ctx, { isMutation: dbRisk.isMutation, isBulkCopy: dbRisk.isBulkCopy });
+          }
+        }
       }
       nestedScripts.push(...extractNestedShellScripts(tokens, startPos, cmdIdx, verb, seg, segIdx, segments));
       if (verb === "xargs") nestedScripts.push(...extractXargsScripts(tokens, cmdIdx, segments, segIdx, cmdCwds));
@@ -1248,6 +1259,9 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
     }
     if (ueChecks.some(({ tok, includeAncestors, cwds }) => (cwds || allSegCwds).some((c) => isProtectedUserExportDirPath(tok, c, { includeAncestors })))) {
       return { decision: "deny", reason: "Antigravity Execution Governance: Direct shell mutation of the user transcript export directory ('~/.gemini/transcripts') is prohibited; only user-approved 'agy-context transcript export --user-export' may write there." };
+    }
+    if (ueChecks.some(({ tok, includeAncestors, cwds }) => (cwds || allSegCwds).some((c) => isNativeConversationDbPath(tok, c, ctx, { includeAncestors })))) {
+      return evaluateNativeDbAccess(convId, ctx, { isMutation: true });
     }
     if (!benchDisabled && benchChecks.some((tok) => allSegCwds.some((c) => isProtectedBenchmarkFilePath(tok, c)))) {
       record({ decision: "force_ask", reason: "[BENCHMARK MUTATION DETECTED] Shell command mutation of protected evaluator/benchmark artifact requires explicit user confirmation to prevent benchmark contamination. Set AGY_DISABLE_BENCHMARK_GUARD=1 to disable this guard for non-evaluation repos." });
@@ -1362,9 +1376,9 @@ function canCallerMutateTranscriptAccess(convId, ctx = {}) {
 const TRANSCRIPT_VALUE_FLAGS = {
   read: new Set(["id", "mode", "last-turns", "last", "tail", "offset", "limit", "start", "end", "max-chars", "out", "output", "file"]),
   query: new Set(["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"]),
-  step: new Set(["id", "step", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]),
+  step: new Set(["id", "step", "call", "start", "end", "field", "tail", "tail-lines", "head", "head-lines", "line-start", "line-end", "max-chars", "out", "output", "file"]),
   health: new Set(["id", "parent", "file"]),
-  list: new Set(["limit", "parent", "query", "kind"]),
+  list: new Set(["limit", "parent", "query", "kind", "id-prefix"]),
   export: new Set(["id", "parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file", "user-export"])
 };
 const USER_EXPORT_ALLOWED_FLAGS = wordSet("id parent start end limit file user-export level include-thinking redact redact-paths json");
@@ -1404,11 +1418,11 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
   const opts = {}, idValues = [], outPaths = [], userExportEntries = [], currentSpans = [], positionals = [], seenFlags = new Set();
   const isMultiCapable = ["export", "dump", "health", "stats", "info"].includes(sub);
   const isCurrentTok = (v, multi = false) => { const p = (multi ? String(v).split(",") : [String(v)]).map((s) => s.trim()).filter(Boolean); return p.length > 0 && p.every((x) => x.toLowerCase() === "current"); };
-  let sanitized = false, includeThinking = false, redact = false, redactPaths = false, badFlag = "", hasEmptyIdTok = false;
+  let sanitized = false, includeThinking = false, redact = false, redactPaths = false, badFlag = "", hasEmptyIdTok = false, afterDoubleDash = false, doubleDashStart = null;
   for (let i = 0; i < restTokens.length; i++) {
     const tok = restTokens[i];
-    if (tok === "--") { badFlag ||= tok; continue; }
-    if (!tok.startsWith("-") || tok === "-") { positionals.push({ value: tok, detail: restDetailed?.[i] || null }); continue; }
+    if (!afterDoubleDash && tok === "--") { afterDoubleDash = true; doubleDashStart = restDetailed?.[i]?.start ?? null; seenFlags.add("--"); continue; }
+    if (afterDoubleDash || !tok.startsWith("-") || tok === "-") { positionals.push({ value: tok, detail: restDetailed?.[i] || null, afterDD: afterDoubleDash }); continue; }
     if (tok === "-h") { seenFlags.add("help"); continue; }
     if (!tok.startsWith("--")) { badFlag ||= tok; continue; }
     const eq = tok.indexOf("=");
@@ -1460,7 +1474,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     const item = pos.shift();
     opts.id = item.value;
     if (isCurrentTok(item.value, isMultiCapable) && item.detail) {
-      currentSpans.push({ kind: "id", start: item.detail.start, end: item.detail.end });
+      currentSpans.push({ kind: "id", start: item.detail.start, end: item.detail.end, afterDD: Boolean(item.afterDD) });
     }
     return item.value;
   };
@@ -1490,7 +1504,7 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     targetId: isMultiCapable && uniqueIds.length === 1 ? uniqueIds[0] : (opts.id ? String(opts.id).trim() : null),
     targetIds: uniqueIds,
     targetParent: opts.parent !== undefined ? String(opts.parent).trim() : null,
-    outPaths, userExportEntries, seenFlags, currentSpans, opts, badFlag, hasEmptyIdTok, includeThinking, redact, redactPaths,
+    outPaths, userExportEntries, seenFlags, currentSpans, doubleDashStart, opts, badFlag, hasEmptyIdTok, includeThinking, redact, redactPaths,
     explicitFile: opts.file ? String(opts.file).trim() : null,
     sanitized
   };
@@ -1669,7 +1683,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       return { resolvedTarget, injectParentId, injectSelfId };
     };
 
-    const allowResult = (extra) => ({ matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: true, currentSpans: targetInfo.currentSpans, seg0Start: seg.start, seg0End: seg.end, ...extra });
+    const allowResult = (extra) => ({ matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: true, currentSpans: targetInfo.currentSpans, doubleDashStart: targetInfo.doubleDashStart, seg0Start: seg.start, seg0End: seg.end, ...extra });
 
     if (isUserExport) {
       if (["help", "sanitized", "out", "output", "max-chars", "full"].some((f) => seenFlags.has(f))) {
@@ -2663,6 +2677,77 @@ function checkShellCrossConversationBrainAccess(segments, inspectableCombined, c
   return null;
 }
 
+const REL_NATIVE_DB_IN_AGY_ROOT_RE = /(?:^|[\s'"`=(,;:/\\])(?:conversations|annotations|chapter_titles|conversation_summaries\.db|[a-z0-9_]+_summaries_proto\.pb)(?:$|[\/\\'"`\s;|&)?])/i;
+const NATIVE_DB_SHELL_FAST_RE = /(?:conversations|annotations|chapter_titles|summaries|\.db\b|\.pb\b|\.gemini|antigravity)/i;
+const NATIVE_DB_BULK_COPY_VERBS = wordSet("cp rsync tar zip unzip 7z 7za gzip gunzip bzip2 xz dd install scp sftp ln");
+const NATIVE_DB_RAW_DUMP_VERBS = wordSet("cat head tail base64 xxd od strings sqlite3");
+
+function checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ctx, callerAccess) {
+  const cwdInDb = Boolean(ctx?.cwd && isNativeConversationDbPath(ctx.cwd, "", ctx));
+  if (!cwdInDb && !isAntigravityRootDir(ctx?.cwd || "", ctx) && !NATIVE_DB_SHELL_FAST_RE.test(rawCmd)) return null;
+  let hit = cwdInDb || inspectableTexts.some(mentionsNativeConversationDb), segMutation = false, segBulkCopy = false, segWriteMode = false;
+  const scan = (segs, initialCwd, depth = 0) => {
+    if (depth > 4) return;
+    const cwdState = createCwdTracker(initialCwd);
+    for (let segIdx = 0; segIdx < segs.length; segIdx++) {
+      const seg = segs[segIdx];
+      onSegmentStartCwd(seg, cwdState);
+      const toks = getSegTokens(seg), redirs = extractRedirectTargets(toks);
+      const pipeCmds = getDownstreamPipeCmds(segs, segIdx);
+      const inspText = getInspectableTextForSegment(seg, { hasDownstreamPipe: pipeCmds.length > 1 });
+      const inspToks = inspText ? tokenizeShellWordsDetailed(inspText) : [];
+      const segCwds = new Set([cwdState.effectiveCwd, ...cwdState.stickyCwds]);
+      const nested = [extractSimpleWrappedScript(seg.text)?.innerScript, ...(seg.subshells || [])];
+      const segVerbs = [];
+      let segHit = Boolean(cwdState.effectiveCwd && isNativeConversationDbPath(cwdState.effectiveCwd, "", ctx));
+      for (const startPos of collectSegmentCommandStartIndices(toks)) {
+        let cmdCwd = cwdState.effectiveCwd;
+        const cmdIdx = stripLeadingShellPrefixes(toks, startPos, (d) => { cmdCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(d)), cmdCwd) || cmdCwd; });
+        if (cmdCwd) segCwds.add(cmdCwd);
+        if (cmdIdx >= toks.length) continue;
+        const verb = normalizeCmdName(toks[cmdIdx].value);
+        segVerbs.push({ verb, cmdIdx });
+        const cdRes = trackSegmentCwd(verb, toks, cmdIdx, startPos, seg, segs[segIdx + 1], cwdState);
+        if (cdRes) {
+          if (cdRes.dirTok && [...new Set([cmdCwd, ...cwdState.stickyCwds])].some((c) => isNativeConversationDbPath(cdRes.dirTok, c, ctx))) segHit = true;
+          continue;
+        }
+        nested.push(...extractNestedShellScripts(toks, startPos, cmdIdx, verb, seg, segIdx, segs));
+      }
+      const allCwds = [...segCwds];
+      if (inspText && (mentionsNativeConversationDb(inspText) || (allCwds.some((c) => isAntigravityRootDir(c, ctx)) && REL_NATIVE_DB_IN_AGY_ROOT_RE.test(inspText)))) segHit = true;
+      if (inspToks.some((t) => allCwds.some((c) => isNativeConversationDbPath(t.value, c, ctx))) || redirs.some((r) => allCwds.some((c) => isNativeConversationDbPath(r, c, ctx)))) segHit = true;
+      const segParts = inspToks.length ? [inspToks.map((t) => t.value).join(" ")] : (inspText ? [inspText] : []);
+      const pipesToExec = pipeCmds.some((c) => SHELL_INTERPRETERS.has(c) || isCodeInterpreter(c) || c === "sqlite3");
+      if (pipesToExec) {
+        for (const hd of seg.heredocBodies || []) {
+          if (!hd) continue;
+          if (mentionsNativeConversationDb(hd)) segHit = true;
+          segParts.push(hd);
+        }
+      }
+      if (segHit) {
+        hit = true;
+        if (segVerbs.some(({ verb }) => verb === "sqlite3" || isCodeInterpreter(verb) || SHELL_INTERPRETERS.has(verb))) {
+          for (const up of getUpstreamPipeSegs(segs, segIdx)) segParts.push(getSegTokens(up).map((t) => t.value).join(" "), ...(up.heredocBodies || []));
+        }
+        const hasRealWriteRedir = redirs.some((r) => !/^(?:\/dev\/null|nul)$/i.test(cleanFileToken(r)));
+        for (const { verb, cmdIdx } of segVerbs) {
+          if (NATIVE_DB_BULK_COPY_VERBS.has(verb) || (NATIVE_DB_RAW_DUMP_VERBS.has(verb) && (hasRealWriteRedir || pipeCmds.includes("tee")))) segBulkCopy = true;
+          if (verb === "sqlite3" && !toks.slice(cmdIdx + 1).some((t) => t.value === "-readonly" || t.value === "--readonly")) segWriteMode = true;
+        }
+        const risk = classifyNativeDbShellWriteRisk(segParts.filter(Boolean).join("\n"), { checkCli: !segVerbs.some((v) => v.verb === "sqlite3") });
+        segMutation ||= risk.isMutation; segBulkCopy ||= risk.isBulkCopy; segWriteMode ||= risk.isWriteMode;
+      }
+      for (const n of new Set(nested.filter(Boolean))) {
+        for (const c of allCwds) scan(splitShellSegments(n), c, depth + 1);
+      }
+    }
+  };
+  scan(segments, ctx?.cwd || "");
+  return hit ? evaluateNativeDbAccess(convId, ctx, { isMutation: segMutation, isBulkCopy: segBulkCopy, isWriteMode: segWriteMode, callerAccess }) : null;
+}
+
 export async function handleRunCommand(ctx) {
   const { args, convId, cwd } = ctx;
   const rawCmd = args.CommandLine !== undefined ? args.CommandLine : args.command;
@@ -2718,7 +2803,7 @@ export async function handleRunCommand(ctx) {
     respond(crossBeforePrompt || mutVerdict);
   }
 
-  let isSpillover = false, spilloverTok = null, taskMatch = null, taskState = null;
+  let isSpillover = false, spilloverTok = null, taskMatch = null, taskState = null, pendingNativeDbAsk = null;
 
   if (!agyTranscriptCheck.allowed) {
     const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
@@ -2766,6 +2851,10 @@ export async function handleRunCommand(ctx) {
 
     const protectedReason = getProtectedShellOperationReason(inspectRemainder, { isRestrictedChild: callerAccess.isRestrictedChild });
     if (protectedReason) respond({ decision: "deny", reason: buildProtectedShellReasonMessage(protectedReason, convId, ctx) });
+
+    const nativeDbVerdict = checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ctx, callerAccess);
+    if (nativeDbVerdict?.decision === "deny") respond(nativeDbVerdict);
+    if (nativeDbVerdict?.decision === "force_ask") pendingNativeDbAsk = nativeDbVerdict;
   }
 
   // Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`)
@@ -2774,7 +2863,7 @@ export async function handleRunCommand(ctx) {
   const allowInternalReadRewrite = Boolean(isSingleUnchainedShellCmd(segments) && (isSpillover || (taskMatch && taskState === "COMPLETED")));
   let effectiveCmd = rawCmd;
 
-  if (rtk && !agyTranscriptCheck.isAnalyze) {
+  if (rtk && !agyTranscriptCheck.isAnalyze && !pendingNativeDbAsk) {
     if (rtkMode === "pregate" || (rtkMode === "off" && allowInternalReadRewrite)) {
       const gated = rewriteCommandViaRtkPreGate(rawCmd, rtk, { allowInternalReadRewrite, preSegments: segments, cwd });
       if (gated.decision !== "allow") respond({ decision: gated.decision, reason: gated.reason });
@@ -2791,13 +2880,14 @@ export async function handleRunCommand(ctx) {
     const s0End = Number.isInteger(agyTranscriptCheck.seg0End) ? agyTranscriptCheck.seg0End : effectiveCmd.length;
     let seg0Cmd = effectiveCmd.slice(s0Start, s0End);
     const spans = (agyTranscriptCheck.currentSpans || [])
-      .filter((s) => (s.kind === "id" && agyTranscriptCheck.injectSelfId) || (s.kind === "parent" && agyTranscriptCheck.injectParentId))
-      .sort((a, b) => b.start - a.start);
-    for (const sp of spans) {
-      const rep = sp.kind === "id" ? `--id ${agyTranscriptCheck.injectSelfId}` : `--parent ${agyTranscriptCheck.injectParentId}`;
+      .filter((s) => (s.kind === "id" && agyTranscriptCheck.injectSelfId) || (s.kind === "parent" && agyTranscriptCheck.injectParentId));
+    const hasIdSpan = spans.some((s) => s.kind === "id"), hasDD = Number.isInteger(agyTranscriptCheck.doubleDashStart);
+    if (agyTranscriptCheck.injectSelfId && !hasIdSpan && hasDD) spans.push({ kind: "insert-id", start: agyTranscriptCheck.doubleDashStart, end: agyTranscriptCheck.doubleDashStart });
+    for (const sp of spans.sort((a, b) => b.start - a.start)) {
+      const rep = sp.kind === "insert-id" ? `--id ${agyTranscriptCheck.injectSelfId} ` : (sp.kind === "id" ? (sp.afterDD ? agyTranscriptCheck.injectSelfId : `--id ${agyTranscriptCheck.injectSelfId}`) : `--parent ${agyTranscriptCheck.injectParentId}`);
       seg0Cmd = `${seg0Cmd.slice(0, sp.start)}${rep}${seg0Cmd.slice(sp.end)}`;
     }
-    if (agyTranscriptCheck.injectSelfId && !spans.some((s) => s.kind === "id")) {
+    if (agyTranscriptCheck.injectSelfId && !hasIdSpan && !hasDD) {
       const m = seg0Cmd.match(/(\s+2>(?:&1|\s*(?:\/dev\/null|nul)))+\s*$/i);
       seg0Cmd = m ? `${seg0Cmd.slice(0, m.index).trimEnd()} --id ${agyTranscriptCheck.injectSelfId}${m[0]}` : `${seg0Cmd.trimEnd()} --id ${agyTranscriptCheck.injectSelfId}`;
     }
@@ -2934,6 +3024,7 @@ export async function handleRunCommand(ctx) {
     mintGrant({ subcommand: agyTranscriptCheck.subcommand, targetConvId: agyTranscriptCheck.targetConvId || null, isMutation: Boolean(agyTranscriptCheck.isAccessMutation), ...(agyTranscriptCheck.subcommand === "user-export" ? { requestDigest: agyTranscriptCheck.requestDigest } : {}) }, agyTranscriptCheck.subcommand === "user-export" ? "agy-context transcript export --user-export" : "");
   }
 
-  const isAsk = Boolean(agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk);
-  respond({ decision: isAsk ? "force_ask" : "allow", ...(isAsk ? { reason: agyTranscriptCheck.forceAskReason } : {}), ...(Object.keys(overwrite).length > 0 ? { overwrite } : {}) });
+  const isAsk = Boolean((agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk) || pendingNativeDbAsk);
+  const askReason = agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk ? agyTranscriptCheck.forceAskReason : pendingNativeDbAsk?.reason;
+  respond({ decision: isAsk ? "force_ask" : "allow", ...(isAsk ? { reason: askReason } : {}), ...(Object.keys(overwrite).length > 0 ? { overwrite } : {}) });
 }
