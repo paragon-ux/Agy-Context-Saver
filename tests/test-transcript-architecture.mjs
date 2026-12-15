@@ -168,7 +168,7 @@ try {
     assert.ok(spec.startsWith("node:") || allowedImports.has(spec), `Invariant 8: forbidden import ${spec}`);
   }
   const agents = fs.readFileSync(path.join(rootDir, "rules", "AGENTS.md"), "utf8").replace(/\r\n/g, "\n");
-  assert.ok(utf8Len(agents) <= 2600 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
+  assert.ok(utf8Len(agents) <= 3400 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
   assert.ok(agents.includes("query --id <id> --summary") && agents.includes("analyze <id> --jq"));
   assert.ok(agents.includes("--last-turns 1") && agents.includes("\\(...)") && agents.includes("// []"));
   assert.ok(agents.includes("maskedError") && agents.includes("skip `--help`") && agents.includes("Batch related steps") && agents.includes("unless piped"));

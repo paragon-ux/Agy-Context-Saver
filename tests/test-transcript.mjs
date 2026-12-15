@@ -7506,10 +7506,49 @@ try {
       const callFlagRes = runCli(["transcript", "step", "1", s23Id, "--call", "2", "--field", "tool_args:CommandLine"]);
       assert.equal(callFlagRes.status, 0, callFlagRes.stderr);
       assert.match(callFlagRes.stdout, /agy-context transcript step --steps 1/);
+      const multiCallClamp = runCli(["transcript", "step", "1", s23Id, "--field", "tool_calls"]);
+      assert.equal(multiCallClamp.status, 0, multiCallClamp.stderr);
+      assert.match(multiCallClamp.stdout, /or --step 1#<call>/, "Clamped multi-call step must hint --step N#<call>");
       const oobCall = runCli(["transcript", "step", "1#9", s23Id]);
       assert.equal(oobCall.status, 0, oobCall.stderr);
       assert.match(oobCall.stdout, /indices 0\.\.2\); requested #9 not found/);
       assert.equal(runCli(["transcript", "step", "1#2", s23Id, "--call", "2"]).status, 1);
+
+      // 3b. Contextual DB-only hints (hook-rewritten + step gaps) shown ONLY when sibling .db exists AND caller is unrestricted
+      const s23ConvDir = path.join(path.dirname(brainDir), "conversations");
+      const s23DbPath = path.join(s23ConvDir, `${s23Id}.db`);
+      fs.mkdirSync(s23ConvDir, { recursive: true });
+      fs.writeFileSync(s23DbPath, "");
+      try {
+        const rwHintMd = runCli(["transcript", "query", "--summary", "--", "--steps", s23Id]);
+        assert.match(rwHintMd.stdout, /omit effective post-hook arguments.*do not infer from local hook source.*conversations/);
+        // Add a step gap (skip index 5, write index 6) and check health gap hint for unrestricted vs restricted self-only child
+        const s23GapPath = path.join(brainDir, s23Id, ".system_generated", "logs", "transcript.jsonl");
+        fs.appendFileSync(s23GapPath, JSON.stringify({ step_index: 6, type: "GENERIC", status: "DONE", content: "after gap" }) + "\n");
+        const hGapMd = runCli(["transcript", "health", s23Id]);
+        assert.match(hGapMd.stdout, /Missing JSONL step gaps or pre-fork steps.*conversations.*mode=ro", uri=True/);
+        // Self-only child inspecting its own transcript must NEVER see the DB path hint
+        const s23Self = "dd232323-2323-4232-8232-232323232323";
+        writeS23(s23Self, [
+          { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${s23Id} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nSelf child` },
+          { step_index: 3, type: "GENERIC", status: "DONE", content: "A pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\n\nerr" }
+        ]);
+        const s23SelfDb = path.join(s23ConvDir, `${s23Self}.db`);
+        fs.writeFileSync(s23SelfDb, "");
+        try {
+          const selfEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: s23Self };
+          const selfH = runCli(["transcript", "health", s23Self], selfEnv);
+          assert.equal(selfH.stdout.includes("conversations/"), false, "Restricted self-only child must not receive DB path hint in health");
+          const selfQ = runCli(["transcript", "query", "err", s23Self, "--summary"], selfEnv);
+          assert.equal(selfQ.stdout.includes("conversations/"), false, "Restricted self-only child must not receive DB path hint in query --summary");
+          assert.match(selfQ.stdout, /do not infer them from local hook source/);
+        } finally {
+          fs.rmSync(path.join(brainDir, s23Self), { recursive: true, force: true });
+          fs.rmSync(s23SelfDb, { force: true });
+        }
+      } finally {
+        fs.rmSync(s23DbPath, { force: true });
+      }
 
       // 4. list --id-prefix matches conversation ID directory directly without false body hits & stays blocked under active policy
       const prefJson = JSON.parse(runCli(["transcript", "list", "--id-prefix", "aa232323", "--json"]).stdout);
