@@ -1140,8 +1140,15 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
   const cwd = ctx?.cwd || "";
   const cwdState = createCwdTracker(cwd);
   const benchDisabled = isBenchmarkGuardDisabled(convId, ctx);
-  let pendingForceAsk = null;
-  const record = (res) => (!res ? null : res.decision === "deny" ? res : ((pendingForceAsk ||= res), null));
+  const pendingAskReasons = [];
+  const record = (res) => {
+    if (!res) return null;
+    if (res.decision === "deny") return res;
+    if (res.decision === "force_ask" && res.reason) {
+      for (const line of String(res.reason).split("\n")) if (line && !pendingAskReasons.includes(line)) pendingAskReasons.push(line);
+    }
+    return null;
+  };
 
   for (let segIdx = 0; segIdx < segments.length; segIdx++) {
     const seg = segments[segIdx];
@@ -1274,7 +1281,7 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
       }
     }
   }
-  return pendingForceAsk;
+  return pendingAskReasons.length ? { decision: "force_ask", reason: pendingAskReasons.join("\n") } : null;
 }
 
 // ============================================================================
@@ -2815,7 +2822,7 @@ export async function handleRunCommand(ctx) {
     respond({ decision: "deny", reason: agyTranscriptCheck.reason });
   }
 
-  let isSpillover = false, spilloverTok = null, taskMatch = null, taskState = null, pendingNativeDbAsk = null;
+  let isSpillover = false, spilloverTok = null, taskMatch = null, taskState = null;
 
   if (!agyTranscriptCheck.allowed) {
     const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
@@ -2866,7 +2873,6 @@ export async function handleRunCommand(ctx) {
 
     const nativeDbVerdict = checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ctx, callerAccess);
     if (nativeDbVerdict?.decision === "deny") respond(nativeDbVerdict);
-    if (nativeDbVerdict?.decision === "force_ask") pendingNativeDbAsk = nativeDbVerdict;
   }
 
   // Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`)
@@ -2875,7 +2881,7 @@ export async function handleRunCommand(ctx) {
   const allowInternalReadRewrite = Boolean(isSingleUnchainedShellCmd(segments) && (isSpillover || (taskMatch && taskState === "COMPLETED")));
   let effectiveCmd = rawCmd;
 
-  if (rtk && !agyTranscriptCheck.isAnalyze && !pendingNativeDbAsk && !mutVerdict) {
+  if (rtk && !agyTranscriptCheck.isAnalyze && !mutVerdict) {
     if (rtkMode === "pregate" || (rtkMode === "off" && allowInternalReadRewrite)) {
       const gated = rewriteCommandViaRtkPreGate(rawCmd, rtk, { allowInternalReadRewrite, preSegments: segments, cwd });
       if (gated.decision !== "allow") respond({ decision: gated.decision, reason: gated.reason });
@@ -3038,8 +3044,7 @@ export async function handleRunCommand(ctx) {
 
   const askReasons = [...new Set([
     agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk ? agyTranscriptCheck.forceAskReason : "",
-    mutVerdict?.reason || "",
-    pendingNativeDbAsk?.reason || ""
+    mutVerdict?.reason || ""
   ].filter(Boolean))];
   const isAsk = askReasons.length > 0;
   respond({ decision: isAsk ? "force_ask" : "allow", ...(isAsk ? { reason: askReasons.join("\n") } : {}), ...(Object.keys(overwrite).length > 0 ? { overwrite } : {}) });

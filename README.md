@@ -84,7 +84,7 @@ Core ACS runs a lightweight pre-tool hook alongside RTK (1.1.0 or newer) on top 
 
 - Compresses noisy test, build, lint, container, and `git` output through RTK while leaving inspection tools like `rg`, `git diff`, and `ls` lossless.
 - Keeps large workspace file reads bounded to explicit line slices while letting normal files (up to 800 lines and 45 KiB) pass directly.
-- Blocks accidental edits to protected hook, state, conversation database, and configuration files, and gates read-only native SQLite database diagnostics behind user confirmation or explicit parent authorization.
+- Blocks accidental edits to protected hook, state, conversation database, and configuration files, and allows verified unrestricted sessions to run strictly read-only native SQLite database diagnostics while denying mutations, bulk copies, non-read-only opens, and restricted child sessions.
 - Stops background-task polling loops with exponential backoff so agents wait for completion notifications instead of spinning.
 - Lets parent sessions limit which transcripts child subagents and `/swarm` workers can read.
 

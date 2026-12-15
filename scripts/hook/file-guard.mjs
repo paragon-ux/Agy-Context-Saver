@@ -418,13 +418,11 @@ export async function handleInspectionTool(ctx) {
   }
 
   // Check 2d: Cross-conversation brain artifact, native conversation DB & restricted-child user-export isolation (runs BEFORE Pass 2 metrics!)
-  let pendingNativeDbAsk = null;
   for (const cand of allCandidates) {
     if (handledInternal.has(cand)) continue;
     if (isNativeConversationDbPath(cand, cwd, ctx, { includeAncestors: isRecursiveDiscoveryTool })) {
       const dbVerdict = evaluateNativeDbAccess(convId, ctx, { callerAccess });
       if (dbVerdict.decision === "deny") respond(dbVerdict);
-      if (dbVerdict.decision === "force_ask") pendingNativeDbAsk ??= dbVerdict;
     }
     if (isCrossConversationTargetDenied(cand, convId, ctx, callerAccess)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's brain artifacts is prohibited under Parent Transcript Isolation." });
@@ -463,9 +461,9 @@ export async function handleInspectionTool(ctx) {
     });
   }
 
-  if (safeHarborCandidates.size > 0 && safeHarborCandidates.size === allCandidates.length) respond(pendingNativeDbAsk || { decision: "allow" });
+  if (safeHarborCandidates.size > 0 && safeHarborCandidates.size === allCandidates.length) respond({ decision: "allow" });
   if (allCandidates.length > 0 && allCandidates.every((c) => safeHarborCandidates.has(c) || isAntigravitySpecialFile(c, cwd))) {
-    respond(pendingNativeDbAsk || { decision: "allow" });
+    respond({ decision: "allow" });
   }
 
   // Check 2e: Unified 800L / 45 KiB workspace auto-allow & slice policy for read_file & view_file
@@ -477,7 +475,7 @@ export async function handleInspectionTool(ctx) {
     }
   }
 
-  respond(pendingNativeDbAsk || { decision: "allow" });
+  respond({ decision: "allow" });
 }
 
 const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:cat|head|tail|less|more|dd|sed|awk|grep|rg|cut|sort|type|get-content)\s|(?:^|\s)<[^<]|(?<=\w)<[~/$."']/i;

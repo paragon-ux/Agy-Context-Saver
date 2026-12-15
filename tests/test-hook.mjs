@@ -7791,16 +7791,15 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       `python3 -c 'import shutil; shutil.copy("${acSumDb}", "${path.join(acWs, "copy.db")}")'`
     ];
 
-    // Top-level: read-only -> force_ask; non-readonly / mutations / bulk copy -> deny
+    // Top-level: strictly read-only -> allow; non-readonly / mutations / bulk copy -> deny
     for (const cmd of [roSqlite, roPragmaInfo, roPy, roPyEsc, roNode, lsConv]) {
       const r = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } });
-      assert.equal(r.decision, "force_ask", `Top-level read-only DB access must force_ask: ${cmd} -> ${JSON.stringify(r)}`);
-      assert.match(r.reason || "", /NATIVE CONVERSATION DB ACCESS/);
+      assert.equal(r.decision, "allow", `Top-level read-only DB access must allow: ${cmd} -> ${JSON.stringify(r)}`);
     }
     for (const cmd of [rwSqlite, rwPy, rwPyNoUri, rwPySecond, rwNode, spoofEcho, multiOpen, sqlDel, pipedDel, pragmaWrite, dotBackup, dotDump, dotShell, rmDb, ...bulkCmds]) {
       assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `Top-level unsafe/bulk DB access must deny: ${cmd}`);
     }
-    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: acConvDir } } }).decision, "force_ask");
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: acConvDir } } }).decision, "allow");
     assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "write_file", args: { Path: path.join(acAnnDir, "a.pbtxt"), Content: "x" } } }).decision, "deny");
     assert.equal(runHook({ conversationId: "global", cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Missing/global caller identity must fail closed on DB access");
 
@@ -7830,7 +7829,7 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       version: 2, activeOwnerId: acTop,
       policies: { [acTop]: { ownerId: acTop, mode: "allowlist", allow: [acCliAllowChild], deny: [acAllowChild], updatedAt: Date.now(), ttlMs: 3600000 } }
     });
-    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", "Policy owner (source=owner) must force_ask for read-only DB");
+    assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "Policy owner (source=owner) must allow read-only DB");
     assert.equal(runHook({ conversationId: acCliAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "CLI --allow child (source=cli-allow-list) must allow read-only DB");
     assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Tier 2 CLI --deny must override Tier 4 launch allow on DB access");
     assert.equal(runHook({ conversationId: acDefaultChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Unmatched allowlist child must hard-deny DB access");
@@ -7838,7 +7837,7 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       version: 2, activeOwnerId: acTop,
       policies: { [acTop]: { ownerId: acTop, mode: "open", allow: [], deny: [], updatedAt: Date.now(), ttlMs: 3600000 } }
     });
-    assert.equal(runHook({ conversationId: acDefaultChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", "Cohort-wide open without individual allow/directive must force_ask");
+    assert.equal(runHook({ conversationId: acDefaultChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "allow", "Unrestricted open-mode child must allow read-only DB");
     setAcPolicy("{corrupt-json");
     assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: roSqlite, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "Corrupt policy state must fail closed on DB access");
     setAcPolicy(prevAcPolicy);
@@ -7920,10 +7919,14 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       for (const [cid, cdir, cmd] of r01DenyCases) {
         assert.equal(runHook({ conversationId: cid, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R01 compound deny must beat pending approval: ${cmd}`);
       }
-      const mixedAsk = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `echo '{}' > "${acMcpCfg}" && ${roSqlite}`, WaitMsBeforeAsync: 5000 } } });
+      const mixedAsk = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `echo '{}' > "${acMcpCfg}" && echo '{}' > benchmarks/ground_truth.json`, WaitMsBeforeAsync: 5000 } } });
       assert.equal(mixedAsk.decision, "force_ask");
-      assert.match(mixedAsk.reason || "", /GEMINI CONFIG MUTATION[\s\S]*NATIVE CONVERSATION DB ACCESS/);
+      assert.match(mixedAsk.reason || "", /GEMINI CONFIG MUTATION[\s\S]*BENCHMARK MUTATION DETECTED/);
       assert.equal(mixedAsk.overwrite?.CommandLine, undefined, "R01: mixed approval must not rewrite CommandLine");
+      const cfgPlusRoDb = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `echo '{}' > "${acMcpCfg}" && ${roSqlite}`, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(cfgPlusRoDb.decision, "force_ask");
+      assert.match(cfgPlusRoDb.reason || "", /GEMINI CONFIG MUTATION/);
+      assert.equal(cfgPlusRoDb.overwrite?.CommandLine, undefined, "R01: config approval paired with read-only DB must not rewrite CommandLine");
       const grantsDir = path.join(stateDir, "grants");
       const grantsBefore = fs.existsSync(grantsDir) ? fs.readdirSync(grantsDir).length : 0;
       assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `echo '{}' > "${acMcpCfg}" && agy-context transcript health ${acTop}`, WaitMsBeforeAsync: 5000 } } }).decision, "deny");
@@ -7952,14 +7955,14 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
 
       // R02: canonical alias classification across file tools, shell operands, SQLite URIs, and inline literals + positive controls
       if (hasFileLinks) {
-        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "force_ask");
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "allow");
         assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "allow");
         assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "deny");
         assert.equal(runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "deny");
         const bigUnbounded = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: bigAlias } } });
         assert.equal(bigUnbounded.decision, "deny", "R02: >45 KiB aliased DB must preserve file-size denial precedence");
         assert.match(bigUnbounded.reason || "", /Full-file inspection/);
-        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: bigAlias, StartLine: 1, EndLine: 5 } } }).decision, "force_ask");
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: bigAlias, StartLine: 1, EndLine: 5 } } }).decision, "allow");
         assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: bigAlias, StartLine: 1, EndLine: 5 } } }).decision, "deny");
         assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "write_file", args: { Path: aliasFile, Content: "x" } } }).decision, "deny");
         assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: benignLink } } }).decision, "allow");
@@ -7973,7 +7976,7 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
           `node -e 'import {DatabaseSync} from "node:sqlite"; new DatabaseSync("data.bin", {readOnly: true})'`
         ];
         for (const cmd of fileAliasRo) {
-          assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", `R02 top-level file alias must force_ask: ${cmd}`);
+          assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 top-level file alias must allow: ${cmd}`);
           assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 allowed child file alias must allow: ${cmd}`);
           assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 denied child file alias must deny: ${cmd}`);
           assert.equal(runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 self-only child file alias must deny: ${cmd}`);
@@ -7991,7 +7994,7 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
         }
       }
       if (hasDirLinks) {
-        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: aliasDir } } }).decision, "force_ask");
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: aliasDir } } }).decision, "allow");
         assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: aliasDir } } }).decision, "allow");
         assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: aliasDir } } }).decision, "deny");
         assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "write_file", args: { Path: path.join(aliasDir, "new.db"), Content: "x" } } }).decision, "deny");
@@ -8003,7 +8006,7 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
           [aliasRoot, `sqlite3 -readonly conversation_summaries.db "SELECT 1"`]
         ];
         for (const [cdir, cmd] of dirAliasRo) {
-          assert.equal(runHook({ conversationId: acTop, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", `R02 top-level dir/root alias must force_ask: ${cmd}`);
+          assert.equal(runHook({ conversationId: acTop, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 top-level dir/root alias must allow: ${cmd}`);
           assert.equal(runHook({ conversationId: acAllowChild, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 allowed child dir/root alias must allow: ${cmd}`);
           assert.equal(runHook({ conversationId: acDenyChild, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 denied child dir/root alias must deny: ${cmd}`);
         }
