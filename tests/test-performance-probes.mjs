@@ -189,7 +189,9 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
   const { hasCodeInterpreterUserExportMutation, classifyNativeDbShellWriteRisk } = await import("../scripts/hook/common.mjs");
   const payloads = [
     "~/.gemini/transcripts " + ".replace(".repeat(8000),
-    "~/.gemini/transcripts " + "open(".repeat(8000)
+    "~/.gemini/transcripts " + "open(".repeat(8000),
+    "import {".repeat(4000) + " rm ",
+    "from os import ".repeat(4000)
   ];
   for (const p of payloads) {
     const t0 = performance.now();

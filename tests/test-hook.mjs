@@ -8049,6 +8049,7 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
         `sqlite3 -readonly "${acDbFile}" < "${path.join(acWs, "regular.txt")}"`,
         `sqlite3 -readonly "${acDbFile}" <<< "SELECT 1"`,
         `sqlite3 -json -separator '|' -readonly "${acDbFile}" "SELECT id FROM steps WHERE role='system'"`,
+        `sh -c 'sqlite3 -json -separator "|" -readonly "${acDbFile}" "SELECT 1"'`,
         `sqlite3 -readonly "${acDbFile}" "SELECT id FROM steps WHERE text LIKE '%delete%' OR text LIKE '%write%'"`,
         `python3 -c "import sqlite3, sys; c=sqlite3.connect('file:${acSumDb}?mode=ro', uri=True); sys.stdout.write(str(c.execute('SELECT 1').fetchall()))"`,
         `node -e "import {DatabaseSync} from 'node:sqlite'; const d=new DatabaseSync('${acDbFile}',{readOnly:true}); process.stdout.write(JSON.stringify(d.prepare('SELECT 1').all()))"`
@@ -8060,10 +8061,22 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
         `sqlite3 "${acDbFile}" -readonly`,
         `sqlite3 -- -readonly "${acDbFile}" "SELECT 1"`,
         `sqlite3 -separator -readonly "${acDbFile}" "SELECT 1"`,
+        `sqlite3 -maxsize -readonly "${acDbFile}" "SELECT 1"`,
+        `sqlite3 -heap -readonly "${acDbFile}" "SELECT 1"`,
+        `sqlite3 -A -c -readonly "${acDbFile}" "SELECT 1"`,
+        `sqlite3 -Ac -readonly "${acDbFile}" "SELECT 1"`,
         `sqlite3 -init "${path.join(acWs, "regular.txt")}" -readonly "${acDbFile}" "SELECT 1"`,
         `sh -c 'sqlite3 "${acDbFile}" "SELECT '\''-readonly'\''"'`,
+        `sh -c 'sqlite3 -readonly "${acSumDb}" "SELECT 1" & sqlite3 "${acDbFile}" "SELECT 1"'`,
         `python3 -c "import os; os.remove('${acDbFile}')"`,
+        `python3 -c "from os import remove; remove('${acDbFile}')"`,
+        `python3 -c "from os import system; system('true ${acDbFile}')"`,
+        `python3 -c "import os as o; o.remove('${acDbFile}')"`,
         `node -e "import fs from 'node:fs'; fs.writeFileSync('${acDbFile}', '')"`,
+        `node -e "import { rm } from 'node:fs/promises'; await rm('${acDbFile}')"`,
+        `node -e "import { unlink } from 'node:fs/promises'; await unlink('${acDbFile}')"`,
+        `ruby -e "File.delete('${acDbFile}')"`,
+        `perl -e "unlink '${acDbFile}'"`,
         `sqlite3 -readonly "${acDbFile}" "SELECT 1" > "${path.join(acWs, "dump2.txt")}"`
       ]) {
         assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: badDbCmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `SEC-3/RUN-3 unsafe DB command must deny: ${badDbCmd}`);

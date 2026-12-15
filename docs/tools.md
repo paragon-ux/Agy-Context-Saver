@@ -138,10 +138,10 @@ Extracts untruncated fields from `transcript_full.jsonl` (falling back to normal
 | Flag / Argument | Value | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `<steps>` / `--step` | `<N\|N#C\|N,M\|N-M\|N..M>` | Required* | Step index, 0-based tool-call selector (`494#7`, matching `[prev tool: Step P#idx]`), comma list (`10,12,15`), hyphen range (`10-15`), or dot range (`10..15`). (*Or pass `--start <N> --end <M>`.) |
-| `--call` | `<N>` | `(none)` | Extract a single 0-based tool call from a multi-call turn (equivalent to `N#C` on a single step; works with `--field tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`). |
+| `--call` | `<N>` | `(none)` | Extract a single 0-based tool call from a multi-call turn (equivalent to `N#C` on a single step; defaults `--field` to `tool_args`, and also works with `tool_calls`, `tool_args:<Key>`, or `all`). |
 | `[<id>]` / `--id` | `<uuid>` | Active / auto | Conversation UUID (second positional arg or `--id`). |
 | `--start` / `--end` | `<N>` | `(none)` | Inclusive step range bounds when `--step` is omitted. |
-| `--field` | `<spec>` | `all` | Target field: `content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`. |
+| `--field` | `<spec>` | `all` (`tool_args` with `N#C` / `--call`) | Target field: `content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all` (defaults to `all` for whole steps, or `tool_args` when `N#C` or `--call <N>` is used). |
 | `--head` / `--tail` | `<N>` | `(none)` | Return only the first or last `N` lines across any rendered `--field` Markdown output, or slice textual `--json` projections (`content`, `thinking`, and string-valued `tool_args:<Key>`, adding `lineSlice` metadata while rejecting structured `--json` fields; aliases: `--head-lines`, `--tail-lines`). |
 | `--line-start` / `--line-end` | `<N>` | `(none)` | 1-indexed inclusive line slice across any rendered `--field` Markdown output or textual `--json` projection (`content`, `thinking`, string-valued `tool_args:<Key>`; single-line payloads wrap into 120 Unicode code points per slice when line-slicing). |
 | `--include-thinking` | `(none)` | `false` | Include model thinking blocks in `--field all` Markdown output (omitted by default; `--field thinking` always works directly). |
@@ -187,7 +187,7 @@ Lists and searches conversation directories across Antigravity brain roots (`~/.
 | Flag / Argument | Value | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `<pattern>` / `--query` | `<regex>` | `(none)` | Case-insensitive regex or substring search across conversations (opening prompt checked regardless of `step_index`, hydrating truncated openings from `transcript_full.jsonl`). |
-| `--id-prefix` | `<hex>` | `(none)` | Case-insensitive prefix match against conversation directory IDs (4 to 36 hex or hyphen characters; works standalone or alongside other filters). |
+| `--id-prefix` | `<hex>` | `(none)` | Case-insensitive prefix match against conversation directory IDs (any non-empty prefix; works standalone or alongside other filters). |
 | `--opening` | `(none)` | `false` | Requires `<pattern>` / `--query`; restricts search strictly to each session's opening prompt or task brief. |
 | `--kind` | `top-level \| subagent \| swarm \| all` | `(all)` | Filter sessions by detected lineage kind (`--top-level` is shorthand for `--kind top-level`). |
 | `--has-children` | `(none)` | `false` | Filter to parent sessions that spawned at least one child session (reports `childCount`). |
