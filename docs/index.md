@@ -2,7 +2,7 @@
 
 Agy-Context-Saver (v2.3.0) keeps Google Antigravity sessions focused and fast on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). It packages two independent modules:
 
-- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched 214-step audit, it ran 4.26x faster (78 s vs. 332 s) with 85% fewer turns (7 vs. 47), 49% less delivered context (191.5 KB vs. 372.9 KB), and zero terminal spillovers (vs. 25), while keeping earlier commands and outputs recoverable after `/compact`.
+- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched 214-step audit, it ran 7.06x faster (47 s vs. 332 s) with 85% fewer turns (7 vs. 47), 65% less delivered context (131.3 KB vs. 372.9 KB), and zero terminal spillovers (vs. 25), while keeping earlier commands and outputs recoverable after `/compact`.
 - **Core ACS** (`agy-context` + hook + RTK): Active-session context protection that compresses noisy terminal output through RTK (1.1.0+), keeps large workspace file reads bounded, guards protected state and config files, and backs off background-task polling loops.
 
 ![Agy-Context-Saver and RTK execution topology](assets/architecture-overview.svg)
@@ -11,7 +11,7 @@ Agy-Context-Saver (v2.3.0) keeps Google Antigravity sessions focused and fast on
 
 **ACS-Transcript**
 
-- **[ACS-Transcript vs. native Antigravity](transcript-cli.md):** Side-by-side comparison, eight-iteration benchmark, output budgets, and design invariants.
+- **[ACS-Transcript vs. native Antigravity](transcript-cli.md):** Side-by-side comparison, nine-iteration benchmark, output budgets, and design invariants.
 - **[CLI and hook reference](tools.md):** Flags, defaults, and examples for `agy-context transcript`, workspace file bounds, and setup commands.
 
 **Core ACS**
@@ -39,7 +39,7 @@ Agy-Context-Saver (v2.3.0) keeps Google Antigravity sessions focused and fast on
 | `analyze` | Runs bounded local `jq` filters for structured counts and cross-step joins. |
 | `export` | Writes readable local Markdown snapshots or redacted summary indexes. |
 
-ACS-Transcript sits behind a clean module boundary (`lib/transcript-core.mjs`) so it can eventually move to a standalone package. Halving delivered context (191.5 KB vs. 372.9 KB) and avoiding 25 spillovers keeps the active context window clear for ongoing work while preserving exact step-level recall after `/compact` (see [ACS-Transcript vs. native Antigravity](transcript-cli.md)):
+ACS-Transcript sits behind a clean module boundary (`lib/transcript-core.mjs`) so it can eventually move to a standalone package. Cutting delivered context by 65% (131.3 KB vs. 372.9 KB) and avoiding 25 spillovers keeps the active context window clear for ongoing work while preserving exact step-level recall after `/compact` (see [ACS-Transcript vs. native Antigravity](transcript-cli.md)):
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](assets/transcript-cli-benchmark.svg)
 

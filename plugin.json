@@ -3,7 +3,7 @@
   "name": "agy-context-saver",
   "displayName": "Agy-Context-Saver",
   "version": "2.3.0",
-  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 4.26x faster with post-compaction recall.",
+  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "paragon-ux",

@@ -8,7 +8,7 @@
 
 Agy-Context-Saver keeps Google Antigravity sessions focused and fast on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). It ships two independent modules in one package:
 
-- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched live audit, it ran 4.26x faster with 85% fewer turns and 49% less delivered context than reading raw logs, while keeping exact earlier commands and outputs recoverable after `/compact`.
+- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched live audit, it ran 7.06x faster with 85% fewer turns and 65% less delivered context than reading raw logs, while keeping exact earlier commands and outputs recoverable after `/compact`.
 - **Core ACS** (`agy-context` + hook + RTK): Live-session context protection that compresses noisy terminal output, keeps large file reads bounded, guards configuration files, and stops background-task polling loops.
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](docs/assets/transcript-cli-benchmark.svg)
@@ -48,18 +48,18 @@ ACS-Transcript stays isolated from the hook code so it can work on its own and m
 
 ### Measured performance vs. raw logs
 
-We audited the same 214-step conversation using the same Antigravity model, setup, and prompt (three matched runs, median reported):
+We audited the same 214-step conversation using the same Antigravity model, setup, and prompt (final `v2.3.0` Iteration 9 run, improving on the Iteration 8 three-run median of 78 s and 191.5 KB):
 
 | Metric | Native Antigravity | ACS-Transcript | Difference |
 | :--- | :---: | :---: | :---: |
-| Wall time | 332 s | 78 s (76 to 78 s) | 4.26x faster |
+| Wall time | 332 s | 47 s | 7.06x faster |
 | Turns | 47 | 7 | 85% fewer |
-| Delivered output | 372.9 KB | 191.5 KB (148.0 to 215.3 KB) | 49% smaller |
+| Delivered output | 372.9 KB | 131.3 KB | 65% smaller |
 | Terminal spillovers | 25 | 0 | Zero spills |
 
-Cutting the payload nearly in half leaves more room in the active context window for real work. Because `query` and `step` read the full log on disk, Antigravity can still recover exact commands, masked shell failures, and file slices that `/compact` summaries drop. Delivered output bytes are not model token counts, and results vary by task and model.
+Cutting the payload by nearly two-thirds leaves more room in the active context window for real work. Because `query` and `step` read the full log on disk, Antigravity can still recover exact commands, masked shell failures, and file slices that `/compact` summaries drop. Delivered output bytes are not model token counts, and results vary by task and model.
 
-For the full eight-iteration benchmark, side-by-side diagram, output budgets, and design invariants, read the [ACS-Transcript vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
+For the full nine-iteration benchmark, side-by-side diagram, output budgets, and design invariants, read the [ACS-Transcript vs. native Antigravity guide](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/).
 
 ### Export a conversation
 
