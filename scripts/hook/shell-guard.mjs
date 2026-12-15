@@ -2688,7 +2688,23 @@ function checkShellCrossConversationBrainAccess(segments, inspectableCombined, c
 }
 
 const REL_NATIVE_DB_IN_AGY_ROOT_RE = /(?:^|[\s'"`=(,;:/\\])(?:conversations|annotations|chapter_titles|conversation_summaries\.db|[a-z0-9_]+_summaries_proto\.pb)(?:$|[\/\\'"`\s;|&)?])/i;
-const NATIVE_DB_QUOTED_LIT_RE = /(['"`])((?:\\.|(?!\1)[^\\\r\n])+)\1/g;
+function extractQuotedLiterals(text) {
+  const out = [], noClose = { "'": -1, '"': -1, "`": -1 };
+  for (let i = 0; i < text.length; i++) {
+    const q = text[i];
+    if ((q !== "'" && q !== '"' && q !== "`") || i < noClose[q]) continue;
+    let lit = "", j = i + 1, closed = false;
+    for (; j < text.length && text[j] !== "\r" && text[j] !== "\n"; j++) {
+      if (text[j] === "\\" && j + 1 < text.length && text[j + 1] !== "\r" && text[j + 1] !== "\n") {
+        const n = text[++j];
+        lit += "'\"`\\".includes(n) ? n : "\\" + n;
+      } else if (text[j] === q) { closed = true; break; }
+      else lit += text[j];
+    }
+    if (closed) { if (lit) out.push(lit); i = j; } else noClose[q] = j;
+  }
+  return out;
+}
 const NATIVE_DB_BULK_COPY_VERBS = wordSet("cp rsync tar zip unzip 7z 7za gzip gunzip bzip2 xz dd install scp sftp ln");
 const NATIVE_DB_RAW_DUMP_VERBS = wordSet("cat head tail base64 xxd od strings sqlite3");
 
@@ -2745,11 +2761,7 @@ function checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ct
       }
       if (!segHit && hasExec) {
         for (const part of segParts) {
-          for (const m of part.matchAll(NATIVE_DB_QUOTED_LIT_RE)) {
-            const lit = m[2].replace(/\\(['"`\\])/g, "$1");
-            if (allCwds.some((c) => isNativeConversationDbPath(lit, c, ctx, { cheapProbe: true }))) { segHit = true; break; }
-          }
-          if (segHit) break;
+          if (extractQuotedLiterals(part).some((lit) => allCwds.some((c) => isNativeConversationDbPath(lit, c, ctx, { cheapProbe: true })))) { segHit = true; break; }
         }
       }
       if (segHit) {

@@ -191,7 +191,9 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
     "~/.gemini/transcripts " + ".replace(".repeat(8000),
     "~/.gemini/transcripts " + "open(".repeat(8000),
     "import {".repeat(4000) + " rm ",
-    "from os import ".repeat(4000)
+    "from os import (".repeat(4000),
+    'sqlite3 "' + '\\"'.repeat(10000) + "\\",
+    'sqlite3 "' + '\\"'.repeat(10000) + "\\\nfoo\""
   ];
   for (const p of payloads) {
     const t0 = performance.now();
@@ -200,7 +202,16 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
     const dt = performance.now() - t0;
     assert.ok(dt < 25, `Mutation classifier exceeded 25ms ReDoS ceiling (${dt.toFixed(2)}ms)`);
   }
-  console.log("✓ Mutation regexes stayed linear (< 25ms on 8,000-repeat open( / .replace( inputs)");
+  const tShellQuote = performance.now();
+  const qHook = spawnSync(process.execPath, [hookScript], {
+    input: JSON.stringify({ conversationId: "conv-perf-quote", cwd: hermetic.profileDir, toolCall: { name: "run_command", args: { CommandLine: `python3 -c 'x = "${'\\"'.repeat(10000)}'` } } }),
+    encoding: "utf-8"
+  });
+  assert.equal(qHook.status, 0);
+  assert.equal(JSON.parse(qHook.stdout.trim()).decision, "allow");
+  const dtShellQuote = performance.now() - tShellQuote;
+  assert.ok(dtShellQuote < 1000, `Ordinary python3 unclosed escaped-quote hook exceeded 1000ms (${dtShellQuote.toFixed(1)}ms)`);
+  console.log(`✓ Mutation & quoted-literal scanners stayed linear (hook unclosed-quote probe: ${dtShellQuote.toFixed(1)}ms)`);
 }
 
 hermetic.cleanup();
