@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-context-saver",
   "displayName": "Agy-Context-Saver",
-  "version": "2.2.3",
-  "description": "Save tokens and prevent context bloat in Google Antigravity with RTK shell compression, bounded file reads, and fast CLI transcript search.",
+  "version": "2.3.0",
+  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "paragon-ux",
@@ -22,8 +22,8 @@
     "agentic-coding"
   ],
   "suggestedPrompts": [
-    "Run agy-context transcript health to audit context health and token consumption for this session",
-    "Search this conversation's transcript for earlier tool errors using agy-context transcript query",
+    "Run agy-context transcript health to audit turns, errors, masked failures, background tasks, and polling",
+    "Search earlier or pre-compaction steps for tool errors and exact line ranges using agy-context transcript query and step",
     "Inspect recent conversation turns cleanly without raw JSON bloat using agy-context transcript read"
   ]
 }

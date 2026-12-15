@@ -420,7 +420,9 @@ export function isProtectedUserExportDirPath(rawPath, cwd = "", { includeAncesto
 }
 
 const CODE_USER_EXPORT_MUTATION_RE =
-  /\b(?:write|writeSync|writeFile|writeFileSync|writeTextFile|writeTextFileSync|write_text|write_bytes|writealltext|writeallbytes|writealllines|appendalltext|appendFile|appendFileSync|createWriteStream|openSync|unlink|unlinkSync|rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|mkdir|mkdirSync|mkdir_p|makedirs|rename|renameSync|renames|chmod|chmodSync|chown|chownSync|copyFile|copyFileSync|cp|cp_r|cpSync|symlink|symlinkSync|symlink_to|link|linkSync|hardlink_to|truncate|truncateSync|rmtree|remove|removeSync|removedirs|remove_tree|delete|shutil|set-content|add-content|out-file|clear-content|file_put_contents|new-item|remove-item|move-item|copy-item|rename-item|move|utime|utimes|utimesSync|touch|exec|execSync|spawn|spawnSync|subprocess|popen|system|eval|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|exportReadableTranscriptToDir)\b|\bos\.replace\b|\bf?open\s*\([^,)]+,(?:\s*mode\s*=\s*)?\s*['"][rbUt]*[wa+x]|\bf?open\s*\([^,)]+,\s*['"][><+]|\bmode\s*=\s*['"][rbUt]*[wa+x]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbUt]*[wa+x]|\.replace\s*\(\s*[^,)]+\s*\)/i;
+  /\b(?:write|writeSync|writeFile|writeFileSync|writeTextFile|writeTextFileSync|write_text|write_bytes|writealltext|writeallbytes|writealllines|appendalltext|appendFile|appendFileSync|createWriteStream|openSync|unlink|unlinkSync|rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|mkdir|mkdirSync|mkdir_p|makedirs|rename|renameSync|renames|chmod|chmodSync|chown|chownSync|copyFile|copyFileSync|cp|cp_r|cpSync|symlink|symlinkSync|symlink_to|link|linkSync|hardlink_to|truncate|truncateSync|rmtree|remove|removeSync|removedirs|remove_tree|delete|shutil|set-content|add-content|out-file|clear-content|file_put_contents|new-item|remove-item|move-item|copy-item|rename-item|move|utime|utimes|utimesSync|touch|exec|execSync|spawn|spawnSync|subprocess|popen|system|eval|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|exportReadableTranscriptToDir)\b|\bos\.replace\b|\bf?open\s*\([^,()\r\n]{1,256},(?:\s*mode\s*=\s*)?\s*['"][rbUt]*[wa+x]|\bf?open\s*\([^,()\r\n]{1,256},\s*['"][><+]|\bmode\s*=\s*['"][rbUt]*[wa+x]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbUt]*[wa+x]|\.replace\s*\(\s*[^,()\r\n]{1,256}\s*\)/i;
+const NATIVE_DB_CODE_MUTATION_RE =
+  /\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|write_text|write_bytes|writealltext|writeallbytes|writealllines|appendalltext|appendFile|appendFileSync|createWriteStream|openSync|unlink|unlinkSync|rmSync|rm_r|rm_rf|rmdir|rmdirSync|mkdir|mkdirSync|mkdir_p|makedirs|rename|renameSync|renames|chmod|chmodSync|chown|chownSync|copyFile|copyFileSync|cp_r|cpSync|symlink|symlinkSync|symlink_to|linkSync|hardlink_to|truncate|truncateSync|rmtree|removeSync|removedirs|remove_tree|shutil|FileUtils|set-content|add-content|out-file|clear-content|file_put_contents|new-item|remove-item|move-item|copy-item|rename-item|utime|utimes|utimesSync|execSync|spawn|spawnSync|subprocess|child_process|popen|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b|\b(?:os|fs|fsp|promises|pathlib|File)\s*\.\s*(?:remove|delete|replace|link|system|rm|cp|write|writeSync|open)\b|\.\s*(?:remove|delete|system|rm|cp)\s*\(|\bfrom\s+os\s+import\s+(?:[^\r\n;]{0,160}|\([^)]{0,160})\b(?:remove|replace|link|system)\b|\bimport\s+os\s+as\s+[A-Za-z_]\w*[^\r\n]{0,160}\.(?:replace|link)\s*\(|\b(?:import|const|let|var)\s*\{[^{}]{0,160}\b(?:rm|cp|link|write|writeSync|open)\b[^{}]{0,160}\}\s*(?:from\s*['"](?:node:)?fs(?:\/promises)?['"]|=\s*(?:await\s+)?(?:require|import)\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\))|\bf?open\s*\([^,()\r\n]{1,256},(?:\s*mode\s*=\s*)?\s*['"][rbUt]*[wa+x]|\bf?open\s*\([^,()\r\n]{1,256},\s*['"][><+]|\bmode\s*=\s*['"][rbUt]*[wa+x]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbUt]*[wa+x]|\.replace\s*\(\s*[^,()\r\n]{1,256}\s*\)/i;
 const CODE_DESTRUCTIVE_ANCESTOR_RE = /\b(?:rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|rmtree|unlink|unlinkSync|rename|renameSync|renames|move|remove|removeSync|removedirs|remove_tree|delete|remove-item|move-item|rename-item|del)\b|\bos\.replace\b/i;
 
 export function mentionsProtectedUserExportDir(text) {
@@ -447,6 +449,174 @@ export function hasCodeInterpreterUserExportMutation(text, cwd = "", { includeRe
   const targetsCwdGemini = Boolean(cwdReal && ((cwdReal === geminiReal && /(?:['"`]\.\/?['"`]|\(\s*(?:process\.cwd|os\.getcwd|Deno\.cwd)\s*\(\s*\)\s*[,)])/.test(text)) || (path.posix.dirname(cwdReal) === geminiReal && /['"`]\.\.\/?['"`]/.test(text))));
   if ((targetsGeminiAnc || targetsCwdGemini) && CODE_DESTRUCTIVE_ANCESTOR_RE.test(text)) return true;
   return Boolean(includeReads && (targetsGeminiAnc || targetsCwdGemini || (cwdReal && cwdReal === geminiReal)) && /\b(?:walk|rglob|glob|iglob|readdir|readdirSync|readDir|readDirSync|listdir|scandir|opendir|recursive|Get-ChildItem)\b/i.test(text));
+}
+
+const NATIVE_DB_CHILD_DIRS = ["conversations", "annotations", "chapter_titles"];
+const NATIVE_DB_FILE_RE = /^(?:conversation_summaries\.db(?:-(?:wal|shm|journal)|\?.*)?|[a-z0-9_]+_summaries_proto\.pb)$/i;
+const NATIVE_DB_FAST_RE = /(?:conversations|annotations|chapter_titles|conversation_summaries\.db|_summaries_proto\.pb|\.gemini|antigravity|\.\.|[~${}])/i;
+const NATIVE_DB_MENTION_RE = /(?:^|[\s'"`=(,;:/\\])(?:\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+(?:conversations(?:$|[\/\\'"`\s;|&)])|annotations(?:$|[\/\\'"`\s;|&)])|chapter_titles(?:$|[\/\\'"`\s;|&)])|conversation_summaries\.db\b|[a-z0-9_]+_summaries_proto\.pb\b)|(?:agyhub|jetbox)_summaries_proto\.pb\b)/i;
+const NATIVE_DB_SQL_WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+(?:OR\s+\w+\s+)?[\w"'`[\].]+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE|CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)|REPLACE\s+INTO|VACUUM\b|ATTACH\s+DATABASE|DETACH\s+DATABASE|REINDEX\b|PRAGMA\s+[a-z_]+\s*=|PRAGMA\s+(?:writable_schema|journal_mode|synchronous|locking_mode|auto_vacuum|foreign_keys|temp_store|user_version|application_id|wal_checkpoint|incremental_vacuum|optimize|shrink_memory)\s*\()|\.commit\s*\(|(?:^|[\s'"`;])\.(?:backup|save|clone|dump|restore|import|output|once|shell|system|open|load|read)\b(?!\s*\(|[/\\])/i;
+const NATIVE_DB_CLI_OPEN_RE = /(?:^|[;|&(\n]|["'])\s*(?:[\w./-]+\/)?sqlite3(?:\.exe)?(?:\s|$|["',])/i;
+const SQLITE_VAL_OPTS = new Set(["-cmd", "-separator", "-newline", "-nullvalue", "-vfs", "-mmap", "-maxsize", "-heap", "-nonce", "-f", "--cmd", "--separator", "--newline", "--nullvalue", "--vfs", "--mmap", "--maxsize", "--heap", "--nonce"]);
+const SQLITE_TWO_VAL_OPTS = new Set(["-lookaside", "-pagecache", "--lookaside", "--pagecache"]);
+const SHELL_CLI_TOK_RE = /'[^']*(?:'|$)|"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|&>>?|(?:\d+)?(?:>>?|<<<?|<|<<-|<&|>&|>\||<>)|&&|\|\||[;&|\n]|[^\s'"|;&]+/g;
+const NATIVE_DB_URI_RO_RE = /[?&]mode=ro\b/i;
+const NATIVE_DB_URI_UNSAFE_RE = /(?:[?&](?:immutable=(?:1|true|yes|on)|nolock=(?:1|true|yes|on)|mode=(?!ro\b)[^&#'"`\s)]+)\b|\bfile:\/\/(?!\/|localhost(?:\/|$)))/i;
+const NATIVE_DB_JS_RO_RE = /\breadOnly\s*:\s*true\b|\breadonly\s*:\s*true\b|\b(?:SQLITE_)?OPEN_READONLY\b/i;
+
+function extractCallArgSlices(text, openerRe) {
+  const slices = [], re = new RegExp(openerRe.source, openerRe.flags.includes("g") ? openerRe.flags : openerRe.flags + "g");
+  for (let m; (m = re.exec(text)) !== null; ) {
+    let depth = 1, quote = "", i = m.index + m[0].length;
+    for (; i < text.length && depth > 0; i++) {
+      const ch = text[i];
+      if (quote) { if (ch === "\\" && quote !== "`") i++; else if (ch === quote) quote = ""; }
+      else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+      else if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+    }
+    slices.push(depth === 0 ? text.slice(m.index + m[0].length, i - 1) : null);
+  }
+  return slices;
+}
+
+const agyRootsMemo = new Map();
+const inNormDir = (p, dir) => (dir ? (p === dir || p.startsWith(dir + "/")) : (p === "" || p.startsWith("/")));
+function getAntigravityRootNorms(ctx = {}) {
+  const home = getProfileHomeDir();
+  const key = `${home}\0${process.env.AGY_BRAIN_DIR || ""}\0${ctx?.transcriptPath || ""}`;
+  if (agyRootsMemo.has(key)) return agyRootsMemo.get(key);
+  const rawRoots = [
+    ...getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" }).map((b) => path.dirname(b)),
+    path.join(home, ".gemini", "antigravity"),
+    path.join(home, ".gemini", "antigravity-cli"),
+    path.join(home, ".gemini", "antigravity-ide")
+  ];
+  const norms = [...new Set(rawRoots.flatMap((r) => [r, resolveRealOrAncestorPath(r)]).filter(Boolean).map(normSlashPath))];
+  agyRootsMemo.set(key, norms);
+  return norms;
+}
+
+function extractSqliteUriPath(raw) {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  if (!/^file:/i.test(t)) return null;
+  let body = t.slice(5).replace(/[?#].*$/, "");
+  if (body.startsWith("//")) {
+    const rest = body.slice(2);
+    if (rest.startsWith("/")) body = rest;
+    else if (/^localhost(?:\/|$)/i.test(rest)) body = rest.slice(9) || "/";
+    else return null;
+  }
+  if (/^\/[A-Za-z]:/.test(body)) body = body.slice(1);
+  try { body = decodeURIComponent(body); } catch {}
+  return body || null;
+}
+
+export function isAntigravityRootDir(dirPath, ctx = {}) {
+  if (!dirPath || typeof dirPath !== "string") return false;
+  const canon = normSlashPath(resolveRealOrAncestorPath(dirPath));
+  return getAntigravityRootNorms(ctx).includes(canon);
+}
+
+export function isNativeConversationDbPath(rawPath, cwd = "", ctx = {}, { includeAncestors = false, cheapProbe = false } = {}) {
+  if (!rawPath || typeof rawPath !== "string") return false;
+  const uriPath = extractSqliteUriPath(rawPath);
+  const baseTok = uriPath !== null ? uriPath : cleanFileToken(rawPath);
+  if (!baseTok) return false;
+  if (cheapProbe && !includeAncestors && !NATIVE_DB_FAST_RE.test(baseTok) && !/[\/\\~${}:]/.test(baseTok)) {
+    const resolved = resolveHookPath(baseTok, cwd);
+    if (!resolved) return false;
+    try {
+      const st = fs.lstatSync(resolved, { throwIfNoEntry: false });
+      if (!st || !st.isSymbolicLink()) return false;
+    } catch {}
+  }
+  const rootNorms = getAntigravityRootNorms(ctx);
+  return expandSimpleBraces(baseTok).some((cand) => {
+    const resolved = resolveHookPath(expandLeadingHomePrefix(cand), cwd);
+    if (!resolved) return false;
+    const real = resolveRealOrAncestorPath(resolved, { cwd });
+    const vNorms = real && real !== resolved ? [normSlashPath(resolved), normSlashPath(real)] : [normSlashPath(resolved)];
+    return vNorms.some((vNorm) =>
+      rootNorms.some((rNorm) => {
+        if (includeAncestors && inNormDir(rNorm, vNorm)) return true;
+        if (NATIVE_DB_CHILD_DIRS.some((sub) => {
+          const td = `${rNorm}/${sub}`;
+          return inNormDir(vNorm, td) || (includeAncestors && inNormDir(td, vNorm));
+        })) return true;
+        if (!vNorm.startsWith(rNorm + "/")) return false;
+        const firstSeg = vNorm.slice(rNorm.length + 1).split("/")[0];
+        return NATIVE_DB_FILE_RE.test(firstSeg) || (includeAncestors && [...NATIVE_DB_CHILD_DIRS, "conversation_summaries.db"].some((n) => globMatchesLiteral(firstSeg, n)));
+      })
+    );
+  });
+}
+
+export function mentionsNativeConversationDb(text) {
+  return Boolean(text && typeof text === "string" && NATIVE_DB_MENTION_RE.test(text));
+}
+
+const isSqliteVerb = (t) => !t.quoted && /(?:^|[\\/])sqlite3(?:\.exe)?$/i.test(t.value);
+const isCliSep = (t) => !t.quoted && /^(?:&&|\|\||[;&|\n])$/.test(t.raw);
+const tokCli = (s) => [...s.matchAll(SHELL_CLI_TOK_RE)].map(([raw]) => {
+  const q = raw[0] === "'" || raw[0] === '"', body = q ? raw.slice(1, raw.length > 1 && raw.at(-1) === raw[0] ? -1 : undefined) : raw;
+  return { raw, value: raw[0] === '"' ? body.replace(/\\(["\\])/g, "$1") : body, quoted: q };
+});
+
+export function hasSqliteCliReadonlyFlag(tokensOrText, startIdx = 0) {
+  const isStr = typeof tokensOrText === "string", toks = isStr ? tokCli(tokensOrText) : tokensOrText;
+  let i = isStr ? toks.findIndex(isSqliteVerb) + 1 : startIdx, found = false;
+  if (isStr && i <= 0) return false;
+  for (; i < toks.length && !isCliSep(toks[i]); i++) {
+    const { raw, value: v, quoted } = toks[i];
+    if (!quoted && /^(?:&>>?|(?:\d+)?(?:>>?|<<<?|<|<<-|<&|>&|>\||<>))$/.test(raw)) { i++; continue; }
+    if (!quoted && /^(?:\d+)?(?:>>?|>\||<<?).+$/.test(raw)) continue;
+    if (v === "--" || !v.startsWith("-") || v === "-") break;
+    if (/^--?(?:init|archive|append|zip)$/i.test(v) || /^--?A(?:$|[a-z])/.test(v)) return false;
+    if (!quoted && (v === "-readonly" || v === "--readonly")) found = true;
+    else if (SQLITE_TWO_VAL_OPTS.has(v)) i += 2;
+    else if (SQLITE_VAL_OPTS.has(v)) i += 1;
+  }
+  return found;
+}
+
+function hasUnsafeSqliteCliInText(text, depth = 0) {
+  if (depth > 2 || !NATIVE_DB_CLI_OPEN_RE.test(text)) return false;
+  const toks = tokCli(text);
+  for (let i = 0, segVerb = false; i < toks.length; i++) {
+    if (isCliSep(toks[i])) segVerb = false;
+    else if (isSqliteVerb(toks[i])) { segVerb = true; if (!hasSqliteCliReadonlyFlag(toks, i + 1)) return true; }
+    else if (!segVerb && toks[i].quoted && hasUnsafeSqliteCliInText(toks[i].value, depth + 1)) return true;
+  }
+  return false;
+}
+
+export function classifyNativeDbShellWriteRisk(text, { checkCli = true, checkCodeFs = true } = {}) {
+  const none = { isMutation: false, isBulkCopy: false, isWriteMode: false };
+  if (!text || typeof text !== "string") return none;
+  if (NATIVE_DB_SQL_WRITE_RE.test(text) || (checkCodeFs && NATIVE_DB_CODE_MUTATION_RE.test(text))) return { isMutation: true, isBulkCopy: false, isWriteMode: true };
+  const pyRe = /\b(?:import\s+sqlite3|from\s+sqlite3\s+import)\b/.test(text) ? /\b(?:[A-Za-z_]\w*\.)?connect\s*\(/gi : /\bsqlite3\.connect\s*\(/gi;
+  const badPy = extractCallArgSlices(text, pyRe).some((s) => s === null || (!/\bSQLITE_OPEN_READONLY\b/.test(s) && !(NATIVE_DB_URI_RO_RE.test(s) && /\buri\s*=\s*True\b/.test(s))));
+  const jsSlices = extractCallArgSlices(text, /\b(?:DatabaseSync|new\s+Database)\s*\(/gi);
+  const badJs = jsSlices.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)) ||
+    (/\bbetter-sqlite3\b/i.test(text) && !jsSlices.length && ((c) => !c.length || c.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)))(extractCallArgSlices(text, /\bnew\s+[A-Za-z_$][\w$]*\s*\(/gi)));
+  const badUri = NATIVE_DB_URI_UNSAFE_RE.test(text);
+  const badCli = checkCli && hasUnsafeSqliteCliInText(text);
+  return { ...none, isWriteMode: badUri || badPy || badJs || badCli };
+}
+
+export function evaluateNativeDbAccess(convId, ctx = {}, { isMutation = false, isBulkCopy = false, isWriteMode = false, callerAccess = null } = {}) {
+  if (isMutation || isBulkCopy) {
+    return { decision: "deny", reason: isBulkCopy ? "Antigravity Execution Governance: Copying, archiving, or dumping Antigravity conversation database files is prohibited (use user-approved 'agy-context transcript export --user-export' for exports)." : "Antigravity Execution Governance: Direct mutation of Antigravity conversation database files is strictly prohibited." };
+  }
+  if (!convId || convId === "global") return { decision: "deny", reason: "Antigravity Execution Governance: Verified caller identity is required for Antigravity conversation database inspection." };
+  const access = callerAccess || evaluateCallerTranscriptAccess(convId, ctx), lineage = getCallerLineage(convId, ctx);
+  if (access.error || !access.allowed || access.mode === "self-only" || access.isRestrictedChild || lineage.lineageStatus === "indeterminate") {
+    return { decision: "deny", reason: "Antigravity Execution Governance: Direct access to Antigravity conversation databases is prohibited for this session under Parent Transcript Isolation." };
+  }
+  if (isWriteMode) return { decision: "deny", reason: "Antigravity Execution Governance: Antigravity conversation databases must be opened strictly read-only with inline literal options (for example 'sqlite3 -readonly' or 'sqlite3.connect(\"file:...?mode=ro\", uri=True)' with a literal URI inside connect(), SELECT-only queries, never 'immutable=1') to avoid corrupting live WAL state." };
+  return { decision: "allow" };
 }
 
 export function isProtectedBenchmarkFilePath(rawPath, cwd = "") {
@@ -827,7 +997,7 @@ export function getTaskState(match, convId, ctx = {}) {
   return "UNKNOWN";
 }
 
-export const TRANSCRIPT_OUT_HINT = "(no &&, ;, ||; pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out; slice with '| tail -n +A | head -n N' or 'step --field tool_args:<Key> --full --line-start N --line-end M')";
+export const TRANSCRIPT_OUT_HINT = "(no &&, ;, ||; analyze has no pipes/redirects; keep read-only filter pipes <10 KiB inline; inspect authorized 10-45 KiB spills with read_file; narrow fields/ranges before --full/--out; list/health have no --out)";
 
 function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matched = "") {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
@@ -843,13 +1013,13 @@ function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matche
   if (accessEval.mode === "self-only") {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
-      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript': 'outline'/'query'/'read'/'step --id ${convId} --full' ${TRANSCRIPT_OUT_HINT} via run_command.\n` +
+      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). For your own session only: agy-context transcript analyze ${convId} --jq '<expr>' (or --jq64), query text, step known fields, or read recent turns. ${TRANSCRIPT_OUT_HINT}\n` +
       taskLine
     );
   }
   return (
     `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n` +
-    `- To inspect conversation transcripts: Run 'agy-context transcript' via run_command: 'list --parent <uuid>'/'health --parent <uuid> or --id u1,u2' with --json, then parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.\n` +
+    `- Inspect authorized transcripts with 'agy-context transcript': analyze <id> --jq '<expr>' for structured analysis, query for text, step for known fields, read recent turns; list/health only for discovery/metrics. ${TRANSCRIPT_OUT_HINT}\n` +
     taskLine
   );
 }

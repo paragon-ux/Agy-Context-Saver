@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver Registration & Installation Engine (v2.2.3)
+ * Agy-Context-Saver Registration & Installation Engine (v2.3.0)
  * Zero-delay cross-platform installer with CLI-first shim provisioning,
  * unified hook registration, and legacy MCP retirement/sweep.
  *
@@ -56,22 +56,22 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const PACKAGE_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.2.3";
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.3.0";
   } catch {
-    return "2.2.3";
+    return "2.3.0";
   }
 })();
 
 const DOC_EXCLUDED_ENTRIES = new Set(["plans", "reviews"]);
 const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "scratch", "site", "artifacts", "tests"]);
 
-export function formatGlobalHookCommand(scriptPath, platform = os.platform()) {
+export function formatGlobalHookCommand(scriptPath, platform = os.platform(), nodeExecPath = process.execPath) {
   const normalized = String(scriptPath || "").replace(/\\/g, "/");
   if (platform === "win32") {
     return `node -e "const p=process.argv[1];if(!require('fs').existsSync(p)){console.log(JSON.stringify({decision:'allow'}));process.exit(0)}import(require('url').pathToFileURL(p).href)" "${normalized}"`;
   }
-  const esc = normalized.replace(/(["\\$`])/g, "\\$1");
-  return `S="${esc}"; if [ -f "$S" ]; then out=$(node "$S"); rc=$?; if [ "$rc" -eq 0 ] && [ -n "$out" ]; then printf '%s\\n' "$out"; else printf '{"decision":"force_ask","reason":"Antigravity Governance: guard script crashed (exit %s). Find the broken file with: node %s/check-syntax.mjs"}\\n' "$rc" "$(dirname "$S")"; fi; else printf '{"decision":"allow"}\\n'; fi`;
+  const esc = (s) => String(s || "").replace(/\\/g, "/").replace(/(["\\$`])/g, "\\$1");
+  return `S="${esc(normalized)}"; if [ -f "$S" ]; then N=node; command -v node >/dev/null 2>&1 || N="${esc(nodeExecPath || "node")}"; out=$("$N" "$S"); rc=$?; if [ "$rc" -eq 0 ] && [ -n "$out" ]; then printf '%s\\n' "$out"; else printf '{"decision":"force_ask","reason":"Antigravity Governance: guard script crashed (exit %s). Find the broken file with: node %s/check-syntax.mjs"}\\n' "$rc" "$(dirname "$S")"; fi; else printf '{"decision":"allow"}\\n'; fi`;
 }
 
 function writeConfigBackup(srcPath, bakPath) {
@@ -411,10 +411,11 @@ export function detectExistingInstallation(options = {}) {
       const globalMatcher = gh.PreToolUse?.[0]?.matcher ?? "";
       const cmdNorm = normalizeSlashCase(globalHookCommand);
       const expectedHookCmdNorm = normalizeSlashCase(formatGlobalHookCommand(pluginHookScriptNormalized));
+      const normNodeFallback = (s) => s.replace(/\|\|\s*N="(?:\\.|[^"\\])+"/i, '|| N="<node>"');
       globalHookRegistered =
         Boolean(globalHookCommand) &&
         cmdNorm.includes(expectedScriptNorm) &&
-        cmdNorm === expectedHookCmdNorm &&
+        normNodeFallback(cmdNorm) === normNodeFallback(expectedHookCmdNorm) &&
         !cmdNorm.includes("--surface=") &&
         globalMatcher === DEFAULT_HOOK_MATCHER;
     }

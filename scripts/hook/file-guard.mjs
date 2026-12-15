@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getStateDir } from "../state-dir.mjs";
-import { getProfileHomeDir, getBrainDirs, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
+import { getProfileHomeDir, getBrainDirs, realOrNull, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
 import {
   MAX_SAFE_SLICE_LINES,
   MAX_SMALL_AUTO_ALLOW_LINES,
@@ -33,6 +33,9 @@ import {
   isProtectedUserExportDirPath,
   hasCodeInterpreterUserExportMutation,
   mentionsProtectedUserExportDir,
+  isNativeConversationDbPath,
+  mentionsNativeConversationDb,
+  evaluateNativeDbAccess,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
@@ -192,15 +195,37 @@ function isProtectedDiscoveryAncestorPath(candidateTarget, isDiscoveryTool, isRe
   return false;
 }
 
+function isConfirmedAbsentPath(resolved, cwd = "") {
+  try { fs.lstatSync(resolved); return false; } catch (err) { if (err?.code !== "ENOENT") return false; }
+  const parentDir = path.dirname(resolved);
+  try { fs.lstatSync(parentDir); return fs.statSync(parentDir).isDirectory(); } catch (err) { if (err?.code !== "ENOENT") return false; }
+  // Confirm missing intermediate subdirs only when canonically anchored inside an existing workspace cwd
+  if (!cwd) return false;
+  const resolvedCwd = path.resolve(cwd);
+  const realCwd = realOrNull(resolvedCwd);
+  if (!realCwd) return false;
+  try { if (!fs.statSync(realCwd).isDirectory()) return false; } catch { return false; }
+  const norm = (p, real = false) => ((os.platform() === "win32" || (!real && os.platform() === "darwin")) ? p.toLowerCase() : p);
+  const inDir = (a, p, real = false) => { const r = path.relative(norm(a, real), norm(p, real)); return Boolean(r && !r.startsWith("..") && !path.isAbsolute(r)); };
+  const anchor = [...new Set([resolvedCwd, realCwd])].find((a) => inDir(a, resolved));
+  if (!anchor) return false;
+  for (let cur = path.dirname(parentDir); ; cur = path.dirname(cur)) {
+    try {
+      fs.lstatSync(cur);
+      const realCur = realOrNull(cur);
+      return Boolean(realCur && (norm(realCur, true) === norm(realCwd, true) || inDir(realCwd, realCur, true)) && fs.statSync(realCur).isDirectory());
+    } catch (err) { if (err?.code !== "ENOENT") return false; }
+    if (!inDir(anchor, cur) || path.dirname(cur) === cur) return false;
+  }
+}
+
 function getFileMetrics(filePath, cwd = "", { followSymlinks = true, verified = false } = {}) {
   if (!filePath || typeof filePath !== "string") return null;
   try {
     const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(filePath)), cwd);
     if (!resolved) return null;
     if (!fs.existsSync(resolved)) {
-      let dangling = false;
-      try { fs.lstatSync(resolved); dangling = true; } catch {}
-      return !dangling && fs.existsSync(path.dirname(resolved)) ? { exists: false, bytes: 0, lineCount: 0, oversized: false } : null;
+      return isConfirmedAbsentPath(resolved, cwd) ? { exists: false, bytes: 0, lineCount: 0, oversized: false } : null;
     }
     const opened = openRegularFile(resolved, { followSymlinks, expectedPath: verified ? filePath : undefined });
     if (!opened) return null;
@@ -392,9 +417,13 @@ export async function handleInspectionTool(ctx) {
     }
   }
 
-  // Check 2d: Cross-conversation brain artifact & restricted-child user-export isolation (runs BEFORE Pass 2 metrics!)
+  // Check 2d: Cross-conversation brain artifact, native conversation DB & restricted-child user-export isolation (runs BEFORE Pass 2 metrics!)
   for (const cand of allCandidates) {
     if (handledInternal.has(cand)) continue;
+    if (isNativeConversationDbPath(cand, cwd, ctx, { includeAncestors: isRecursiveDiscoveryTool })) {
+      const dbVerdict = evaluateNativeDbAccess(convId, ctx, { callerAccess });
+      if (dbVerdict.decision === "deny") respond(dbVerdict);
+    }
     if (isCrossConversationTargetDenied(cand, convId, ctx, callerAccess)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's brain artifacts is prohibited under Parent Transcript Isolation." });
     }
@@ -454,6 +483,7 @@ const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:cat|head|tail|l
 function getRestrictedChildScriptBlockReason(body) {
   if (!body || typeof body !== "string") return null;
   if (isProtectedInternalState(body) && (CODE_FILE_ACCESS_RE.test(body) || SHELL_FILE_ACCESS_RE.test(body))) return "internal-state";
+  if (mentionsNativeConversationDb(body)) return "native-db";
   if (hasCodeInterpreterUserExportMutation(body, "", { includeReads: true }) || mentionsProtectedUserExportDir(body) ||
       (/(?:~|\/)\.gemini\/?(?:[\s'"`;&|)]|$)/i.test(body) && /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:rm|mv|rmdir|ls|du|cp|chmod|rg|grep|egrep|fgrep|find|fd|tar|zip|rsync|tree|git)(?:\s|$|[;|&)])/i.test(body))) {
     return "user-export";
@@ -494,6 +524,9 @@ export function handleMutationTool(ctx) {
     if (isProtectedUserExportDirPath(targetFile, cwd)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct mutation of the user transcript export directory ('~/.gemini/transcripts') is prohibited; only user-approved 'agy-context transcript export --user-export' may write there." });
     }
+    if (isNativeConversationDbPath(targetFile, cwd, ctx)) {
+      respond(evaluateNativeDbAccess(convId, ctx, { isMutation: true, callerAccess }));
+    }
     if (isCrossConversationTargetDenied(targetFile, convId, ctx, callerAccess)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation mutation of another session's brain artifacts is prohibited under Parent Transcript Isolation." });
     }
@@ -524,6 +557,9 @@ export function handleMutationTool(ctx) {
       }
       if (code === "user-export") {
         respond({ decision: "deny", reason: "Antigravity Execution Governance: Restricted child scripts cannot access or mutate the user transcript export directory ('~/.gemini/transcripts')." });
+      }
+      if (code === "native-db") {
+        respond({ decision: "deny", reason: "Antigravity Execution Governance: Restricted child scripts cannot access or mutate Antigravity conversation databases." });
       }
       if (code) respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx) });
     }

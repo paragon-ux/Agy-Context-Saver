@@ -16,6 +16,7 @@ const INSPECTION_TOOLS = new Set(["read_file", "view_file", "read_many_files", "
 const MUTATION_TOOLS = new Set(["write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"]);
 const TASK_TOOLS = new Set(["manage_task", "schedule"]);
 const GOVERNED_TOOLS = new Set(["run_command", ...INSPECTION_TOOLS, ...MUTATION_TOOLS, ...TASK_TOOLS]);
+const GOVERNED_FAST_RE = new RegExp([...GOVERNED_TOOLS].join("|"), "i");
 const GOVERNED_NAME_RE =
   /"(?:name|tool_name)"\s*:\s*"(?:run_command|read_file|view_file|read_many_files|grep_search|find_by_name|list_dir|manage_task|schedule|replace_file_content|multi_replace_file_content|write_to_file|write_file|edit_file)"/i;
 
@@ -88,14 +89,7 @@ try {
   failClosed = false;
   if (!inputRaw || !inputRaw.trim()) exitJson({ decision: "allow" });
 
-  let maybeGoverned = false;
-  for (const name of GOVERNED_TOOLS) {
-    if (inputRaw.includes(name)) {
-      maybeGoverned = true;
-      break;
-    }
-  }
-  if (!maybeGoverned) exitJson({ decision: "allow" });
+  if (!GOVERNED_FAST_RE.test(inputRaw)) exitJson({ decision: "allow" });
 
   failClosed = GOVERNED_NAME_RE.test(inputRaw);
   const payload = JSON.parse(inputRaw);
