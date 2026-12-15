@@ -7946,6 +7946,9 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
           assert.equal(runHook({ conversationId: cid, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `C03 unsafe URI/JS opener must deny (${cid}): ${cmd}`);
         }
       }
+      const varUriDeny = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `python3 -c 'import sqlite3; db="file:${acSumDb}?mode=ro"; sqlite3.connect(db, uri=True)'`, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(varUriDeny.decision, "deny", "Variable-bound Python URI must stay fail-closed deny");
+      assert.match(varUriDeny.reason || "", /literal URI inside connect\(\)/, "Read-only denial message must advertise the literal URI requirement");
 
       // R02: canonical alias classification across file tools, shell operands, SQLite URIs, and inline literals + positive controls
       if (hasFileLinks) {

@@ -576,7 +576,7 @@ export function evaluateNativeDbAccess(convId, ctx = {}, { isMutation = false, i
   if (access.error || !access.allowed || access.mode === "self-only" || access.isRestrictedChild || lineage.lineageStatus === "indeterminate") {
     return { decision: "deny", reason: "Antigravity Execution Governance: Direct access to Antigravity conversation databases is prohibited for this session under Parent Transcript Isolation." };
   }
-  if (isWriteMode) return { decision: "deny", reason: "Antigravity Execution Governance: Antigravity conversation databases must be opened strictly read-only (for example 'sqlite3 -readonly' or 'sqlite3.connect(\"file:...?mode=ro\", uri=True)' with SELECT-only queries, never 'immutable=1') to avoid corrupting live WAL state." };
+  if (isWriteMode) return { decision: "deny", reason: "Antigravity Execution Governance: Antigravity conversation databases must be opened strictly read-only with inline literal options (for example 'sqlite3 -readonly' or 'sqlite3.connect(\"file:...?mode=ro\", uri=True)' with a literal URI inside connect(), SELECT-only queries, never 'immutable=1') to avoid corrupting live WAL state." };
   if ((lineage.isChildSession || lineage.isSwarmChild) && access.allowed && access.mode === "open" && (access.source === "cli-allow-list" || access.source === "launch-directive")) return { decision: "allow" };
   return {
     decision: "force_ask",

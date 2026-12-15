@@ -7535,13 +7535,13 @@ try {
         // Standalone CLI with no restrictive policy: eligible hint, python3-first, task-scoped
         const rwHintMd = runCli(["transcript", "query", "--summary", "--", "--steps", s23Id]);
         assert.equal(rwHintMd.status, 0, rwHintMd.stderr);
-        assert.match(rwHintMd.stdout, /omit effective post-hook arguments.*do not infer from local hook source.*conversations[\\/].*python3.*sqlite3 -readonly.*only if effective arguments are required by the task/);
+        assert.match(rwHintMd.stdout, /omit effective post-hook arguments.*do not infer from local hook source.*conversations[\\/].*python3.*literal URI.*sqlite3 -readonly.*<=4 KB.*no skill load.*only if effective arguments are required by the task/);
         // Add a step gap (skip index 5, write index 6) and check health gap hint
         const s23GapPath = path.join(brainDir, s23Id, ".system_generated", "logs", "transcript.jsonl");
         fs.appendFileSync(s23GapPath, JSON.stringify({ step_index: 6, type: "GENERIC", status: "DONE", content: "after gap" }) + "\n");
         const hGapMd = runCli(["transcript", "health", s23Id]);
         assert.equal(hGapMd.status, 0, hGapMd.stderr);
-        assert.match(hGapMd.stdout, /Missing JSONL step gaps or pre-fork steps may contain DB-only evidence.*conversations[\\/].*inspect only missing evidence relevant to the task.*python3.*mode=ro", uri=True.*sqlite3 -readonly/);
+        assert.match(hGapMd.stdout, /Missing JSONL step gaps or pre-fork steps may contain DB-only evidence.*conversations[\\/].*inspect only missing evidence relevant to the task.*python3.*mode=ro", uri=True.*literal URI.*sqlite3 -readonly.*<=4 KB.*no skill load/);
         // Non-triggered transcript (no gaps, no hook-rewritten) emits no DB hint even when sibling DB exists
         const plainH = runCli(["transcript", "health", s23Other]);
         assert.equal(plainH.status, 0, plainH.stderr);
