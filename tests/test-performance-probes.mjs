@@ -193,7 +193,9 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
     "import {".repeat(4000) + " rm ",
     "from os import (".repeat(4000),
     'sqlite3 "' + '\\"'.repeat(10000) + "\\",
-    'sqlite3 "' + '\\"'.repeat(10000) + "\\\nfoo\""
+    'sqlite3 "' + '\\"'.repeat(10000) + "\\\nfoo\"",
+    "\n".repeat(10000) + "sqlite3",
+    "sqlite3 file:" + "?".repeat(10000) + "\na"
   ];
   hasCodeInterpreterUserExportMutation("warmup");
   classifyNativeDbShellWriteRisk("warmup");
@@ -204,7 +206,21 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
     const dt = performance.now() - t0;
     assert.ok(dt < 200, `Mutation classifier exceeded 200ms ReDoS ceiling (${dt.toFixed(2)}ms)`);
   }
-  const { resolveRealOrAncestorPath } = await import("../lib/path-guards.mjs");
+  const { isProtectedUserExportDirPath } = await import("../scripts/hook/common.mjs");
+  const tBrace = performance.now();
+  isProtectedUserExportDirPath("{" + ",".repeat(10000));
+  assert.ok(performance.now() - tBrace < 100, "Brace expansion ReDoS regression");
+  const { formatTranscriptItem } = await import("../lib/transcript-core.mjs");
+  const tWarn = performance.now();
+  formatTranscriptItem({ type: "GENERIC", content: "warning: in the working copy of ".repeat(4000) + "will be replaced by" });
+  assert.ok(performance.now() - tWarn < 200, "CRLF warning strip ReDoS regression");
+  const { resolveRealOrAncestorPath, stripTrailingSlashes } = await import("../lib/path-guards.mjs");
+  assert.equal(stripTrailingSlashes("a/b///\\\\"), "a/b");
+  assert.equal(stripTrailingSlashes("///"), "");
+  assert.equal(stripTrailingSlashes(""), "");
+  const tSlash = performance.now();
+  assert.equal(stripTrailingSlashes("/".repeat(100000) + "x" + "/".repeat(100000)), "/".repeat(100000) + "x");
+  assert.ok(performance.now() - tSlash < 50, "stripTrailingSlashes must run in linear time");
   const tDeepPath = performance.now();
   const deepRes = resolveRealOrAncestorPath(path.join(hermetic.profileDir, ...Array(10000).fill("a")));
   const dtDeepPath = performance.now() - tDeepPath;

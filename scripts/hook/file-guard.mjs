@@ -478,14 +478,14 @@ export async function handleInspectionTool(ctx) {
   respond({ decision: "allow" });
 }
 
-const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:cat|head|tail|less|more|dd|sed|awk|grep|rg|cut|sort|type|get-content)\s|(?:^|\s)<[^<]|(?<=\w)<[~/$."']/i;
+const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])[ \t\r]*(?:[\w./-]+\/)?(?:cat|head|tail|less|more|dd|sed|awk|grep|rg|cut|sort|type|get-content)\s|(?:^|\s)<[^<]|(?<=\w)<[~/$."']/i;
 
 function getRestrictedChildScriptBlockReason(body) {
   if (!body || typeof body !== "string") return null;
   if (isProtectedInternalState(body) && (CODE_FILE_ACCESS_RE.test(body) || SHELL_FILE_ACCESS_RE.test(body))) return "internal-state";
   if (mentionsNativeConversationDb(body)) return "native-db";
   if (hasCodeInterpreterUserExportMutation(body, "", { includeReads: true }) || mentionsProtectedUserExportDir(body) ||
-      (/(?:~|\/)\.gemini\/?(?:[\s'"`;&|)]|$)/i.test(body) && /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:rm|mv|rmdir|ls|du|cp|chmod|rg|grep|egrep|fgrep|find|fd|tar|zip|rsync|tree|git)(?:\s|$|[;|&)])/i.test(body))) {
+      (/(?:~|\/)\.gemini\/?(?:[\s'"`;&|)]|$)/i.test(body) && /(?:^|[;&|\n(])[ \t\r]*(?:[\w./-]+\/)?(?:rm|mv|rmdir|ls|du|cp|chmod|rg|grep|egrep|fgrep|find|fd|tar|zip|rsync|tree|git)(?:\s|$|[;|&)])/i.test(body))) {
     return "user-export";
   }
   if (hasInlineTranscriptCoreInvocation(body)) {

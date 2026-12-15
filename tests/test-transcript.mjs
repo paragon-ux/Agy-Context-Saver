@@ -4737,7 +4737,7 @@ try {
       for (const rx of mustMatch) assert.match(out, rx, `query "${pat}" --summary mismatch`);
       for (const bad of mustNotInclude) assert.equal(out.includes(bad), false, `query "${pat}" --summary leaked "${bad}"`);
     }
-    const jsonLineNum = qSum("JSON_PRETTY_MATCH_HIT").match(/Step 3 \| GENERIC\]\*\* \(\d+L\): \[L(\d+)\][^\n]*JSON_PRETTY_MATCH_HIT/)?.[1];
+    const jsonLineNum = (qSum("JSON_PRETTY_MATCH_HIT").split("\n").find((l) => l.includes("Step 3 | GENERIC]**") && l.includes("JSON_PRETTY_MATCH_HIT")) || "").match(/\((\d+)L\): \[L(\d+)\]/)?.[2];
     assert.ok(jsonLineNum, "Pretty-printed JSON line must report exact [L#]");
     for (const [stepId, lineNo, tok] of [["1", "5", "MATCH_TOK first hit"], ["2", "3", "MATCH_TOK dialogue line three"], ["3", jsonLineNum, "JSON_PRETTY_MATCH_HIT"]]) {
       assert.ok(sOut(stepId, "content", "--line-start", lineNo, "--line-end", lineNo).includes(tok), `[L${lineNo}] parity failed on step ${stepId}`);
@@ -6297,7 +6297,11 @@ try {
           assert.equal(edgeRes.status, 0, edgeRes.stderr);
           assert.ok(Date.now() - tEdge < 5000, `XML wrapper stripping must stay linear-time (took ${Date.now() - tEdge}ms)`);
           const edgeMd = fs.readFileSync(path.join(uOutDir, `${uConvEdge}.md`), "utf8");
-          const stepBlock = (n) => (edgeMd.match(new RegExp(`### \\[Step ${n} \\|[\\s\\S]*?(?=\\n\\n---\\n\\n)`)) || [""])[0];
+          const stepBlock = (n) => {
+            const s = edgeMd.indexOf(`### [Step ${n} |`);
+            const e = s === -1 ? -1 : edgeMd.indexOf("\n\n---\n\n", s);
+            return e === -1 ? "" : edgeMd.slice(s, e);
+          };
           assert.ok(stepBlock(0).endsWith("\n-->"), `Type 2 <!-- must interrupt paragraph: ${stepBlock(0)}`);
           assert.ok(stepBlock(1).endsWith("\n```"), `fence must interrupt inline <!--: ${stepBlock(1)}`);
           assert.ok(stepBlock(2).endsWith("\n```"), `4-space indented <!-- must not suppress real fence: ${stepBlock(2)}`);
@@ -6917,7 +6921,7 @@ try {
         assert.match(fullQuoteOut, /Step 11 \| GENERIC\]\*\* \[ERROR\] \[prev tool: Step 5#4 run_command \("Read spillover"\)\]/);
         // Batched inline --field tool_calls compacts to 1 JSON object per line; single-step stays pretty-printed
         const batchTc = await getStepDetail({ conversationId: mBatchDup, stepIndex: "1,5", field: "tool_calls" });
-        const batchTcBlocks = [...batchTc.text.matchAll(/```json\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+        const batchTcBlocks = batchTc.text.split("```json\n").slice(1).map((p) => { const i = p.indexOf("\n```"); return i === -1 ? null : p.slice(0, i); }).filter((x) => x !== null);
         assert.equal(batchTcBlocks.length, 2);
         assert.match(batchTcBlocks[1], /^\[\n  \{"name":"read_file",/);
         assert.equal(JSON.parse(batchTcBlocks[1]).length, 5);

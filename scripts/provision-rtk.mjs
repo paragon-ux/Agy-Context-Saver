@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { quoteForCmd } from "./rtk-run.mjs";
 
-import { openRegularFile, readBoundedFile, withStateLock, writeAtomicFile } from "../lib/path-guards.mjs";
+import { openRegularFile, readBoundedFile, stripTrailingSlashes, withStateLock, writeAtomicFile } from "../lib/path-guards.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -154,7 +154,7 @@ export function normalizePathDir(dirPath, platform = os.platform()) {
   else if (/^~[\\/]/.test(trimmed)) trimmed = path.join(os.homedir(), trimmed.slice(2));
   const resolved = path.resolve(trimmed);
   const root = path.parse(resolved).root;
-  const normalized = resolved === root ? resolved : resolved.replace(/[\\/]+$/, "");
+  const normalized = resolved === root ? resolved : stripTrailingSlashes(resolved);
   return platform === "win32" || platform === "darwin" ? normalized.toLowerCase() : normalized;
 }
 

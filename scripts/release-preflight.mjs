@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_HOOK_MATCHER } from './install-register.mjs';
+import { stripTrailingSlashes } from '../lib/path-guards.mjs';
 
 const PLUGIN_SCHEMA_URL = 'https://antigravity.google/schemas/v1/plugin.json';
 
@@ -33,10 +34,11 @@ export function isPackageFileCovered(relativePath, packageFiles = []) {
     .filter((entry) => typeof entry === 'string' && entry.trim())
     .map((entry) => {
       const negated = entry.startsWith('!');
-      const normalized = (negated ? entry.slice(1) : entry)
-        .replace(/\\/g, '/')
-        .replace(/^\.\//, '')
-        .replace(/\/+$/, '');
+      const normalized = stripTrailingSlashes(
+        (negated ? entry.slice(1) : entry)
+          .replace(/\\/g, '/')
+          .replace(/^\.\//, '')
+      );
       return { negated, normalized };
     });
   const positiveEntries = fileEntries.filter((entry) => !entry.negated);

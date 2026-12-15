@@ -27,7 +27,8 @@ import {
   getUserExportFixedDir,
   releaseStateLocks,
   withStateLock,
-  writeAtomicFile
+  writeAtomicFile,
+  stripTrailingSlashes
 } from "../../lib/path-guards.mjs";
 import {
   STATE_TTL_MS,
@@ -171,7 +172,7 @@ export const hasDotDotTraversal = (s) => Boolean(typeof s === "string" && /(?:^|
 
 const IS_CI_FS = os.platform() === "win32" || os.platform() === "darwin";
 const normCi = (p) => (IS_CI_FS ? String(p || "").toLowerCase() : String(p || ""));
-const normSlashPath = (p) => normCi(p).replace(/\\/g, "/").replace(/\/+$/, "");
+const normSlashPath = (p) => stripTrailingSlashes(normCi(p).replace(/\\/g, "/"));
 
 export function expandLeadingTilde(p) {
   if (!p || typeof p !== "string") return "";
@@ -385,7 +386,7 @@ function expandSimpleBraces(p) {
   for (let pass = 0; pass < 2 && list.length < 32; pass++) {
     const next = [];
     for (const s of list) {
-      const m = s.match(/\{([^{}]*,[^{}]*)\}/);
+      const m = s.match(/\{([^{},]*,[^{}]*)\}/);
       if (!m) { next.push(s); continue; }
       for (const alt of m[1].split(",")) if (next.length < 32) next.push(s.slice(0, m.index) + alt + s.slice(m.index + m[0].length));
     }
@@ -456,7 +457,7 @@ const NATIVE_DB_FILE_RE = /^(?:conversation_summaries\.db(?:-(?:wal|shm|journal)
 const NATIVE_DB_FAST_RE = /(?:conversations|annotations|chapter_titles|conversation_summaries\.db|_summaries_proto\.pb|\.gemini|antigravity|\.\.|[~${}])/i;
 const NATIVE_DB_MENTION_RE = /(?:^|[\s'"`=(,;:/\\])(?:\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+(?:conversations(?:$|[\/\\'"`\s;|&)])|annotations(?:$|[\/\\'"`\s;|&)])|chapter_titles(?:$|[\/\\'"`\s;|&)])|conversation_summaries\.db\b|[a-z0-9_]+_summaries_proto\.pb\b)|(?:agyhub|jetbox)_summaries_proto\.pb\b)/i;
 const NATIVE_DB_SQL_WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+(?:OR\s+\w+\s+)?[\w"'`[\].]+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE|CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)|REPLACE\s+INTO|VACUUM\b|ATTACH\s+DATABASE|DETACH\s+DATABASE|REINDEX\b|PRAGMA\s+[a-z_]+\s*=|PRAGMA\s+(?:writable_schema|journal_mode|synchronous|locking_mode|auto_vacuum|foreign_keys|temp_store|user_version|application_id|wal_checkpoint|incremental_vacuum|optimize|shrink_memory)\s*\()|\.commit\s*\(|(?:^|[\s'"`;])\.(?:backup|save|clone|dump|restore|import|output|once|shell|system|open|load|read)\b(?!\s*\(|[/\\])/i;
-const NATIVE_DB_CLI_OPEN_RE = /(?:^|[;|&(\n]|["'])\s*(?:[\w./-]+\/)?sqlite3(?:\.exe)?(?:\s|$|["',])/i;
+const NATIVE_DB_CLI_OPEN_RE = /(?:^|[;|&(\n]|["'])[ \t\r]*(?:[\w./-]+\/)?sqlite3(?:\.exe)?(?:\s|$|["',])/i;
 const SQLITE_VAL_OPTS = new Set(["-cmd", "-separator", "-newline", "-nullvalue", "-vfs", "-mmap", "-maxsize", "-heap", "-nonce", "-f", "--cmd", "--separator", "--newline", "--nullvalue", "--vfs", "--mmap", "--maxsize", "--heap", "--nonce"]);
 const SQLITE_TWO_VAL_OPTS = new Set(["-lookaside", "-pagecache", "--lookaside", "--pagecache"]);
 const SHELL_CLI_TOK_RE = /'[^']*(?:'|$)|"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|&>>?|(?:\d+)?(?:>>?|<<<?|<|<<-|<&|>&|>\||<>)|&&|\|\||[;&|\n]|[^\s'"|;&]+/g;
@@ -501,7 +502,9 @@ function extractSqliteUriPath(raw) {
   if (typeof raw !== "string") return null;
   const t = raw.trim();
   if (!/^file:/i.test(t)) return null;
-  let body = t.slice(5).replace(/[?#].*$/, "");
+  let body = t.slice(5);
+  const qCut = body.search(/[?#]/);
+  if (qCut !== -1) body = body.slice(0, qCut);
   if (body.startsWith("//")) {
     const rest = body.slice(2);
     if (rest.startsWith("/")) body = rest;

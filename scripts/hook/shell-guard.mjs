@@ -29,7 +29,8 @@ import {
   resolveBrainChunkLogs,
   resolveUserExportOutDir,
   openRegularFile,
-  readBoundedFile
+  readBoundedFile,
+  stripTrailingSlashes
 } from "../../lib/path-guards.mjs";
 import {
   recordTranscriptHookGrant,
@@ -826,7 +827,7 @@ function parseCoreutilsPass(verb, vals, bsdInstall = false) {
   else if (targetDirs.length > 0) dests = [...targetDirs, ...bsdTrailingDest];
   else if (positionals.length >= 2) dests = [positionals[positionals.length - 1], ...bsdTrailingDest];
   else if (verb === "ln" && positionals.length === 1) {
-    const implicitName = path.posix.basename(positionals[0].replace(/\\/g, "/").replace(/\/+$/, "")) || ".";
+    const implicitName = path.posix.basename(stripTrailingSlashes(positionals[0].replace(/\\/g, "/"))) || ".";
     dests = [...(implicitName === "." ? ["."] : [".", implicitName]), ...bsdTrailingDest];
   }
   return { dests, positionals, sawTrailingOpt, noTargetDir, parents };
@@ -882,7 +883,7 @@ function extractVerbMutationTargets(verb, tokens, cmdIdx) {
     }
     const dests = sawTrailingOpt ? pos : (pos.length >= 2 ? [pos.at(-1)] : []);
     const srcs = sawTrailingOpt ? pos : (pos.length >= 2 ? pos.slice(0, -1) : []);
-    return { benchTargets: dests, govTargets: dests, ueSpec: { dests, srcs, checkSrcAnc: removeSrc, noTargetDir: hasDelete || srcs.some((s) => /[/\\]+$/.test(s)), parents } };
+    return { benchTargets: dests, govTargets: dests, ueSpec: { dests, srcs, checkSrcAnc: removeSrc, noTargetDir: hasDelete || srcs.some((s) => /[/\\]$/.test(s)), parents } };
   }
   if (verb === "tar") {
     let isExtract = false, isArchWrite = false;
@@ -1213,7 +1214,7 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
             else if (gArgs[k] === "--") { pos.push(...gArgs.slice(k + 1)); break; }
             else if (!gArgs[k].startsWith("-")) pos.push(gArgs[k]);
           }
-          const target = gSub === "clone" ? (pos.length >= 2 ? pos.at(-1) : (pos[0] ? path.basename(pos[0].replace(/\/+$/, ""), ".git") : ".")) : (pos[0] || ".");
+          const target = gSub === "clone" ? (pos.length >= 2 ? pos.at(-1) : (pos[0] ? path.basename(stripTrailingSlashes(pos[0]), ".git") : ".")) : (pos[0] || ".");
           for (const tok of [target, ...extraGitTargets]) ueChecks.push({ tok, includeAncestors: false, cwds: [...new Set([gCwd, ...cwdState.stickyCwds])] });
         }
       }
@@ -1222,7 +1223,7 @@ function checkShellMutations(segments, convId, ctx, depth = 0) {
       const { govTargets, benchTargets, ueSpec, findShallowDeleteOnly } = extractVerbMutationTargets(verb, tokens, cmdIdx);
       for (const tok of govTargets) govChecks.push({ tok, isDirVerb, isDestructive, cwds: cmdCwds });
       if (ueSpec) {
-        const srcForcesDestAnc = ueSpec.srcs.some((s) => /(?:^|[/\\])\.{1,2}[/\\]*$/.test(s) || (os.platform() === "darwin" && /[/\\]+$/.test(s)));
+        const srcForcesDestAnc = ueSpec.srcs.some((s) => /(?:^|[/\\])\.{1,2}[/\\]*$/.test(s) || (os.platform() === "darwin" && /[/\\]$/.test(s)));
         for (const d of ueSpec.dests) {
           ueChecks.push({ tok: d, includeAncestors: Boolean(ueSpec.noTargetDir || srcForcesDestAnc), cwds: cmdCwds });
           for (const c of cmdCwds) {
@@ -2565,11 +2566,11 @@ function checkShellCrossConversationBrainAccess(segments, inspectableCombined, c
     const eq = raw.indexOf("=");
     return eq > 0 && eq < raw.length - 1 && isCrossConversationTargetDenied(raw.slice(eq + 1), convId, ctx, access);
   };
-  const brainDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" }).map((d) => d.replace(/\\/g, "/").replace(/\/+$/, "")).filter(Boolean);
+  const brainDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" }).map((d) => stripTrailingSlashes(d.replace(/\\/g, "/"))).filter(Boolean);
   const scanLiteral = (text) => {
     if (!text || typeof text !== "string") return false;
-    for (const m of text.matchAll(/(?:[A-Za-z]:)?[^\s"'`<>|;()\[\]{}]*\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+[^\s"'`<>|;()\[\]{}]+/gi)) {
-      if (checkVal(m[0])) return true;
+    for (const m of text.matchAll(/(?:^|[\s"'`<>|;()\[\]{}])([^\s"'`<>|;()\[\]{}]*\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+[^\s"'`<>|;()\[\]{}]+)/gi)) {
+      if (checkVal(m[1])) return true;
     }
     const norm = text.replace(/\\/g, "/");
     for (const bDir of brainDirs) {
@@ -2922,8 +2923,28 @@ export async function handleRunCommand(ctx) {
       seg0Cmd = `${seg0Cmd.slice(0, sp.start)}${rep}${seg0Cmd.slice(sp.end)}`;
     }
     if (agyTranscriptCheck.injectSelfId && !hasIdSpan && !hasDD) {
-      const m = seg0Cmd.match(/(\s+2>(?:&1|\s*(?:\/dev\/null|nul)))+\s*$/i);
-      seg0Cmd = m ? `${seg0Cmd.slice(0, m.index).trimEnd()} --id ${agyTranscriptCheck.injectSelfId}${m[0]}` : `${seg0Cmd.trimEnd()} --id ${agyTranscriptCheck.injectSelfId}`;
+      const lower = seg0Cmd.toLowerCase();
+      let tailEnd = seg0Cmd.length;
+      while (tailEnd > 0 && /\s/.test(seg0Cmd[tailEnd - 1])) tailEnd--;
+      let redirStart = -1, p = tailEnd;
+      while (p > 0) {
+        let tokStart = -1;
+        if (lower.endsWith("2>&1", p)) tokStart = p - 4;
+        else {
+          let q = lower.endsWith("/dev/null", p) ? p - 9 : (lower.endsWith("nul", p) ? p - 3 : -1);
+          if (q >= 2) {
+            while (q > 0 && /\s/.test(seg0Cmd[q - 1])) q--;
+            if (q >= 2 && seg0Cmd.slice(q - 2, q) === "2>") tokStart = q - 2;
+          }
+        }
+        if (tokStart <= 0 || !/\s/.test(seg0Cmd[tokStart - 1])) break;
+        while (tokStart > 0 && /\s/.test(seg0Cmd[tokStart - 1])) tokStart--;
+        redirStart = tokStart;
+        p = tokStart;
+      }
+      seg0Cmd = redirStart !== -1
+        ? `${seg0Cmd.slice(0, redirStart).trimEnd()} --id ${agyTranscriptCheck.injectSelfId}${seg0Cmd.slice(redirStart)}`
+        : `${seg0Cmd.trimEnd()} --id ${agyTranscriptCheck.injectSelfId}`;
     }
     effectiveCmd = effectiveCmd.slice(0, s0Start) + seg0Cmd + effectiveCmd.slice(s0End);
   }

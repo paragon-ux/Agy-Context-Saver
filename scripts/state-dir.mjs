@@ -39,7 +39,16 @@ export function getCanonicalStateDir() {
 }
 
 // Files that versions up to 1.7.0 left in the shared temp folder, plus their atomic-write temps.
-const LEGACY_TMP_STATE = /^(agy-session-.+\.json|agy-rtk-rewrite-cache\.json)(\..+\.tmp)?$/;
+function isLegacyTmpStateName(name) {
+  if (typeof name !== "string") return false;
+  let base = name;
+  if (base.endsWith(".tmp")) {
+    const dot = base.lastIndexOf(".json.");
+    if (dot === -1 || dot + 6 >= base.length - 4) return false;
+    base = base.slice(0, dot + 5);
+  }
+  return base === "agy-rtk-rewrite-cache.json" || (base.startsWith("agy-session-") && base.endsWith(".json") && base.length > 17);
+}
 
 /** Removes state files that older versions wrote to os.tmpdir(). Returns the paths removed. */
 export function removeLegacyTmpState() {
@@ -48,7 +57,7 @@ export function removeLegacyTmpState() {
   let names = [];
   try { names = fs.readdirSync(tmp); } catch { return removed; }
   for (const name of names) {
-    if (!LEGACY_TMP_STATE.test(name)) continue;
+    if (!isLegacyTmpStateName(name)) continue;
     const p = path.join(tmp, name);
     try {
       if (fs.lstatSync(p).isFile()) {

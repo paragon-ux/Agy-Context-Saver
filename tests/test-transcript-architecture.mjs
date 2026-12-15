@@ -125,7 +125,8 @@ try {
   const qMatch = await core.queryTranscript({ conversationId: convId, query: "ARCH_MATCH_TOK", summaryOnly: true });
   assert.match(qMatch.text, /Step 4 \| ASSISTANT\]\*\* \(3L\): \[L3\] ARCH_MATCH_TOK dialogue/);
   assert.match(qMatch.text, /Step 5 \| GENERIC\]\*\* \(\d+L\): \[L\d+\] ARCH_MATCH_TOK one \(\+1 more: L\d+\)/);
-  const jsonLine = Number((await core.queryTranscript({ conversationId: convId, query: "ARCH_JSON_HIT", summaryOnly: true })).text.match(/Step 5 \| GENERIC\]\*\* \(\d+L\): \[L(\d+)\][^\n]*ARCH_JSON_HIT/)?.[1]);
+  const jsonHitLine = (await core.queryTranscript({ conversationId: convId, query: "ARCH_JSON_HIT", summaryOnly: true })).text.split("\n").find((l) => l.includes("Step 5 | GENERIC]**") && l.includes("ARCH_JSON_HIT")) || "";
+  const jsonLine = Number(jsonHitLine.match(/\((\d+)L\): \[L(\d+)\]/)?.[2]);
   assert.ok(jsonLine > 1);
   assert.match((await core.getStepDetail({ conversationId: convId, stepIndex: 5, field: "content", lineStart: jsonLine, lineEnd: jsonLine })).text, /ARCH_JSON_HIT/);
   assert.match((await core.queryTranscript({ conversationId: convId, query: "ARCH_HYDRATE", summaryOnly: true })).text, /Step 8 \| GENERIC\]\*\* \(4L\): \[L1\] ARCH_HYDRATE first \(\+2 more: L3,L4\)/);
@@ -159,13 +160,18 @@ try {
     assert.equal(anOverJson.clamped, true);
     assert.ok(anOverJson.shownItems >= 1 && anOverJson.shownItems < anOverJson.totalItems);
     assert.match(anOverJson.next, /^\.\[\d+:\]$/);
-    assert.ok(anScalarOver.status === 1 && /Analytical output is [\d,]+ bytes \(hard limit 9,200 bytes\).*query --summary \/ step --field/.test(anScalarOver.stderr));
+    assert.ok(anScalarOver.status === 1 && anScalarOver.stderr.includes("query --summary / step --field") && /Analytical output is [\d,]+ bytes \(hard limit 9,200 bytes\)/.test(anScalarOver.stderr));
   }
 
   // 8. Separation-readiness module boundary & rules/AGENTS.md lock
   const allowedImports = new Set(["./path-guards.mjs", "./access-policy.mjs", "./backoff.mjs", "../scripts/state-dir.mjs", "../scripts/provision-rtk.mjs"]);
-  for (const [, spec] of fs.readFileSync(path.join(rootDir, "lib", "transcript-core.mjs"), "utf8").matchAll(/^\s*import\b[\s\S]*?\bfrom\s+["']([^"']+)["'];/gm)) {
-    assert.ok(spec.startsWith("node:") || allowedImports.has(spec), `Invariant 8: forbidden import ${spec}`);
+  const srcLines = fs.readFileSync(path.join(rootDir, "lib", "transcript-core.mjs"), "utf8").split("\n");
+  for (let i = 0; i < srcLines.length; i++) {
+    if (!/^[ \t]*import\b/.test(srcLines[i])) continue;
+    let stmt = srcLines[i];
+    while (!stmt.includes(";") && i + 1 < srcLines.length) stmt += "\n" + srcLines[++i];
+    const m = stmt.match(/\bfrom\s+["']([^"']+)["'];/);
+    if (m) assert.ok(m[1].startsWith("node:") || allowedImports.has(m[1]), `Invariant 8: forbidden import ${m[1]}`);
   }
   const agents = fs.readFileSync(path.join(rootDir, "rules", "AGENTS.md"), "utf8").replace(/\r\n/g, "\n");
   assert.ok(utf8Len(agents) <= 3400 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
