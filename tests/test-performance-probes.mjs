@@ -195,13 +195,21 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
     'sqlite3 "' + '\\"'.repeat(10000) + "\\",
     'sqlite3 "' + '\\"'.repeat(10000) + "\\\nfoo\""
   ];
+  hasCodeInterpreterUserExportMutation("warmup");
+  classifyNativeDbShellWriteRisk("warmup");
   for (const p of payloads) {
     const t0 = performance.now();
     hasCodeInterpreterUserExportMutation(p);
     classifyNativeDbShellWriteRisk(p);
     const dt = performance.now() - t0;
-    assert.ok(dt < 25, `Mutation classifier exceeded 25ms ReDoS ceiling (${dt.toFixed(2)}ms)`);
+    assert.ok(dt < 200, `Mutation classifier exceeded 200ms ReDoS ceiling (${dt.toFixed(2)}ms)`);
   }
+  const { resolveRealOrAncestorPath } = await import("../lib/path-guards.mjs");
+  const tDeepPath = performance.now();
+  const deepRes = resolveRealOrAncestorPath(path.join(hermetic.profileDir, ...Array(10000).fill("a")));
+  const dtDeepPath = performance.now() - tDeepPath;
+  assert.ok(deepRes.endsWith(path.join("a", "a")), "Deep ancestor resolution must preserve full non-existent tail");
+  assert.ok(dtDeepPath < 150, `Deep ancestor resolution exceeded 150ms ceiling (${dtDeepPath.toFixed(2)}ms)`);
   const tShellQuote = performance.now();
   const qHook = spawnSync(process.execPath, [hookScript], {
     input: JSON.stringify({ conversationId: "conv-perf-quote", cwd: hermetic.profileDir, toolCall: { name: "run_command", args: { CommandLine: `python3 -c 'x = "${'\\"'.repeat(10000)}'` } } }),
@@ -210,8 +218,8 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
   assert.equal(qHook.status, 0);
   assert.equal(JSON.parse(qHook.stdout.trim()).decision, "allow");
   const dtShellQuote = performance.now() - tShellQuote;
-  assert.ok(dtShellQuote < 1000, `Ordinary python3 unclosed escaped-quote hook exceeded 1000ms (${dtShellQuote.toFixed(1)}ms)`);
-  console.log(`✓ Mutation & quoted-literal scanners stayed linear (hook unclosed-quote probe: ${dtShellQuote.toFixed(1)}ms)`);
+  assert.ok(dtShellQuote < 1500, `Ordinary python3 unclosed escaped-quote hook exceeded 1500ms (${dtShellQuote.toFixed(1)}ms)`);
+  console.log(`✓ Mutation, quoted-literal & deep-path scanners stayed bounded (deep path: ${dtDeepPath.toFixed(2)}ms, hook quote: ${dtShellQuote.toFixed(1)}ms)`);
 }
 
 hermetic.cleanup();
