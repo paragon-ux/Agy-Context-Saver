@@ -82,6 +82,10 @@ try {
   assert.ok(fs.existsSync(hooksBakPath), "hooks.json.agy-context-saver.bak must exist after pruning legacy hook keys");
   assert.equal(fs.existsSync(legacyHooksBakPath), false, "Install must not create unnamespaced legacy hooks.json.bak (1B.4)");
   assert.ok(fs.existsSync(mcpBakPath), "mcp_config.json.agy-context-saver.bak must exist after stripping legacy MCP keys");
+  if (os.platform() !== "win32") {
+    assert.equal(fs.statSync(hooksBakPath).mode & 0o777, 0o600, "hooks.json.agy-context-saver.bak must use mode 0600");
+    assert.equal(fs.statSync(mcpBakPath).mode & 0o777, 0o600, "mcp_config.json.agy-context-saver.bak must use mode 0600");
+  }
 
   const installedHooks = JSON.parse(fs.readFileSync(hooksJsonPath, "utf-8"));
   assert.equal(installedHooks["execution-guard"], undefined, "Legacy execution-guard key must be pruned");

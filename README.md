@@ -12,7 +12,7 @@ Agy-Context-Saver is a PreToolUse execution hook and transcript CLI for Google A
 
 ## Quickstart
 
-Requires Node.js 22 or newer and Google Antigravity 2.0+. Setup uses an existing RTK 1.1.0+ installation or downloads a SHA-256-verified binary automatically.
+Requires Node.js 22 or newer and Google Antigravity 2.0+. Setup uses an existing RTK 1.1.0+ installation or downloads a SHA-256-verified binary automatically. Run `agy-context setup` (rather than `agy plugin install` alone) to provision RTK, install the `agy-context` CLI shims, and register the global `PreToolUse` hook so subagents and `/swarm` workers stay governed.
 
 ```bash
 # Install the plugin, PreToolUse hook, and agy-context CLI
@@ -22,7 +22,7 @@ npx --package=agy-context-saver agy-context setup
 npx --package=agy-context-saver agy-context status
 ```
 
-Reload Antigravity Desktop IDE or start a new session after setup or uninstall finishes so hook registrations activate or clear from memory cleanly. For shell PATH configuration, local checkout setup, v1.x upgrades, and clean uninstallation, see the [Installation and setup guide](https://paragon-ux.github.io/Agy-Context-Saver/installation/).
+Reload Antigravity Desktop IDE or start a new session after setup or uninstall finishes so hook registrations activate or clear from memory cleanly. Disabling `agy-context-saver` in Antigravity Customizations (or via `agy plugin disable agy-context-saver`) also pauses the `PreToolUse` hook automatically. For shell PATH configuration, local checkout setup, v1.x upgrades, and clean uninstallation, see the [Installation and setup guide](https://paragon-ux.github.io/Agy-Context-Saver/installation/).
 
 ## How Agy-Context-Saver guards a default session
 

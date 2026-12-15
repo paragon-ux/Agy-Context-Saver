@@ -7,4 +7,5 @@ site/
 .waymark/
 /bin/rtk
 /bin/rtk.exe
-docs/reviews/UX-day-one-blockers/
+docs/reviews/
+artifacts/

@@ -6069,6 +6069,47 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
   console.log("✓ Group W: v2.2.2 leading-redirection normalization and macOS BSD sed -I parsing verified");
 }
 
+// --- Group X: v2.2.3 Plugin Enablement Fast-Allow & Fail-Closed Config Guards ---
+{
+  const xConv = "x-config-disabled-001";
+  const xCfgDir = path.join(hermetic.profileDir, ".gemini", "config");
+  const xCfgPath = path.join(xCfgDir, "config.json");
+  const xProtectedTarget = path.join(hermetic.profileDir, ".gemini", "antigravity", "brain", xConv, ".system_generated", "logs", "transcript.jsonl");
+  fs.mkdirSync(xCfgDir, { recursive: true });
+  const prevCfg = fs.existsSync(xCfgPath) ? fs.readFileSync(xCfgPath, "utf8") : null;
+  try {
+    fs.writeFileSync(xCfgPath, JSON.stringify({ plugins: { "agy-context-saver": { enabled: false } } }), "utf8");
+    const disabledCmd = runHook({ conversationId: xConv, toolCall: { name: "run_command", args: { CommandLine: "git status", WaitMsBeforeAsync: 5000 } } });
+    assert.deepEqual(disabledCmd, { decision: "allow" });
+    const disabledRead = runHook({ conversationId: xConv, toolCall: { name: "read_file", args: { Path: xProtectedTarget } } });
+    assert.deepEqual(disabledRead, { decision: "allow" });
+    const disabledWrite = runHook({ conversationId: xConv, toolCall: { name: "write_file", args: { Path: path.join(xCfgDir, "hooks.json.agy-context-saver.bak"), Content: "{}" } } });
+    assert.deepEqual(disabledWrite, { decision: "allow" });
+
+    // Malformed, non-object, and symlinked config.json must fail closed into normal governance
+    for (const badBody of ["{ malformed", JSON.stringify({ plugins: [] })]) {
+      fs.writeFileSync(xCfgPath, badBody, "utf8");
+      assert.equal(runHook({ conversationId: xConv, toolCall: { name: "read_file", args: { Path: xProtectedTarget } } }).decision, "deny");
+    }
+    if (process.platform !== "win32") {
+      const symTarget = path.join(xCfgDir, "disabled-target.json");
+      fs.writeFileSync(symTarget, JSON.stringify({ plugins: { "agy-context-saver": { enabled: false } } }), "utf8");
+      fs.rmSync(xCfgPath, { force: true });
+      fs.symlinkSync(symTarget, xCfgPath);
+      try {
+        assert.equal(runHook({ conversationId: xConv, toolCall: { name: "read_file", args: { Path: xProtectedTarget } } }).decision, "deny");
+      } finally {
+        fs.rmSync(xCfgPath, { force: true });
+        fs.rmSync(symTarget, { force: true });
+      }
+    }
+  } finally {
+    if (prevCfg !== null) fs.writeFileSync(xCfgPath, prevCfg, "utf8");
+    else fs.rmSync(xCfgPath, { force: true });
+  }
+  console.log("✓ Group X: v2.2.3 plugin disable fast-allow and fail-closed config.json guards verified");
+}
+
 hermetic.cleanup();
 console.log("\n=================================================");
 console.log("ALL 2.0 PRETOOLUSE HOOK GOVERNANCE TESTS PASSED!");
