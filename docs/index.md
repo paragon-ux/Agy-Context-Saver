@@ -1,30 +1,56 @@
 # Agy-Context-Saver
 
-`Agy-Context-Saver` (`v2.2.3`) is a `PreToolUse` execution hook and transcript CLI (`agy-context`) for **Google Antigravity** (`agy`) on Linux, macOS, and Windows (`Node.js >= 22`, zero external npm dependencies). It pairs with **RTK (`>= 1.1.0`)**, a CLI proxy that compresses noisy shell and test output, to shrink command logs, enforce bounded workspace file reads, stop background-task busy-polling, and govern transcript inspection across parent sessions, subagents, and `/swarm` workers.
+Agy-Context-Saver (v2.3.0) keeps Google Antigravity sessions focused and fast on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). It packages two independent modules:
+
+- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched 214-step audit, it ran 7.06x faster (47 s vs. 332 s) with 85% fewer turns (7 vs. 47), 65% less delivered context (131.3 KB vs. 372.9 KB), and zero terminal spillovers (vs. 25), while keeping earlier commands and outputs recoverable after `/compact`.
+- **Core ACS** (`agy-context` + hook + RTK): Active-session context protection that compresses noisy terminal output through RTK (1.1.0+), keeps large workspace file reads bounded, guards protected state and config files, and backs off background-task polling loops.
 
 ![Agy-Context-Saver and RTK execution topology](assets/architecture-overview.svg)
 
 ## Start here
 
-- **[Installation and setup](installation.md):** Prerequisites, `npx` and local repository setup, status verification, and backup restoration.
-- **[CLI and hook reference](tools.md):** Subcommands, aliases, and flags for `agy-context transcript` (`health`, `read`, `query`, `step`, `list`, `export`, `access`) and `agy-context` (`status`, `setup`, `uninstall`, `restore-backups`).
-- **[Transcript CLI vs. native Antigravity](transcript-cli.md):** Side-by-side diagram and guide comparing `agy-context transcript` against inspecting raw Antigravity JSONL logs directly.
-- **[Lifecycle governance](governance.md):** Exponential backoff on background task checks, Reactive Wakeup coordination, 3-tier workspace inspection, and parent-controlled child transcript access.
-- **[Architecture and internals](architecture.md):** Single-surface `PreToolUse` topology, lazy-loaded `scripts/hook/` modules, `rtk hook antigravity`, shared `lib/` helpers, single-use capability grants, and single-pass streaming bounds.
-- **[Installer hardening](INSTALLER-HARDENING.md) & [RTK support matrix](RTK-SUPPORT-MATRIX.md):** Read-only preflight validation, SHA-256 binary verification, and RTK `config.toml` settings.
-- **[Publishing and verification](publishing.md):** Release preflight checks, the 12-suite test matrix, and tarball verification.
+**ACS-Transcript**
+
+- **[ACS-Transcript vs. native Antigravity](transcript-cli.md):** Side-by-side comparison, nine-iteration benchmark, output budgets, and design invariants.
+- **[CLI and hook reference](tools.md):** Flags, defaults, and examples for `agy-context transcript`, workspace file bounds, and setup commands.
+
+**Core ACS**
+
+- **[Lifecycle governance](governance.md):** Background-task polling backoff, workspace read rules, and parent-controlled child transcript access.
+- **[Architecture and internals](architecture.md):** Hook dispatch topology, RTK Pre-Gate routing, capability grants, and streaming bounds.
+- **[RTK support matrix](RTK-SUPPORT-MATRIX.md) & [Installer hardening](INSTALLER-HARDENING.md):** RTK configuration details, preflight validation, and SHA-256 binary checks.
+
+**Setup and project**
+
+- **[Installation and setup](installation.md):** Prerequisites, `npx` and local setup, status checks, and rollback steps.
+- **[Publishing and verification](publishing.md):** Preflight checks, the 13-suite test matrix, and package verification.
 - **[Product roadmap](roadmap.md):** Shipped milestones and upcoming work.
 
-## Core capabilities
+## ACS-Transcript
 
-1. **Narrow High-ROI RTK Pre-Gate and 10s synchronous window:** The `PreToolUse` hook pre-gates `run_command` segments (`AGY_RTK_MODE=pregate|off`, default `pregate`) so only high-ROI noisy test/build/lint/container/`git status|push|pull|fetch` runners and scoped internal spillover/completed task-log reads delegate to `rtk hook antigravity` (`>= 1.1.0`), leaving precision inspection commands (`find`, `grep`, `rg`, `ls`, `wc`, `diff`, `ps`, `git diff`/`show`/`log`, workspace `cat`/`head`/`tail`), pipes, stdout/file redirects, and machine-readable outputs untouched and lossless with zero RTK subprocess overhead, while upgrading unset `WaitMsBeforeAsync` to `10,000ms` on non-daemon commands.
-2. **Native workspace discovery and unified `read_file` bounds:** Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace paths (still blocked on `.system_generated/`, `getStateDir()`, and protected brain roots). Workspace files ($\le 800$ lines and $\le 45\text{ KiB}$), safe workspace multimodal media, and Antigravity special files (`SKILL.md`, `AGENTS.md`, own brain artifacts, own non-symlink `.system_generated/swarm/plan.json`, `swarm_view/`, `.gemini/config/`) pass without slice bounds; larger files ($> 800$ lines or $> 45\text{ KiB}$) deny omitted bounds and accept explicit `read_file` slices up to $800$ lines (EOF-clamped up to $1\text{ MiB}$, single-bound supported). Step spillovers and `COMPLETED` task logs both allow bounded `read_file` ($\le 150$ lines) or single unchained `rtk read <path>`.
-3. **Reactive Wakeup and per-task stall-watchdog backoff:** Premature `manage_task(Action='status')` checks, unconditioned polling loops, and `/swarm` one-shot timers are blocked along a per-task exponential backoff curve (`0s -> 30s -> 75s -> 188s -> 469s -> 600s`, tripping a `force_ask` circuit breaker at 5 cumulative denials), while conditioned task watchdogs (`>= 15s`) and optional direct-subagent stall watchdogs (`TimerCondition="<subagentConvId>"`, `180s -> 450s -> 600s`) auto-clamp to the required floor instead of dropping stall monitoring.
-4. **CLI transcript forensics and parent access control:** `agy-context transcript` streams Markdown turns, searches compact and truncated steps, and extracts step ranges without MCP schema overhead. Parents can restrict or allowlist child subagents and `/swarm` workers on demand via `agy-context transcript access` or first-line `[agy-transcript-access: deny|self-only|allow]` launch directives.
+`agy-context transcript` reads Antigravity's local JSONL logs directly with zero MCP schema overhead and keeps every default response under 9.2 KB so output never spills:
 
-## How Agy-Context-Saver guards a default session
+| Command | What it does |
+| :--- | :--- |
+| `list` | Finds recent sessions across all Antigravity folders and traces child worker teams. |
+| `health` | Reports turn counts, step ranges, errors, silent shell failures, and background tasks. |
+| `query` | Searches dialogue and tool calls, returning exact matching line numbers. |
+| `step` | Extracts full pre-compaction commands, tool outputs, or targeted line slices. |
+| `analyze` | Runs bounded local `jq` filters for structured counts and cross-step joins. |
+| `export` | Writes readable local Markdown snapshots or redacted summary indexes. |
 
-Agy-Context-Saver layers a pre-tool hook on top of Google Antigravity's native shell, file, and task tools rather than replacing them (see [Architecture and internals](architecture.md)):
+ACS-Transcript sits behind a clean module boundary (`lib/transcript-core.mjs`) so it can eventually move to a standalone package. Cutting delivered context by 65% (131.3 KB vs. 372.9 KB) and avoiding 25 spillovers keeps the active context window clear for ongoing work while preserving exact step-level recall after `/compact` (see [ACS-Transcript vs. native Antigravity](transcript-cli.md)):
+
+![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](assets/transcript-cli-benchmark.svg)
+
+## Core ACS
+
+Core ACS layers a single global `PreToolUse` hook and RTK (1.1.0 or newer) on top of Google Antigravity's built-in shell, file, and background-task tools (see [Architecture and internals](architecture.md)):
+
+1. **Selective RTK shell compression and a 10 s sync window:** Routes noisy test, build, lint, container, and git sync commands through RTK. Inspection tools like `rg`, `git diff`, and `ls`, along with pipes, redirects, and JSON outputs, stay untouched and lossless. Non-daemon commands with no wait timeout default to 10 seconds so short jobs finish in-turn.
+2. **Bounded file reads and native workspace search:** Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace paths while staying blocked on internal `.system_generated/` and state directories. Normal files up to 800 lines and 45 KiB (plus safe media and Antigravity rule/skill files) read in one shot; larger files require explicit slices up to 800 lines (see [CLI and hook reference](tools.md)).
+3. **Background-task polling backoff:** Stops premature status polling loops and `/swarm` one-shot timers along a per-task exponential backoff curve (0 s to 600 s), letting Reactive Wakeup resume execution once a job exits. Optional conditioned stall watchdogs auto-clamp to the required floor instead of dropping monitoring (see [Lifecycle governance](governance.md)).
+4. **Optional hook bridge to ACS-Transcript:** Inside live Antigravity sessions, Core ACS fills in the active conversation ID on `agy-context transcript` calls, blocks direct raw log reads, and enforces parent-controlled child access policies set via `agy-context transcript access` or first-line launch directives.
 
 ![Default Antigravity session vs. Antigravity with Agy-Context-Saver](assets/default-vs-context-saver.svg)
 

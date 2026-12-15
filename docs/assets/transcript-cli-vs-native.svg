@@ -80,8 +80,8 @@
 
     <!-- Source Card 2 -->
     <rect x="468" y="54" width="420" height="58" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="source-title" x="484" y="77">Compact &amp; Full Log File Pairs</text>
-    <text class="source-sub" x="484" y="97">Routine steps in one file; cut-off outputs saved in a second full file</text>
+    <text class="source-title" x="484" y="77">Compact &amp; Full Log File Pairs (+ Chunks)</text>
+    <text class="source-sub" x="484" y="97">Source for CLI queries, full-step reads, and user-readable exports</text>
   </g>
 
   <!-- BRANCHING CONNECTORS -->
@@ -188,8 +188,8 @@
     <rect x="354" y="438" width="530" height="60" rx="6" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.25"/>
     <rect x="368" y="450" width="114" height="20" rx="4" fill="var(--green-badge-bg)"/>
     <text class="badge-text" x="425" y="464" style="fill:var(--green)">access / export</text>
-    <text class="tile-title" x="492" y="464" style="fill:var(--green)">Scoped Child Access &amp; Redacted Exports</text>
-    <text class="tile-sub" x="368" y="486">Parents scope child log access and export redacted summaries with secrets stripped</text>
+    <text class="tile-title" x="492" y="464" style="fill:var(--green)">Scoped Child Access, Sanitized &amp; User-Readable Exports</text>
+    <text class="tile-sub" x="368" y="486">Scope child access; export sanitized indexes or approved 3-tier Markdown snapshots</text>
 
     <!-- Right footnote -->
     <text class="foot-note" x="619" y="524">Runs as a local CLI; adds zero MCP tool schema overhead to idle sessions</text>

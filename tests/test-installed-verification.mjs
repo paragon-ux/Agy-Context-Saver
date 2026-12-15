@@ -102,6 +102,18 @@ const { getRtkConfigPath } = await import("../scripts/provision-rtk.mjs");
 const rtkCfgPath = getRtkConfigPath();
 assert.ok(fs.existsSync(rtkCfgPath));
 assert.match(fs.readFileSync(rtkCfgPath, "utf-8"), /suppress_hook_warning\s*=\s*true/);
+if (process.platform !== "win32") {
+  const savedHooks = fs.readFileSync(globalHooksJsonPath, "utf-8");
+  try {
+    const parsedHooks = JSON.parse(savedHooks);
+    parsedHooks["agy-context-saver"].PreToolUse[0].hooks[0].command = parsedHooks["agy-context-saver"].PreToolUse[0].hooks[0].command.replace(/\|\|\s*N="(?:\\.|[^"\\])+"/, '|| N="/opt/other-node/v22.0.0/bin/node"');
+    fs.writeFileSync(globalHooksJsonPath, JSON.stringify(parsedHooks, null, 2));
+    assert.equal(detectExistingInstallation().details.hook.globalHookRegistered, true, "CFG-1: status must tolerate Node fallback path upgrades");
+    parsedHooks["agy-context-saver"].PreToolUse[0].hooks[0].command = parsedHooks["agy-context-saver"].PreToolUse[0].hooks[0].command.replace('|| N="/opt/other-node/v22.0.0/bin/node"', '|| N=""');
+    fs.writeFileSync(globalHooksJsonPath, JSON.stringify(parsedHooks, null, 2));
+    assert.equal(detectExistingInstallation().details.hook.globalHookRegistered, false, "CFG-1: empty Node fallback must fail status");
+  } finally { fs.writeFileSync(globalHooksJsonPath, savedHooks); }
+}
 console.log(`✓ detectExistingInstallation() verified all 2.0 layers + RTK (${detection.details.rtk.version})`);
 
 // --- 3. Live CLI Shim & Plugin Hook Execution Verification ---

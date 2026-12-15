@@ -1,9 +1,9 @@
 # Product Roadmap
 
-`Agy-Context-Saver` focuses on three responsibilities for Google Antigravity (`agy`):
-1. **Shell and file output control:** Pre-gates noisy shell runners (`pytest`, `cargo`, `go`, `vitest`, `jest`, `tsc`, `eslint`, `ruff`, `docker`, `kubectl`, `git status`/`push`/`pull`/`fetch`) through `RTK (>= 1.1.0)` via `AGY_RTK_MODE=pregate|off`, keeps native workspace discovery (`grep_search`, `find_by_name`, `list_dir`) and precision CLI tools (`rg`, `grep`, `find`, `ls`, `wc`, `diff`, `git diff`/`show`/`log`, workspace `cat`/`head`/`tail`) unblocked and lossless, and applies the unified `800L / 45 KiB` `read_file` preset (files `<= 800` lines and `<= 45 KiB` plus safe media auto-allowed, larger files require explicit slices up to `800` lines, and bounded reads up to `150` lines on spillovers and completed task logs).
-2. **Lifecycle and state governance:** Enforces Reactive Wakeup backoff on `manage_task` and `schedule`, blocks direct access to `.system_generated/` and `<stateDir>/`, expands unset `WaitMsBeforeAsync` to `10s`, and governs child transcript access via `agy-context transcript access` and `[agy-transcript-access: deny|self-only|allow]`.
-3. **CLI transcript forensics:** Provides `agy-context transcript` (`read`, `query`, `step`, `health`, `list`, `export`, `access`) and `agy-context` (`status`, `setup`, `uninstall`, `restore-backups`) with zero MCP tool schema overhead. Multi-agent cohort planning and SHA-256 evidence bundling live in the separate [Agy-Squad](https://paragon-ux.github.io/Agy-Squad/) repository.
+Agy-Context-Saver divides its work across two distinct modules for Google Antigravity (`agy`):
+
+1. **Core ACS** (`agy-context` + `PreToolUse` hook + RTK 1.1.0+): Protects active sessions in flight. It compresses noisy test, build, lint, container, and `git` output through RTK while leaving workspace discovery and precision inspection tools lossless. It also bounds large `read_file` calls to 800-line slices, backs off background-task polling loops, protects `.system_generated/` and state directories, sets a 10-second default synchronous shell window, manages installation (`status`, `setup`, `uninstall`, `restore-backups`), and enforces optional child transcript access policies.
+2. **ACS-Transcript** (`agy-context transcript`): Handles local transcript recall, forensics, and Markdown exports (`read`, `query`, `step`, `analyze`, `health`, `list`, `export`, `access`) with exact post-compaction step recall, masked-error and background-task diagnostics, and a 9,200-byte default inline ceiling at zero MCP schema overhead. It stays isolated in `lib/transcript-core.mjs` (enforced by `tests/test-transcript-architecture.mjs`) so it can eventually be extracted into a standalone package. Multi-agent cohort planning and SHA-256 evidence bundling live in the separate [Agy-Squad](https://paragon-ux.github.io/Agy-Squad/) repository.
 
 ### Explicit Non-Goals
 - **Not an issue tracker or review ledger:** Finding-to-disposition tables and review workflows belong in task-specific skills (such as `Agy-Squad`'s `/pr-review` and `/full-review`), not the hook or transcript CLI.
@@ -21,7 +21,7 @@
 
 1. **RTK `>= 1.1.0` delegation and bounded file slices:**
    - Delegated shell command rewriting to `rtk hook antigravity`, reverting lossy implicit `wc`/`ls`/`diff` rewrites and falling back to `rtk grep` when host `rg` is absent.
-   - Enforced bounded `read_file` slices (`<= 150` lines, or full-file reads `<= 800` lines and `<= 45 KiB`) paired with `rtk grep`, `rtk find`, and `rtk ls`, while routing step spillovers and completed task logs to `rtk read`.
+   - Enforced bounded `read_file` slices (`<= 150` lines, or full-file reads `<= 800` lines and `<= 45 KiB`) paired with `rtk grep`, `rtk find`, and `rtk ls`, while routing step spillovers and completed task logs to `rtk read` (raised to unified `800`-line slices with native workspace discovery unblocked in `v2.1.2`/`v2.2.0`).
 2. **CLI-first transcript engine (`bin/agy-context.mjs`, `lib/transcript-core.mjs`):**
    - Retired default MCP registration so idle sessions pay zero tool-schema token overhead.
    - Shipped `agy-context transcript` subcommands and aliases (`read`, `query` + `grep`/`search`/`find`/`tools`/`outline`/`summary`, `step` with multi-step ranges `N,M`, `N-M`, `N..M` and `--head`/`--tail`/`--full`, `health` + `stats`/`info`, `list` + `ls`, `access` + `policy`) plus `--field` projection, expanded with `list --parent <uuid> --lineage` and sanitized `export --sanitized` (`dump`).

@@ -7,46 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-15
+
 ### Added
 
-- Add bounded transcript analysis with optional local jq for authorized cross-record joins and aggregations, returning compact validated JSON without raw streams or persistent transcript copies.
-- Run syntax checks before test suites and print an explicit status message when configuration disables the execution guard.
+- `agy-context transcript list` searches across conversations (`<pattern>` or `--query <regex>`, plus `--opening` to match opening prompts and hydrate truncated openings from `transcript_full.jsonl`), looks up conversations by hex ID prefix (`--id-prefix <hex>`), filters by session kind and children (`--kind top-level|subagent|swarm|all`, `--top-level`, `--has-children`), reports `firstStepIndex`, `childCount`, and redacted previews (`prompt:` in Markdown or `openingPrompt` with `--preview` in JSON), clamps Markdown output to `9,200` bytes, and discloses unreadable, unknown-kind, malformed, or unhydrated compact-tail scan caveats.
+- `agy-context transcript health` reports `step_index` ranges (`firstStepIndex..lastStepIndex`, plus `stepGapCount` and `duplicateStepCount` when present), compaction checkpoints (`checkpointCount` and `checkpointSteps`), detected errors (`errorCount` and `errorSteps`), masked exit-0 shell failures (`Masked: N [...]`, hydrating compact-truncated matches from `transcript_full.jsonl`, plus `maskedErrorCount` and `maskedErrorSteps` in JSON), and completed background-task pass/fail counts (`Tasks: N ok, M failed`, plus `backgroundTaskCount` and `failedBackgroundTaskCount` in JSON and cohort totals), adding an `Errors` column to cohort Markdown tables while keeping cohort JSON compact.
+- `agy-context transcript query` and `step` add exact individual tool-call extraction (`step N#C` and `--call`, including batched multi-step selectors and `--field all --full --json`), the `checkpoint` role filter, preceding tool-turn pointers (`[prev tool: Step P#idx toolName (hint)]` in `query --roles error --summary`, omitting `#0` on single-call turns, and `[Preceding tool turn: Step P ...]` / `precedingToolStep` in `step --field all`, plus `precedingToolCallIndex`, `precedingToolName`, and `precedingToolSummary` in JSON) on `GENERIC` and `TOOL_RESULT` steps, `[hook-rewritten]` / `hookRewritten` provenance indicators (retaining literal host rewrite banners in `step --field content`), structured JSONL `exit_code` error detection (without double-counting masked failures), masked exit-0 shell stderr failure detection (`[MASKED-ERROR]` in Markdown and `maskedError: true` in JSON and `analyze` normalized records while keeping `status` accurate), compact `[task-<N> exit <C>]` background-task `SYSTEM_MESSAGE` prefixes, POSIX `--` end-of-options parsing across CLI and hook validation (including `self-only` ID injection), duplicate `step_index` collapse disclosure in query headers and JSON, and available `step_index` range and gap diagnostics on empty range queries and missing-step lookups.
+- `agy-context transcript analyze` runs bounded local `jq` expressions over authorized transcript records (using trusted system `jq` `1.7` or `1.8` paths) for cross-record counts, joins, and aggregations, exposing allowlisted `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `exit_code`, and `hookRewritten` fields (while continuing to drop thinking and unlisted keys) and auto-clamping oversized top-level array results at 9,200 UTF-8 bytes (up to 64 KiB raw `jq` stdout) with `clamped: true`, `shownItems`, `totalItems`, and `next: ".[K:]"` so callers can resume with `| .[K:]`, while failing closed on scalars, non-array objects, multi-value streams, single oversized items, and outputs over 64 KiB; `--help` explains flags, raw record types, and exit behavior.
+- The `PreToolUse` hook adds a Guarded Native read-only boundary for Antigravity conversation SQLite databases and metadata stores (`~/.gemini/antigravity{,-cli,-ide}/{conversations,annotations,chapter_titles}`, `conversation_summaries.db*`, and `*_summaries_proto.pb`) with canonical symlink alias resolution across file tools, shell operands, redirects, local `file:` SQLite URIs, and quoted interpreter literals: mutations, bulk copies/archives/dumps, non-read-only or lock-bypassing SQLite opens (`immutable`, `nolock`, conflicting `mode=`, non-local `file://`), missing caller identity, and restricted child sessions stay hard-denied (preserving `deny > force_ask > allow` across compound commands), while verified unrestricted `open`-mode sessions may run strictly read-only SQLite diagnostics without prompting.
+- `agy-context transcript export --user-export` writes readable level 1 (Conversation), level 2 (Context), or level 3 (Full) Markdown transcripts to `~/.gemini/transcripts` after explicit `PreToolUse` confirmation, creating the `0700` directory automatically on first approved export, writing `0600` files, indexing repeat exports (`-2.md`, `-3.md`) so prior files are not overwritten, and adding `--redact` and `--redact-paths` privacy options with a receipt warning when unredacted secrets appear.
+- `agy-context transcript export --user-export` reads contained `logs/chunks/` logs automatically when a session has chunked logs without a consolidated `transcript_full.jsonl` or `transcript.jsonl`, and `npm test` runs `scripts/check-syntax.mjs` before the test suites.
 
 ### Changed
 
-- Allow single-shot `read_file` calls without line bounds on the caller's own non-symlink `.system_generated/steps/<step>/output.txt` spillovers and completed `tasks/<id>.log` files up to 800 lines and 45 KiB, and raise the bounded slice limit on larger spillovers and completed task logs from 150 lines to 800 lines across `read_file`, `head`, `tail`, and `rtk read`.
-- Raise default `agy-context transcript` step and field output budgets from 24,000 bytes to 45,000 bytes while keeping the 9,200-byte inline summary ceiling and 512 KB `--full`/`--out` ceiling.
-- Show match-centered snippets and up to 25 inline matches by default in `agy-context transcript query`, keep `outline` tool lists compact unless `--full-args` is passed, widen `--full` summary previews to 400 characters, and document piping (`| rg/jq/head/tail`) for `< 10 KiB` inline queries alongside direct `read_file` inspection for `10-45 KiB` `output.txt` spills.
-- Ask for user confirmation when restricted child sessions edit the transcript CLI, and allow filename references inside test fixtures.
+- `plugin.json` adds the official Antigravity schema URL, `author`, `homepage`, `repository` URL string, `license`, and `keywords`, and updates `description` (matched in `package.json` and `zensical.toml`, 147 characters) alongside documentation and Zensical navigation separating **Core ACS** (`agy-context` + `PreToolUse` hook + RTK) from **ACS-Transcript** (`agy-context transcript`). `install.sh` and executable scripts under `scripts/` carry `0755` permissions, and `assets/logo.svg` adds extra transparent border padding around the outer shield stroke.
+- `rules/AGENTS.md` (ASCII preflight budget raised from 1,900 to 3,400 bytes) and CLI `--help` topics (`transcript`, `query`, `step`, `analyze`) expand routing for unified cross-source guidance, conditional `list` (including `--id-prefix`), `health` range/error/masked/task summaries, inline `query --id <id> --summary` content and `tool_calls` searches (with `--` before dash-prefixed patterns), `--last-turns 1` tail discovery, `--roles error` and `analyze` structured fields, batched `step` calls (`N#C` call selectors) without duplicate re-fetches, targeted `[L#]` line slicing, read-only SQLite fallback for DB-only evidence, and whole-file vs. sliced workspace reads.
+- `agy-context transcript read`, `query`, `step`, and `export --sanitized` cap inline stdout (including inline `--max-chars` and direct TTY `--full`) at 9,200 UTF-8 bytes so routine calls stay below Antigravity's stdout spillover cutoff; piped `--full` and `--out <path>` (with optional `--max-chars`) retain the 512 KiB deep ceiling. Compatibility note: scripts passing `--max-chars > 9200` without `--out` or piped `--full` now receive clamped inline output at 9,200 bytes.
+- The `PreToolUse` hook allows single-shot `read_file` calls without line bounds on the caller's own non-symlink `.system_generated/steps/<step>/output.txt` spillovers and completed `tasks/<id>.log` files up to 800 lines and 45 KiB, and raises the bounded slice limit on larger spillovers and completed task logs from 150 lines to 800 lines across `read_file`, `head`, `tail`, and `rtk read`.
+- `agy-context transcript step` clamps oversized multi-line fields on line boundaries with exact `--line-start` continuation cursors, formats batched inline `--field tool_calls` Markdown arrays as one compact JSON object per line (keeping single-step and `--full` outputs pretty-printed), packs multi-step batches greedily with `next: --step <rest> (step M is ~X.X KB)` byte estimates, omits thinking blocks in `--field all` unless `--include-thinking` is passed (`--field thinking` still works directly), and records upstream spillover truncations in JSON metadata (`upstreamTruncated: true`) without injecting Markdown banners.
+- `agy-context transcript query` surfaces rendered line totals `(NL)` on multi-line pattern matches, the first matching line with its exact `[L#]` `step --field content` line number, and up to four additional line numbers in `(+K more: L#...)` (plus `totalLines` in JSON, hydrating truncated records in `auto` mode and centering long lines and matching tool arguments), compacts plain timeline `--summary` previews to 80 content characters and 130 tool characters so more steps fit in one inline page, excludes thinking text from query matching unless `--include-thinking` is passed, shows match-centered snippets and up to 25 inline matches by default without `--summary`, keeps `outline` tool lists compact unless `--full-args` is passed, widens piped `--full` summary previews to 400 characters, updates CLI help and clamp footers to point to inline cursors, `--out`, or piped `--full` instead of bare `--full`, and documents read-only piping (`| rg/jq/head/tail`) for inline queries under 10 KiB alongside direct `read_file` inspection for 10 to 45 KiB `output.txt` spills.
+- `README.md`, `docs/index.md`, `docs/transcript-cli.md`, and `docs/assets/transcript-cli-benchmark.svg` record Iteration 8 (`78 s` median matched wall time across three runs vs. `332 s` native, `7` turns vs. `47`, `36` shell commands, `191.5 KB` delivered vs. `372.9 KB`, and `0` stdout spillovers vs. `25`, plus `0` spillovers in an omitted-rule control check) and final `v2.3.0` Iteration 9 (`47 s` matched wall time, `7.06x` faster than native, `7` turns, `31` shell commands, `131.3 KB` delivered, `0` spillovers, `0` denials, and `0` `analyze` budget rejections).
+- `agy-context setup` skips writing `~/.gemini/config/config.json` unless `plugins["agy-context-saver"].enabled` is explicitly `false`, leaving user settings untouched when plugins are enabled by default.
+- The `PreToolUse` hook asks for confirmation when restricted child sessions edit the transcript CLI and permits filename references inside test fixtures.
 
 ### Fixed
 
-- Note recorded Antigravity spillover previews in `agy-context transcript step` Markdown footers and `upstreamTruncated` JSON metadata so callers do not re-fetch historical truncations that cannot be reconstructed from the stored log.
-- Add `detectedError: true` to non-summary `agy-context transcript query --json` items and `step --json` wrappers when a tool result records a non-zero exit header while raw status remains `DONE`, and update CLI guidance to start with summary queries before projecting specific step fields or line slices.
-- Round non-exact KiB figures upward alongside exact byte counts in verified spillover and completed task-log size denials, and allow symlinked parent directories strictly above a configured Antigravity brain directory while preserving internal symlink, hardlink, and cross-session isolation checks across file and shell readers.
-- Enforce cross-session brain-directory isolation across restricted shell commands (including lexical and symlinked scratch aliases) and check isolation before reader-syntax or multi-operand hints, while blocking existing internal symlinks on open-mode shell reads.
-- Fix concurrent transcript access grant consumption so mismatched subcommand or error-cleanup paths do not delete unrelated pending sibling grants.
-- Verify that restricted spillover reads target a regular file owned by the current session and block symlink and hardlink aliases.
-- Show the size and exceeded limits for verified spillovers and logs from finished or canceled tasks. Suggest bounded reads when a file is too large.
-- Explain unsupported transcript flags and ambiguous positional UUIDs. Add examples for slicing fields and verifying that a filtered transcript covers the expected steps.
-- Emit compact JSON for transcript lists and health reports to keep more cohort results inline.
-
-- Deduplicate repeated `step_index` records before computing `matchedCount` in `agy-context transcript query` so duplicate log entries do not report false truncation, and omit redundant `--full` hints when `transcript read --full` clamps at a custom ceiling.
-- Show clipped `transcript read` windows, provide recovery commands, and restore compacted steps on explicit pages. Preserve Git search patterns and align transcript command checks and denial hints across all hook paths.
-- Ask for confirmation when the guard cannot load or crashes. Existing installs may show an unregistered hook in `npm run status` until you rerun setup.
-
-## [2.2.3] - 2026-12-03
-
-### Changed
-- `plugin.json` adds the official Antigravity schema URL, `author`, `homepage`, `repository` URL string, `license`, and `keywords`, and shortens `description` to 139 characters.
-- `install.sh` and executable scripts under `scripts/` carry `0755` permissions, `assets/logo.svg` adds extra transparent border padding around the outer shield stroke, and `rules/AGENTS.md` qualifies IDE-only discovery tools while keeping `/swarm` and Antigravity CLI guidance intact.
-- `agy-context setup` skips writing `~/.gemini/config/config.json` unless `plugins["agy-context-saver"].enabled` is explicitly `false`, leaving user settings untouched when plugins are already enabled by default.
-- The always-loaded rule spells out when to read a whole file, batch slices, and verify related edits together. The preflight prompt budget is 1,900 bytes.
-
-### Fixed
-- The `PreToolUse` hook pauses enforcement automatically when you disable `agy-context-saver` in Antigravity Customizations or with `agy plugin disable agy-context-saver`.
-- `agy-context setup` registers a self-guarding global `hooks.json` command that returns `{"decision":"allow"}` cleanly if you uninstall the plugin directory from the Antigravity UI or `agy plugin uninstall` without running `agy-context uninstall` first.
-- `agy-context setup` writes `hooks.json.agy-context-saver.bak` and `mcp_config.json.agy-context-saver.bak` backups atomically with `0600` permissions.
+- `agy-context transcript list --lineage <uuid>` fails closed instead of scanning every conversation for the UUID string, directing callers to `--parent <uuid> --lineage` (child sessions) or `--query <uuid> --lineage` (UUID text search).
+- The `PreToolUse` hook pauses enforcement automatically when you disable `agy-context-saver` in Antigravity Customizations or with `agy plugin disable agy-context-saver`, and `agy-context setup` registers a self-guarding global `hooks.json` command that returns `{"decision":"allow"}` cleanly if you uninstall the plugin directory without running `agy-context uninstall` first (existing installs may show an unregistered hook in `npm run status` until you rerun setup).
+- `agy-context setup` writes `hooks.json.agy-context-saver.bak` and `mcp_config.json.agy-context-saver.bak` backups atomically with `0600` permissions, and `agy-context status` prints an explicit message when configuration disables the execution guard.
+- `agy-context transcript export --user-export` formats readable L1, L2, and L3 Markdown: stripping Antigravity host transport headers and trailing `</SYSTEM_MESSAGE>` wrappers, rendering errors outside code fences, adding safe key-argument hints to level 2 tool lines, fencing level 3 JSON tool blocks, and printing bolded metadata headers with the full `Source Log` path and `Workspace`.
+- `agy-context transcript query --json` and `step --json` add `detectedError: true` when a tool result or background-task `SYSTEM_MESSAGE` records a non-zero exit header (including `Duration:`, long `Command:` headers, and spilled previews) while excluding passing exit-0 outputs that quote non-zero exit lines or `Log output:` blocks. `analyze` validates `jq` operators without false-positive denials on quoted search strings, gives explicit diagnostics for disallowed `\(...)` string interpolation and unterminated string literals, reports exact oversized byte counts and per-item envelope budget hints on fail-closed shapes up to 64 KiB, warns about `jq` per-call regex compilation, classifies `jq` compile, type, and null-field errors safely with canonical `Record keys:` guidance without echoing transcript keys or text, and avoids full-body splitting when scanning step headers.
+- Cross-session `list` scanning and redaction share a regular-file bounded line scanner, redact secrets (including unclosed PEM private keys, truncated JWTs, and secret-named tool arguments) before preview truncation, consume single-use `list` grants on validation errors, hydrate repeated `step_index` occurrences accurately in `query --mode auto`, and omit internal tracking fields from non-summary `query --json` items.
+- The `PreToolUse` hook allows `read_file` checks on confirmed-absent workspace files inside non-existent subdirectories without emitting a false full-file denial, while keeping dangling symlinks, external symlink escapes, and non-`ENOENT` errors fail-closed.
+- The `PreToolUse` hook enforces cross-session brain-directory isolation across restricted shell commands and file readers before reader-syntax or multi-operand hints, verifies regular-file ownership on spillover reads (blocking internal symlinks and hardlinks while allowing symlinked parent directories strictly above a configured Antigravity brain directory), composes multiple mutation confirmation reasons in compound shell commands, and rounds non-exact KiB figures upward alongside exact byte counts in verified spillover and completed task-log size denials.
+- Concurrent transcript access grant consumption no longer deletes unrelated pending sibling grants on mismatched subcommand or error-cleanup paths.
+- `agy-context transcript` deduplicates repeated `step_index` records before computing `matchedCount`, binds positional conversation IDs cleanly when `step` uses `--start`/`--end`, rejects `--start`/`--end` on `read` unless `--outline` or `--summary` is passed, omits redundant bare `--full` hints in clamp footers, shows clipped `read` windows with recovery commands, restores compacted steps on explicit pages, emits compact JSON for `list` and `health`, explains unsupported flags and ambiguous positional UUIDs, preserves Git search patterns, and aligns denial hints across all hook paths.
+- The `PreToolUse` hook asks for confirmation when the guard cannot load or crashes.
 
 ## [2.2.2] - 2026-12-01
 
@@ -391,16 +388,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Antigravity Model Context Protocol (MCP) server.
 - Background task lifecycle governance and reactive wakeup enforcement.
 
-[1.7.0]: https://github.com/paragon-ux/agy-context-saver/compare/v1.6.1...v1.7.0
-[1.6.1]: https://github.com/paragon-ux/agy-context-saver/compare/v1.6.0...v1.6.1
-[1.6.0]: https://github.com/paragon-ux/agy-context-saver/compare/v1.5.1...v1.6.0
-[1.5.1]: https://github.com/paragon-ux/agy-context-saver/compare/v1.5.0...v1.5.1
-[1.5.0]: https://github.com/paragon-ux/agy-context-saver/compare/v1.4.0...v1.5.0
-[1.4.0]: https://github.com/paragon-ux/agy-context-saver/compare/v1.3.2...v1.4.0
-[1.3.2]: https://github.com/paragon-ux/agy-context-saver/compare/v1.3.1...v1.3.2
-[1.3.1]: https://github.com/paragon-ux/agy-context-saver/compare/v1.3.0...v1.3.1
-[1.3.0]: https://github.com/paragon-ux/agy-context-saver/compare/v1.2.1...v1.3.0
-[1.2.1]: https://github.com/paragon-ux/agy-context-saver/compare/v1.2.0...v1.2.1
-[1.2.0]: https://github.com/paragon-ux/agy-context-saver/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/paragon-ux/agy-context-saver/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/paragon-ux/agy-context-saver/releases/tag/v1.0.0
+[Unreleased]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.2.2...v2.3.0
+[2.2.2]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.2.1...v2.2.2
+[2.2.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.1.2...v2.2.0
+[2.1.2]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.1.1...v2.1.2
+[2.1.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.0.4...v2.1.0
+[2.0.4]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.0.3...v2.0.4
+[2.0.3]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.0.2...v2.0.3
+[2.0.2]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.0.1...v2.0.2
+[2.0.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.0.0...v2.0.1
+[2.0.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.8.1...v2.0.0
+[1.8.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.8.0...v1.8.1
+[1.8.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.7.0...v1.8.0
+[1.7.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.6.1...v1.7.0
+[1.6.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.6.0...v1.6.1
+[1.6.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.5.1...v1.6.0
+[1.5.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.5.0...v1.5.1
+[1.5.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.3.2...v1.4.0
+[1.3.2]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.3.1...v1.3.2
+[1.3.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.2.1...v1.3.0
+[1.2.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/paragon-ux/Agy-Context-Saver/releases/tag/v1.0.0
