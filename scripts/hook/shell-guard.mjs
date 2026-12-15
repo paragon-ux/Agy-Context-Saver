@@ -2678,14 +2678,18 @@ function checkShellCrossConversationBrainAccess(segments, inspectableCombined, c
 }
 
 const REL_NATIVE_DB_IN_AGY_ROOT_RE = /(?:^|[\s'"`=(,;:/\\])(?:conversations|annotations|chapter_titles|conversation_summaries\.db|[a-z0-9_]+_summaries_proto\.pb)(?:$|[\/\\'"`\s;|&)?])/i;
-const NATIVE_DB_SHELL_FAST_RE = /(?:conversations|annotations|chapter_titles|summaries|\.db\b|\.pb\b|\.gemini|antigravity)/i;
+const NATIVE_DB_QUOTED_LIT_RE = /(['"`])((?:\\.|(?!\1)[^\\\r\n])+)\1/g;
 const NATIVE_DB_BULK_COPY_VERBS = wordSet("cp rsync tar zip unzip 7z 7za gzip gunzip bzip2 xz dd install scp sftp ln");
 const NATIVE_DB_RAW_DUMP_VERBS = wordSet("cat head tail base64 xxd od strings sqlite3");
 
 function checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ctx, callerAccess) {
-  const cwdInDb = Boolean(ctx?.cwd && isNativeConversationDbPath(ctx.cwd, "", ctx));
-  if (!cwdInDb && !isAntigravityRootDir(ctx?.cwd || "", ctx) && !NATIVE_DB_SHELL_FAST_RE.test(rawCmd)) return null;
-  let hit = cwdInDb || inspectableTexts.some(mentionsNativeConversationDb), segMutation = false, segBulkCopy = false, segWriteMode = false;
+  const checkTok = (val, cwds) => {
+    if (!val || (val.startsWith("-") && !val.includes("="))) return false;
+    const eq = val.indexOf("=");
+    const cand = eq > 0 && /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(val.slice(0, eq)) ? val.slice(eq + 1) : val;
+    return Boolean(cand && cwds.some((c) => isNativeConversationDbPath(cand, c, ctx, { cheapProbe: true })));
+  };
+  let hit = Boolean(ctx?.cwd && isNativeConversationDbPath(ctx.cwd, "", ctx)) || inspectableTexts.some(mentionsNativeConversationDb), segMutation = false, segBulkCopy = false, segWriteMode = false;
   const scan = (segs, initialCwd, depth = 0) => {
     if (depth > 4) return;
     const cwdState = createCwdTracker(initialCwd);
@@ -2695,16 +2699,18 @@ function checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ct
       const toks = getSegTokens(seg), redirs = extractRedirectTargets(toks);
       const pipeCmds = getDownstreamPipeCmds(segs, segIdx);
       const inspText = getInspectableTextForSegment(seg, { hasDownstreamPipe: pipeCmds.length > 1 });
-      const inspToks = inspText ? tokenizeShellWordsDetailed(inspText) : [];
+      const reuseToks = Boolean(inspText && (inspText === seg.text || inspText.startsWith(`${seg.text}\n`)));
+      const inspToks = !inspText ? [] : (reuseToks ? toks : tokenizeShellWordsDetailed(inspText));
       const segCwds = new Set([cwdState.effectiveCwd, ...cwdState.stickyCwds]);
       const nested = [extractSimpleWrappedScript(seg.text)?.innerScript, ...(seg.subshells || [])];
-      const segVerbs = [];
+      const segVerbs = [], cmdIdxSet = new Set();
       let segHit = Boolean(cwdState.effectiveCwd && isNativeConversationDbPath(cwdState.effectiveCwd, "", ctx));
       for (const startPos of collectSegmentCommandStartIndices(toks)) {
         let cmdCwd = cwdState.effectiveCwd;
         const cmdIdx = stripLeadingShellPrefixes(toks, startPos, (d) => { cmdCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(d)), cmdCwd) || cmdCwd; });
         if (cmdCwd) segCwds.add(cmdCwd);
         if (cmdIdx >= toks.length) continue;
+        cmdIdxSet.add(cmdIdx);
         const verb = normalizeCmdName(toks[cmdIdx].value);
         segVerbs.push({ verb, cmdIdx });
         const cdRes = trackSegmentCwd(verb, toks, cmdIdx, startPos, seg, segs[segIdx + 1], cwdState);
@@ -2716,14 +2722,24 @@ function checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ct
       }
       const allCwds = [...segCwds];
       if (inspText && (mentionsNativeConversationDb(inspText) || (allCwds.some((c) => isAntigravityRootDir(c, ctx)) && REL_NATIVE_DB_IN_AGY_ROOT_RE.test(inspText)))) segHit = true;
-      if (inspToks.some((t) => allCwds.some((c) => isNativeConversationDbPath(t.value, c, ctx))) || redirs.some((r) => allCwds.some((c) => isNativeConversationDbPath(r, c, ctx)))) segHit = true;
+      if (!segHit && (inspToks.some((t, i) => !(reuseToks && cmdIdxSet.has(i) && !/[\/\\]/.test(t.value)) && checkTok(t.value, allCwds)) || redirs.some((r) => allCwds.some((c) => isNativeConversationDbPath(r, c, ctx))))) segHit = true;
       const segParts = inspToks.length ? [inspToks.map((t) => t.value).join(" ")] : (inspText ? [inspText] : []);
       const pipesToExec = pipeCmds.some((c) => SHELL_INTERPRETERS.has(c) || isCodeInterpreter(c) || c === "sqlite3");
+      const hasExec = pipesToExec || segVerbs.some(({ verb }) => verb === "sqlite3" || isCodeInterpreter(verb) || SHELL_INTERPRETERS.has(verb));
       if (pipesToExec) {
         for (const hd of seg.heredocBodies || []) {
           if (!hd) continue;
           if (mentionsNativeConversationDb(hd)) segHit = true;
           segParts.push(hd);
+        }
+      }
+      if (!segHit && hasExec) {
+        for (const part of segParts) {
+          for (const m of part.matchAll(NATIVE_DB_QUOTED_LIT_RE)) {
+            const lit = m[2].replace(/\\(['"`\\])/g, "$1");
+            if (allCwds.some((c) => isNativeConversationDbPath(lit, c, ctx, { cheapProbe: true }))) { segHit = true; break; }
+          }
+          if (segHit) break;
         }
       }
       if (segHit) {
@@ -2798,10 +2814,6 @@ export async function handleRunCommand(ctx) {
     }
     respond({ decision: "deny", reason: agyTranscriptCheck.reason });
   }
-  if (mutVerdict) {
-    const crossBeforePrompt = checkShellCrossConversationBrainAccess(segments, collectInspectableTexts(segments).join("\n"), convId, ctx);
-    respond(crossBeforePrompt || mutVerdict);
-  }
 
   let isSpillover = false, spilloverTok = null, taskMatch = null, taskState = null, pendingNativeDbAsk = null;
 
@@ -2863,7 +2875,7 @@ export async function handleRunCommand(ctx) {
   const allowInternalReadRewrite = Boolean(isSingleUnchainedShellCmd(segments) && (isSpillover || (taskMatch && taskState === "COMPLETED")));
   let effectiveCmd = rawCmd;
 
-  if (rtk && !agyTranscriptCheck.isAnalyze && !pendingNativeDbAsk) {
+  if (rtk && !agyTranscriptCheck.isAnalyze && !pendingNativeDbAsk && !mutVerdict) {
     if (rtkMode === "pregate" || (rtkMode === "off" && allowInternalReadRewrite)) {
       const gated = rewriteCommandViaRtkPreGate(rawCmd, rtk, { allowInternalReadRewrite, preSegments: segments, cwd });
       if (gated.decision !== "allow") respond({ decision: gated.decision, reason: gated.reason });
@@ -3012,7 +3024,7 @@ export async function handleRunCommand(ctx) {
   const waitMs = rawWaitMs === null ? undefined : rawWaitMs;
   const overwrite = {};
   if (effectiveCmd !== rawCmd) overwrite.CommandLine = effectiveCmd;
-  if (!isDaemon && waitMs === undefined) overwrite.WaitMsBeforeAsync = Number(process.env.AGY_MAX_WAIT_MS) || 10000;
+  if (!isDaemon && waitMs === undefined && !mutVerdict) overwrite.WaitMsBeforeAsync = Number(process.env.AGY_MAX_WAIT_MS) || 10000;
 
   const mintGrant = (extra, failLabel) => {
     const ok = recordTranscriptHookGrant({ callerConvId: convId, mode: agyTranscriptCheck.mode || "open", ...extra });
@@ -3024,7 +3036,11 @@ export async function handleRunCommand(ctx) {
     mintGrant({ subcommand: agyTranscriptCheck.subcommand, targetConvId: agyTranscriptCheck.targetConvId || null, isMutation: Boolean(agyTranscriptCheck.isAccessMutation), ...(agyTranscriptCheck.subcommand === "user-export" ? { requestDigest: agyTranscriptCheck.requestDigest } : {}) }, agyTranscriptCheck.subcommand === "user-export" ? "agy-context transcript export --user-export" : "");
   }
 
-  const isAsk = Boolean((agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk) || pendingNativeDbAsk);
-  const askReason = agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk ? agyTranscriptCheck.forceAskReason : pendingNativeDbAsk?.reason;
-  respond({ decision: isAsk ? "force_ask" : "allow", ...(isAsk ? { reason: askReason } : {}), ...(Object.keys(overwrite).length > 0 ? { overwrite } : {}) });
+  const askReasons = [...new Set([
+    agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk ? agyTranscriptCheck.forceAskReason : "",
+    mutVerdict?.reason || "",
+    pendingNativeDbAsk?.reason || ""
+  ].filter(Boolean))];
+  const isAsk = askReasons.length > 0;
+  respond({ decision: isAsk ? "force_ask" : "allow", ...(isAsk ? { reason: askReasons.join("\n") } : {}), ...(Object.keys(overwrite).length > 0 ? { overwrite } : {}) });
 }

@@ -456,8 +456,9 @@ const NATIVE_DB_MENTION_RE = /(?:^|[\s'"`=(,;:/\\])(?:\.gemini[\/\\]+antigravity
 const NATIVE_DB_SQL_WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+(?:OR\s+\w+\s+)?[\w"'`[\].]+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE|CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)|REPLACE\s+INTO|VACUUM\b|ATTACH\s+DATABASE|DETACH\s+DATABASE|REINDEX\b|PRAGMA\s+[a-z_]+\s*=|PRAGMA\s+(?:writable_schema|journal_mode|synchronous|locking_mode|auto_vacuum|foreign_keys|temp_store|user_version|application_id|wal_checkpoint|incremental_vacuum|optimize|shrink_memory)\s*\()|\.commit\s*\(|(?:^|[\s'"`;])\.(?:backup|save|clone|dump|restore|import|output|once|shell|system|open|load|read)\b(?!\s*\(|[/\\])/i;
 const NATIVE_DB_CLI_OPEN_RE = /(?:^|[;|&(\n]|["'])\s*(?:[\w./-]+\/)?sqlite3(?:\.exe)?(?:\s|$|["',])/i;
 const NATIVE_DB_CLI_RO_RE = /(?:^|[\s'"[,])--?readonly\b/i;
-const NATIVE_DB_URI_RO_RE = /[?&](?:mode=ro|immutable=1)\b/i;
-const NATIVE_DB_JS_RO_RE = /\breadOnly\s*:\s*true\b|\breadonly\s*:\s*true\b|\bSQLITE_OPEN_READONLY\b|[?&](?:mode=ro|immutable=1)\b/i;
+const NATIVE_DB_URI_RO_RE = /[?&]mode=ro\b/i;
+const NATIVE_DB_URI_UNSAFE_RE = /(?:[?&](?:immutable=(?:1|true|yes|on)|nolock=(?:1|true|yes|on)|mode=(?!ro\b)[^&#'"`\s)]+)\b|\bfile:\/\/(?!\/|localhost(?:\/|$)))/i;
+const NATIVE_DB_JS_RO_RE = /\breadOnly\s*:\s*true\b|\breadonly\s*:\s*true\b|\b(?:SQLITE_)?OPEN_READONLY\b/i;
 
 function extractCallArgSlices(text, openerRe) {
   const slices = [], re = new RegExp(openerRe.source, openerRe.flags.includes("g") ? openerRe.flags : openerRe.flags + "g");
@@ -475,44 +476,77 @@ function extractCallArgSlices(text, openerRe) {
   return slices;
 }
 
-function getAntigravityRootDirs(ctx = {}) {
+const agyRootsMemo = new Map();
+const inNormDir = (p, dir) => (dir ? (p === dir || p.startsWith(dir + "/")) : (p === "" || p.startsWith("/")));
+function getAntigravityRootNorms(ctx = {}) {
   const home = getProfileHomeDir();
+  const key = `${home}\0${process.env.AGY_BRAIN_DIR || ""}\0${ctx?.transcriptPath || ""}`;
+  if (agyRootsMemo.has(key)) return agyRootsMemo.get(key);
   const rawRoots = [
     ...getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" }).map((b) => path.dirname(b)),
     path.join(home, ".gemini", "antigravity"),
     path.join(home, ".gemini", "antigravity-cli"),
     path.join(home, ".gemini", "antigravity-ide")
   ];
-  return [...new Set(rawRoots.flatMap((r) => [r, resolveRealOrAncestorPath(r)]).filter(Boolean))];
+  const norms = [...new Set(rawRoots.flatMap((r) => [r, resolveRealOrAncestorPath(r)]).filter(Boolean).map(normSlashPath))];
+  agyRootsMemo.set(key, norms);
+  return norms;
+}
+
+function extractSqliteUriPath(raw) {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  if (!/^file:/i.test(t)) return null;
+  let body = t.slice(5).replace(/[?#].*$/, "");
+  if (body.startsWith("//")) {
+    const rest = body.slice(2);
+    if (rest.startsWith("/")) body = rest;
+    else if (/^localhost(?:\/|$)/i.test(rest)) body = rest.slice(9) || "/";
+    else return null;
+  }
+  if (/^\/[A-Za-z]:/.test(body)) body = body.slice(1);
+  try { body = decodeURIComponent(body); } catch {}
+  return body || null;
 }
 
 export function isAntigravityRootDir(dirPath, ctx = {}) {
-  if (!dirPath || typeof dirPath !== "string" || !/(?:\.gemini|antigravity)/i.test(dirPath)) return false;
-  const canon = normCi(resolveRealOrAncestorPath(dirPath).replace(/\\/g, "/").replace(/\/+$/, ""));
-  return getAntigravityRootDirs(ctx).some((r) => normCi(r.replace(/\\/g, "/").replace(/\/+$/, "")) === canon);
+  if (!dirPath || typeof dirPath !== "string") return false;
+  const canon = normSlashPath(resolveRealOrAncestorPath(dirPath));
+  return getAntigravityRootNorms(ctx).includes(canon);
 }
 
-export function isNativeConversationDbPath(rawPath, cwd = "", ctx = {}, { includeAncestors = false } = {}) {
+export function isNativeConversationDbPath(rawPath, cwd = "", ctx = {}, { includeAncestors = false, cheapProbe = false } = {}) {
   if (!rawPath || typeof rawPath !== "string") return false;
-  if (!includeAncestors && !NATIVE_DB_FAST_RE.test(rawPath) && !NATIVE_DB_FAST_RE.test(cwd)) return false;
-  if (includeAncestors && !NATIVE_DB_FAST_RE.test(rawPath) && !NATIVE_DB_FAST_RE.test(cwd) && rawPath !== "." && rawPath !== "/") return false;
-  const roots = getAntigravityRootDirs(ctx);
-  return expandSimpleBraces(cleanFileToken(rawPath)).some((cand) =>
-    expandAndResolvePathVariants(expandLeadingHomePrefix(cand), cwd).some((v) => {
-      const vNorm = normCi(v.replace(/\\/g, "/"));
-      return roots.some((root) => {
-        if (includeAncestors && isContainedInDir(root, v)) return true;
+  const uriPath = extractSqliteUriPath(rawPath);
+  const baseTok = uriPath !== null ? uriPath : cleanFileToken(rawPath);
+  if (!baseTok) return false;
+  if (cheapProbe && !includeAncestors && !NATIVE_DB_FAST_RE.test(baseTok) && !/[\/\\~${}:]/.test(baseTok)) {
+    const resolved = resolveHookPath(baseTok, cwd);
+    if (!resolved) return false;
+    try {
+      const st = fs.lstatSync(resolved, { throwIfNoEntry: false });
+      if (!st || !st.isSymbolicLink()) return false;
+    } catch {}
+  }
+  const rootNorms = getAntigravityRootNorms(ctx);
+  return expandSimpleBraces(baseTok).some((cand) => {
+    const resolved = resolveHookPath(expandLeadingHomePrefix(cand), cwd);
+    if (!resolved) return false;
+    const real = resolveRealOrAncestorPath(resolved, { cwd });
+    const vNorms = real && real !== resolved ? [normSlashPath(resolved), normSlashPath(real)] : [normSlashPath(resolved)];
+    return vNorms.some((vNorm) =>
+      rootNorms.some((rNorm) => {
+        if (includeAncestors && inNormDir(rNorm, vNorm)) return true;
         if (NATIVE_DB_CHILD_DIRS.some((sub) => {
-          const targetDir = path.join(root, sub);
-          return isContainedInDir(v, targetDir) || (includeAncestors && isContainedInDir(targetDir, v));
+          const td = `${rNorm}/${sub}`;
+          return inNormDir(vNorm, td) || (includeAncestors && inNormDir(td, vNorm));
         })) return true;
-        const rNorm = normCi(root.replace(/\\/g, "/").replace(/\/+$/, ""));
         if (!vNorm.startsWith(rNorm + "/")) return false;
         const firstSeg = vNorm.slice(rNorm.length + 1).split("/")[0];
         return NATIVE_DB_FILE_RE.test(firstSeg) || (includeAncestors && [...NATIVE_DB_CHILD_DIRS, "conversation_summaries.db"].some((n) => globMatchesLiteral(firstSeg, n)));
-      });
-    })
-  );
+      })
+    );
+  });
 }
 
 export function mentionsNativeConversationDb(text) {
@@ -528,8 +562,9 @@ export function classifyNativeDbShellWriteRisk(text, { checkCli = true } = {}) {
   const jsSlices = extractCallArgSlices(text, /\b(?:DatabaseSync|new\s+Database)\s*\(/gi);
   const badJs = jsSlices.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)) ||
     (/\bbetter-sqlite3\b/i.test(text) && !jsSlices.length && ((c) => !c.length || c.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)))(extractCallArgSlices(text, /\bnew\s+[A-Za-z_$][\w$]*\s*\(/gi)));
+  const badUri = NATIVE_DB_URI_UNSAFE_RE.test(text);
   const badCli = checkCli && text.split(/\r?\n|&&|\|\||;/).some((part) => NATIVE_DB_CLI_OPEN_RE.test(part) && !NATIVE_DB_CLI_RO_RE.test(part));
-  return { ...none, isWriteMode: badPy || badJs || badCli };
+  return { ...none, isWriteMode: badUri || badPy || badJs || badCli };
 }
 
 export function evaluateNativeDbAccess(convId, ctx = {}, { isMutation = false, isBulkCopy = false, isWriteMode = false, callerAccess = null } = {}) {
@@ -541,7 +576,7 @@ export function evaluateNativeDbAccess(convId, ctx = {}, { isMutation = false, i
   if (access.error || !access.allowed || access.mode === "self-only" || access.isRestrictedChild || lineage.lineageStatus === "indeterminate") {
     return { decision: "deny", reason: "Antigravity Execution Governance: Direct access to Antigravity conversation databases is prohibited for this session under Parent Transcript Isolation." };
   }
-  if (isWriteMode) return { decision: "deny", reason: "Antigravity Execution Governance: Antigravity conversation databases must be opened strictly read-only (for example 'sqlite3 -readonly' or 'sqlite3.connect(\"file:...?mode=ro\", uri=True)' with SELECT-only queries) to avoid corrupting live WAL state." };
+  if (isWriteMode) return { decision: "deny", reason: "Antigravity Execution Governance: Antigravity conversation databases must be opened strictly read-only (for example 'sqlite3 -readonly' or 'sqlite3.connect(\"file:...?mode=ro\", uri=True)' with SELECT-only queries, never 'immutable=1') to avoid corrupting live WAL state." };
   if ((lineage.isChildSession || lineage.isSwarmChild) && access.allowed && access.mode === "open" && (access.source === "cli-allow-list" || access.source === "launch-directive")) return { decision: "allow" };
   return {
     decision: "force_ask",

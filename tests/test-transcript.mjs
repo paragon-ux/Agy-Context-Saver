@@ -7514,40 +7514,119 @@ try {
       assert.match(oobCall.stdout, /indices 0\.\.2\); requested #9 not found/);
       assert.equal(runCli(["transcript", "step", "1#2", s23Id, "--call", "2"]).status, 1);
 
-      // 3b. Contextual DB-only hints (hook-rewritten + step gaps) shown ONLY when sibling .db exists AND caller is unrestricted
+      // 3b. Contextual DB-only hints (C01/C02/G01): eligible vs restricted/invalid/corrupt/standalone & portable path checks
       const s23ConvDir = path.join(path.dirname(brainDir), "conversations");
       const s23DbPath = path.join(s23ConvDir, `${s23Id}.db`);
+      const s23OtherDb = path.join(s23ConvDir, `${s23Other}.db`);
+      const hasConvPath = (s) => /conversations[\\/]/i.test(s || "");
       fs.mkdirSync(s23ConvDir, { recursive: true });
+      // Missing sibling DB: neutral rewrite note only, no DB path
+      const noDbQ = runCli(["transcript", "query", "--summary", "--", "--steps", s23Id]);
+      assert.equal(noDbQ.status, 0, noDbQ.stderr);
+      assert.equal(hasConvPath(noDbQ.stdout), false, "Missing sibling DB must not emit DB path hint");
+      assert.match(noDbQ.stdout, /do not infer them from local hook source/);
       fs.writeFileSync(s23DbPath, "");
+      fs.writeFileSync(s23OtherDb, "");
+      const s23Self = "dd232323-2323-4232-8232-232323232323";
+      const s23Allow = "ee232323-2323-4232-8232-232323232323";
+      const s23Indet = "ff232323-2323-4232-8232-232323232323";
+      const s23SelfDb = path.join(s23ConvDir, `${s23Self}.db`);
       try {
+        // Standalone CLI with no restrictive policy: eligible hint, python3-first, task-scoped
         const rwHintMd = runCli(["transcript", "query", "--summary", "--", "--steps", s23Id]);
-        assert.match(rwHintMd.stdout, /omit effective post-hook arguments.*do not infer from local hook source.*conversations/);
-        // Add a step gap (skip index 5, write index 6) and check health gap hint for unrestricted vs restricted self-only child
+        assert.equal(rwHintMd.status, 0, rwHintMd.stderr);
+        assert.match(rwHintMd.stdout, /omit effective post-hook arguments.*do not infer from local hook source.*conversations[\\/].*python3.*sqlite3 -readonly.*only if effective arguments are required by the task/);
+        // Add a step gap (skip index 5, write index 6) and check health gap hint
         const s23GapPath = path.join(brainDir, s23Id, ".system_generated", "logs", "transcript.jsonl");
         fs.appendFileSync(s23GapPath, JSON.stringify({ step_index: 6, type: "GENERIC", status: "DONE", content: "after gap" }) + "\n");
         const hGapMd = runCli(["transcript", "health", s23Id]);
-        assert.match(hGapMd.stdout, /Missing JSONL step gaps or pre-fork steps.*conversations.*mode=ro", uri=True/);
-        // Self-only child inspecting its own transcript must NEVER see the DB path hint
-        const s23Self = "dd232323-2323-4232-8232-232323232323";
+        assert.equal(hGapMd.status, 0, hGapMd.stderr);
+        assert.match(hGapMd.stdout, /Missing JSONL step gaps or pre-fork steps may contain DB-only evidence.*conversations[\\/].*inspect only missing evidence relevant to the task.*python3.*mode=ro", uri=True.*sqlite3 -readonly/);
+        // Non-triggered transcript (no gaps, no hook-rewritten) emits no DB hint even when sibling DB exists
+        const plainH = runCli(["transcript", "health", s23Other]);
+        assert.equal(plainH.status, 0, plainH.stderr);
+        assert.equal(hasConvPath(plainH.stdout), false, "Gap-free transcript must not emit DB hint in health");
+        const plainQ = runCli(["transcript", "query", "Unrelated", s23Other, "--summary"]);
+        assert.equal(plainQ.status, 0, plainQ.stderr);
+        assert.equal(hasConvPath(plainQ.stdout), false, "Non-rewritten query must not emit DB hint");
+
+        // Explicit allowed child -> eligible hint; self-only child -> succeeds on own JSONL without hint; global/indeterminate -> no hint
         writeS23(s23Self, [
           { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${s23Id} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nSelf child` },
           { step_index: 3, type: "GENERIC", status: "DONE", content: "A pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\n\nerr" }
         ]);
-        const s23SelfDb = path.join(s23ConvDir, `${s23Self}.db`);
+        writeS23(s23Allow, [
+          { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] timestamp=2026-12-14T00:00:00Z sender=${s23Id} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nAllowed child` }
+        ]);
+        fs.mkdirSync(path.join(brainDir, s23Indet, ".system_generated", "logs"), { recursive: true });
+        fs.writeFileSync(path.join(brainDir, s23Indet, ".system_generated", "logs", "transcript.jsonl"), "{corrupt-jsonl\n");
         fs.writeFileSync(s23SelfDb, "");
+        const allowEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: s23Allow };
+        const allowH = runCli(["transcript", "health", s23Id], allowEnv);
+        assert.equal(allowH.status, 0, allowH.stderr);
+        assert.equal(hasConvPath(allowH.stdout), true, "Explicitly allowed child must receive DB hint in health");
+        const allowQ = runCli(["transcript", "query", "--summary", "--", "--steps", s23Id], allowEnv);
+        assert.equal(allowQ.status, 0, allowQ.stderr);
+        assert.equal(hasConvPath(allowQ.stdout), true, "Explicitly allowed child must receive DB hint in query --summary");
+        const selfEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: s23Self };
+        const selfH = runCli(["transcript", "health", s23Self], selfEnv);
+        assert.equal(selfH.status, 0, selfH.stderr);
+        assert.match(selfH.stdout, /Context Health|Session Health|Total Steps/i);
+        assert.equal(hasConvPath(selfH.stdout), false, "Restricted self-only child must not receive DB path hint in health");
+        const selfQ = runCli(["transcript", "query", "err", s23Self, "--summary"], selfEnv);
+        assert.equal(selfQ.status, 0, selfQ.stderr);
+        assert.equal(hasConvPath(selfQ.stdout), false, "Restricted self-only child must not receive DB path hint in query --summary");
+        assert.match(selfQ.stdout, /do not infer them from local hook source/);
+        for (const [label, extraEnv] of [
+          ["global identity", { ANTIGRAVITY_CONVERSATION_ID: "global" }],
+          ["indeterminate lineage", { ANTIGRAVITY_CONVERSATION_ID: s23Indet }],
+          ["launch-denied child (standalone)", { ANTIGRAVITY_CONVERSATION_ID: s23DenyChild }]
+        ]) {
+          const rH = runCli(["transcript", "health", s23Id], { ...testEnv, ...extraEnv });
+          assert.equal(rH.status, 0, `${label} health: ${rH.stderr}`);
+          assert.equal(hasConvPath(rH.stdout + rH.stderr), false, `${label} must suppress DB hint in health`);
+          const rQ = runCli(["transcript", "query", "--summary", "--", "--steps", s23Id], { ...testEnv, ...extraEnv });
+          assert.equal(rQ.status, 0, `${label} query: ${rQ.stderr}`);
+          assert.equal(hasConvPath(rQ.stdout + rQ.stderr), false, `${label} must suppress DB hint in query`);
+        }
+        // Fail-closed denied paths: conflicting/invalid caller env, denied child & missing caller under restrictive policy, corrupt policy
+        for (const [label, extraEnv] of [
+          ["conflicting env", { ANTIGRAVITY_CONVERSATION_ID: s23Id, GEMINI_CONVERSATION_ID: s23Other }],
+          ["invalid env", { ANTIGRAVITY_CONVERSATION_ID: "../bad" }]
+        ]) {
+          for (const argv of [["transcript", "health", s23Id], ["transcript", "query", "--summary", "--", "--steps", s23Id]]) {
+            const res = runCli(argv, { ...testEnv, ...extraEnv });
+            assert.notEqual(res.status, 0, `${label} must stay denied (${argv[1]})`);
+            assert.equal(hasConvPath(res.stdout + res.stderr), false, `${label} denied output must not leak DB path`);
+          }
+        }
+        manageTranscriptAccessPolicy({ off: true, _testAuthorizedOwner: s23Id });
         try {
-          const selfEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: s23Self };
-          const selfH = runCli(["transcript", "health", s23Self], selfEnv);
-          assert.equal(selfH.stdout.includes("conversations/"), false, "Restricted self-only child must not receive DB path hint in health");
-          const selfQ = runCli(["transcript", "query", "err", s23Self, "--summary"], selfEnv);
-          assert.equal(selfQ.stdout.includes("conversations/"), false, "Restricted self-only child must not receive DB path hint in query --summary");
-          assert.match(selfQ.stdout, /do not infer them from local hook source/);
+          for (const [label, extraEnv] of [
+            ["denied child under policy", { ANTIGRAVITY_CONVERSATION_ID: s23DenyChild }],
+            ["missing caller under policy", { ANTIGRAVITY_CONVERSATION_ID: "", GEMINI_CONVERSATION_ID: "" }]
+          ]) {
+            for (const argv of [["transcript", "health", s23Id], ["transcript", "query", "--summary", "--", "--steps", s23Id]]) {
+              const res = runCli(argv, { ...testEnv, ...extraEnv });
+              assert.notEqual(res.status, 0, `${label} must stay denied (${argv[1]})`);
+              assert.equal(hasConvPath(res.stdout + res.stderr), false, `${label} denial must not leak DB path`);
+            }
+          }
+          const polFile = path.join(getStateDir(), "transcript-access.json");
+          fs.writeFileSync(polFile, "{corrupt-policy");
+          const noIdEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: "", GEMINI_CONVERSATION_ID: "" };
+          for (const argv of [["transcript", "health", s23Id], ["transcript", "query", "--summary", "--", "--steps", s23Id]]) {
+            const res = runCli(argv, noIdEnv);
+            assert.notEqual(res.status, 0, `Corrupt policy must fail closed (${argv[1]})`);
+            assert.equal(hasConvPath(res.stdout + res.stderr), false, "Corrupt policy denial must not leak DB path");
+          }
         } finally {
-          fs.rmSync(path.join(brainDir, s23Self), { recursive: true, force: true });
-          fs.rmSync(s23SelfDb, { force: true });
+          fs.rmSync(path.join(getStateDir(), "transcript-access.json"), { force: true });
         }
       } finally {
-        fs.rmSync(s23DbPath, { force: true });
+        for (const p of [s23DbPath, s23OtherDb, s23SelfDb, path.join(brainDir, s23Self), path.join(brainDir, s23Allow), path.join(brainDir, s23Indet)]) {
+          fs.rmSync(p, { recursive: true, force: true });
+        }
       }
 
       // 4. list --id-prefix matches conversation ID directory directly without false body hits & stays blocked under active policy

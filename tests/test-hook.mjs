@@ -7870,6 +7870,164 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
     assert.match(selfDD2.overwrite?.CommandLine || "", new RegExp(`-- "--steps" ${acSelfChild}$`), `self-only must replace post--- current with bare UUID: ${selfDD2.overwrite?.CommandLine}`);
     assert.equal(runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript list --id-prefix conv-ac`, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "self-only child must be denied list --id-prefix");
     assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript list --id-prefix conv-ac`, WaitMsBeforeAsync: 5000 } } }).decision, "deny", "deny child must be denied list --id-prefix");
+
+    // 4. Pass 4 regressions: R01 approval precedence, C03 live-DB read-only contract, R02 canonical alias classification
+    const acCfgDir = path.join(hermetic.profileDir, ".gemini", "config");
+    fs.mkdirSync(acCfgDir, { recursive: true });
+    const acMcpCfg = path.join(acCfgDir, "mcp_config.json");
+    const hadAcMcp = fs.existsSync(acMcpCfg);
+    const prevAcMcp = hadAcMcp ? fs.readFileSync(acMcpCfg, "utf8") : null;
+    fs.writeFileSync(acMcpCfg, "{}\n", "utf8");
+    const acBigDb = path.join(acConvDir, "big-target.db");
+    fs.writeFileSync(acBigDb, "x".repeat(50 * 1024));
+    const aliasFile = path.join(acWs, "data.bin");
+    const bigAlias = path.join(acWs, "big-alias.bin");
+    const benignLink = path.join(acWs, "benign.txt");
+    const aliasDir = path.join(acWs, "my alias dir");
+    const aliasRoot = path.join(acWs, "root-alias");
+    const hashFile = path.join(acWs, "notes#1.txt");
+    fs.writeFileSync(hashFile, "ok\n");
+    const queryFile = process.platform !== "win32" ? path.join(acWs, "notes?mode=ro#1.txt") : null;
+    if (queryFile) fs.writeFileSync(queryFile, "ok\n");
+    const mkLink = (target, link, isDir = false) => {
+      try { fs.symlinkSync(target, link, isDir && process.platform === "win32" ? "junction" : undefined); return true; }
+      catch { return false; }
+    };
+    const hasFileLinks = mkLink(acSumDb, aliasFile) && mkLink(acBigDb, bigAlias) && mkLink(path.join(acWs, "regular.txt"), benignLink);
+    const hasDirLinks = mkLink(acConvDir, aliasDir, true) && mkLink(acAgyRoot, aliasRoot, true);
+    if (process.platform !== "win32") assert.ok(hasFileLinks && hasDirLinks, "POSIX must support both file and dir symlinks for R02");
+    else assert.ok(hasDirLinks, "Windows must support directory junctions for R02");
+    try {
+      // R01: standalone mutation prompt contract (no overwrite), compound deny precedence (both orders), mixed approval composition, zero grant on deny
+      const soloMut = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `echo '{}' > "${acMcpCfg}"` } } });
+      assert.equal(soloMut.decision, "force_ask");
+      assert.match(soloMut.reason || "", /GEMINI CONFIG MUTATION/);
+      assert.equal(soloMut.overwrite, undefined, "R01: standalone mutation force_ask must preserve undefined overwrite");
+      const soloFeat = runHook({ conversationId: acDenyChild, cwd: repoRoot, toolCall: { name: "run_command", args: { CommandLine: "printf a >> lib/transcript-core.mjs" } } });
+      assert.equal(soloFeat.decision, "force_ask");
+      assert.equal(soloFeat.overwrite, undefined, "R01: standalone feature-edit force_ask must preserve undefined overwrite");
+      const r01DenyCases = [
+        [acTop, acWs, `echo '{}' > "${acMcpCfg}" && ${rwSqlite}`],
+        [acTop, acWs, `${rwSqlite} && echo '{}' > "${acMcpCfg}"`],
+        [acTop, acWs, `echo '{}' > "${acMcpCfg}" && cp "${acSumDb}" "${path.join(acWs, "c.db")}"`],
+        [acTop, acWs, `cp "${acSumDb}" "${path.join(acWs, "c.db")}" && echo '{}' > "${acMcpCfg}"`],
+        [acTop, acWs, `echo '{}' > "${acMcpCfg}" && cat "${path.join(acBrain, acTop, ".system_generated", "logs", "transcript.jsonl")}"`],
+        [acTop, acWs, `echo '{}' > benchmarks/ground_truth.json && ${rwSqlite}`],
+        [acDenyChild, repoRoot, `printf a >> lib/transcript-core.mjs && ${roSqlite}`],
+        [acDenyChild, repoRoot, `${roSqlite} && printf a >> lib/transcript-core.mjs`],
+        [acDenyChild, repoRoot, `printf a >> lib/transcript-core.mjs && agy-context setup`]
+      ];
+      for (const [cid, cdir, cmd] of r01DenyCases) {
+        assert.equal(runHook({ conversationId: cid, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R01 compound deny must beat pending approval: ${cmd}`);
+      }
+      const mixedAsk = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `echo '{}' > "${acMcpCfg}" && ${roSqlite}`, WaitMsBeforeAsync: 5000 } } });
+      assert.equal(mixedAsk.decision, "force_ask");
+      assert.match(mixedAsk.reason || "", /GEMINI CONFIG MUTATION[\s\S]*NATIVE CONVERSATION DB ACCESS/);
+      assert.equal(mixedAsk.overwrite?.CommandLine, undefined, "R01: mixed approval must not rewrite CommandLine");
+      const grantsDir = path.join(stateDir, "grants");
+      const grantsBefore = fs.existsSync(grantsDir) ? fs.readdirSync(grantsDir).length : 0;
+      assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: `echo '{}' > "${acMcpCfg}" && agy-context transcript health ${acTop}`, WaitMsBeforeAsync: 5000 } } }).decision, "deny");
+      assert.equal(fs.existsSync(grantsDir) ? fs.readdirSync(grantsDir).length : 0, grantsBefore, "R01: denied compound ACS command must not mint a grant");
+
+      // C03: immutable/nolock/conflicting-mode/remote-authority URIs and JS URI-only denied across CLI, Python, Node
+      const c03DenyCmds = [
+        `sqlite3 -readonly "file:${acDbFile}?immutable=1" "SELECT 1"`,
+        `sqlite3 -readonly "file:${acDbFile}?mode=ro&immutable=true" "SELECT 1"`,
+        `sqlite3 -readonly "file:${acDbFile}?mode=ro&nolock=1" "SELECT 1"`,
+        `python3 -c 'import sqlite3; sqlite3.connect("file:${acSumDb}?immutable=1", uri=True)'`,
+        `python3 -c 'import sqlite3; sqlite3.connect("file:${acSumDb}?mode=ro&immutable=on", uri=True)'`,
+        `python3 -c 'import sqlite3; sqlite3.connect("file:${acSumDb}?mode=rw&mode=ro", uri=True)'`,
+        `python3 -c 'import sqlite3; sqlite3.connect("file://remote.host${acSumDb}?mode=ro", uri=True)'`,
+        `node -e 'import {DatabaseSync} from "node:sqlite"; new DatabaseSync("file:${acDbFile}?immutable=1", {readOnly: true})'`,
+        `node -e 'import {DatabaseSync} from "node:sqlite"; new DatabaseSync("file:${acDbFile}?mode=ro")'`
+      ];
+      for (const cid of [acTop, acAllowChild]) {
+        for (const cmd of c03DenyCmds) {
+          assert.equal(runHook({ conversationId: cid, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `C03 unsafe URI/JS opener must deny (${cid}): ${cmd}`);
+        }
+      }
+
+      // R02: canonical alias classification across file tools, shell operands, SQLite URIs, and inline literals + positive controls
+      if (hasFileLinks) {
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "force_ask");
+        assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "allow");
+        assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "deny");
+        assert.equal(runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: aliasFile } } }).decision, "deny");
+        const bigUnbounded = runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: bigAlias } } });
+        assert.equal(bigUnbounded.decision, "deny", "R02: >45 KiB aliased DB must preserve file-size denial precedence");
+        assert.match(bigUnbounded.reason || "", /Full-file inspection/);
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: bigAlias, StartLine: 1, EndLine: 5 } } }).decision, "force_ask");
+        assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "read_file", args: { Path: bigAlias, StartLine: 1, EndLine: 5 } } }).decision, "deny");
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "write_file", args: { Path: aliasFile, Content: "x" } } }).decision, "deny");
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "read_file", args: { Path: benignLink } } }).decision, "allow");
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: "cat benign.txt", WaitMsBeforeAsync: 5000 } } }).decision, "allow");
+        const fileAliasRo = [
+          `sqlite3 -readonly data.bin "SELECT 1"`,
+          `sqlite3 -readonly ./data.bin "SELECT 1"`,
+          `sqlite3 -readonly "${aliasFile}" "SELECT 1"`,
+          `sqlite3 -readonly "file:data.bin?mode=ro" "SELECT 1"`,
+          `python3 -c 'import sqlite3; sqlite3.connect("file:data.bin?mode=ro", uri=True)'`,
+          `node -e 'import {DatabaseSync} from "node:sqlite"; new DatabaseSync("data.bin", {readOnly: true})'`
+        ];
+        for (const cmd of fileAliasRo) {
+          assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", `R02 top-level file alias must force_ask: ${cmd}`);
+          assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 allowed child file alias must allow: ${cmd}`);
+          assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 denied child file alias must deny: ${cmd}`);
+          assert.equal(runHook({ conversationId: acSelfChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 self-only child file alias must deny: ${cmd}`);
+        }
+        for (const cmd of [
+          `sqlite3 data.bin "SELECT 1"`,
+          `sqlite3 -readonly "file:data.bin?mode=ro&immutable=1" "SELECT 1"`,
+          `python3 -c 'import sqlite3; sqlite3.connect("data.bin")'`,
+          `cp data.bin copy.db`,
+          `dd if=data.bin of=copy.db`,
+          `rm data.bin`
+        ]) {
+          assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 unsafe file alias must deny: ${cmd}`);
+          assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 unsafe file alias must deny for allowed child: ${cmd}`);
+        }
+      }
+      if (hasDirLinks) {
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: aliasDir } } }).decision, "force_ask");
+        assert.equal(runHook({ conversationId: acAllowChild, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: aliasDir } } }).decision, "allow");
+        assert.equal(runHook({ conversationId: acDenyChild, cwd: acWs, toolCall: { name: "list_dir", args: { DirectoryPath: aliasDir } } }).decision, "deny");
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "write_file", args: { Path: path.join(aliasDir, "new.db"), Content: "x" } } }).decision, "deny");
+        const dirAliasRo = [
+          [acWs, `ls "my alias dir"`],
+          [acWs, `sqlite3 -readonly "my alias dir/conv-ac-target.db" "SELECT 1"`],
+          [acWs, `python3 -c 'import sqlite3; sqlite3.connect("file:my%20alias%20dir/conv-ac-target.db?mode=ro", uri=True)'`],
+          [acWs, `cd "root-alias" && sqlite3 -readonly conversation_summaries.db "SELECT 1"`],
+          [aliasRoot, `sqlite3 -readonly conversation_summaries.db "SELECT 1"`]
+        ];
+        for (const [cdir, cmd] of dirAliasRo) {
+          assert.equal(runHook({ conversationId: acTop, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "force_ask", `R02 top-level dir/root alias must force_ask: ${cmd}`);
+          assert.equal(runHook({ conversationId: acAllowChild, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 allowed child dir/root alias must allow: ${cmd}`);
+          assert.equal(runHook({ conversationId: acDenyChild, cwd: cdir, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 denied child dir/root alias must deny: ${cmd}`);
+        }
+        for (const cmd of [
+          `tar -cf dump.tar "my alias dir"`,
+          `sqlite3 "my alias dir/conv-ac-target.db" "SELECT 1"`,
+          `rm -rf "root-alias"`
+        ]) {
+          assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: cmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `R02 unsafe dir/root alias must deny: ${cmd}`);
+        }
+      }
+      // Positive controls: legal URI-like filenames & doc/search/message mentions remain allowed
+      for (const okCmd of [
+        `cat "notes#1.txt"`,
+        ...(queryFile ? [`cat "notes?mode=ro#1.txt"`] : []),
+        `git commit -m "data.bin"`,
+        `rg "data.bin" "${acWs}"`,
+        `cat <<'EOF' > "${path.join(acWs, "doc.md")}"\nDocumented data.bin alias\nEOF`
+      ]) {
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: okCmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 positive control must allow: ${okCmd}`);
+      }
+      console.log(`  R02 alias fixture capability (${process.platform}): fileLinks=${hasFileLinks ? "ok" : "unsupported"}, dirLinks=${hasDirLinks ? "ok" : "unsupported"}`);
+    } finally {
+      if (hadAcMcp) fs.writeFileSync(acMcpCfg, prevAcMcp, "utf8");
+      else fs.rmSync(acMcpCfg, { force: true });
+      fs.rmSync(acBigDb, { force: true });
+    }
   } finally {
     setAcPolicy(prevAcPolicy);
     fs.rmSync(acWs, { recursive: true, force: true });
@@ -7878,7 +8036,7 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
       fs.rmSync(p, { recursive: true, force: true });
     }
   }
-  console.log("✓ Group AC: Missing-ancestor read_file fix, Guarded Native DB policy (A+B, G01-G04), and CLI syntax parity verified");
+  console.log("✓ Group AC: Missing-ancestor read_file fix, Guarded Native DB policy (A+B, R01/R02/C03), and CLI syntax parity verified");
 }
 
 hermetic.cleanup();

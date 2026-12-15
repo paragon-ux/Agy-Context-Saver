@@ -172,7 +172,9 @@ try {
   assert.ok(agents.includes("query --id <id> --summary") && agents.includes("analyze <id> --jq"));
   assert.ok(agents.includes("--last-turns 1") && agents.includes("\\(...)") && agents.includes("// []"));
   assert.ok(agents.includes("maskedError") && agents.includes("skip `--help`") && agents.includes("Batch related steps") && agents.includes("unless piped"));
-  assert.ok(agents.includes("if ID unknown") && agents.includes("range/errors/masked/tasks") && agents.includes("scans content+`tool_calls`") && agents.includes("Never re-fetch steps/ranges"));
+  assert.ok(agents.includes("if ID unknown") && agents.includes("range/errors/masked/tasks") && agents.includes("scans content+`tool_calls`") && /never re-fetch steps\/ranges/i.test(agents));
+  const idxBoth = agents.indexOf("**Both sources:**"), idxDisc = agents.indexOf("**Discover (parallel):**"), idxDb = agents.indexOf("**DB-only fallback:**");
+  assert.ok(idxBoth > 0 && idxBoth < idxDisc && idxDisc < idxDb && agents.includes("ACS first;") && agents.includes("stop once answered"));
 
   console.log(`✓ All 8 Transcript CLI architecture invariants verified in ${Date.now() - t0}ms`);
 } finally {
