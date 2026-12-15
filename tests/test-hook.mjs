@@ -124,6 +124,12 @@ console.log("--- Group A: hooks.json Schema & Portability ---");
         assert.equal(result.status, 0, result.stderr);
         assert.equal(result.stdout, '{"decision":"allow"}\n');
       }
+      // CFG-1: POSIX hook wrapper falls back to captured process.execPath when node is absent from PATH
+      const noNodeRes = spawnSync("/bin/sh", ["-c", formatGlobalHookCommand(path.join(dir, "healthy.mjs"), "linux")], {
+        input: '{"decision":"allow"}\n', encoding: "utf8", env: { PATH: "/nonexistent-bin-only" }
+      });
+      assert.equal(noNodeRes.status, 0, noNodeRes.stderr);
+      assert.equal(noNodeRes.stdout, '{"decision":"allow"}\n', "POSIX hook wrapper must work when node is off PATH");
       for (const [script, code] of [["crash.mjs", 1], ["empty.mjs", 0]]) {
         const result = run(script);
         assert.equal(result.status, 0, `${script} should return a decision`);
@@ -8027,6 +8033,40 @@ console.log("\n--- Group U: RTK Pre-Gate Hardening (Pruned pkg run, --reporter b
         `cat <<'EOF' > "${path.join(acWs, "doc.md")}"\nDocumented data.bin alias\nEOF`
       ]) {
         assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: okCmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `R02 positive control must allow: ${okCmd}`);
+      }
+
+      // 5. Day-1 audit regressions: SEC-1 (case-insensitive router), RUN-2 (2>&1/<</<<<), RUN-3 (SQL/stdout read-only), SEC-3 (positional -readonly)
+      for (const [toolName, args] of [
+        ["RUN_COMMAND", { CommandLine: "" }],
+        ["Run_Command", { CommandLine: "" }],
+        ["READ_MANY_FILES", { Paths: ["/tmp/a"] }],
+        ["WRITE_FILE", { Path: path.join(acAnnDir, "a.pbtxt"), Content: "x" }]
+      ]) {
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: toolName, args } }).decision, "deny", `SEC-1 case-insensitive governed tool must deny: ${toolName}`);
+      }
+      for (const okDbCmd of [
+        `sqlite3 -readonly "${acDbFile}" "SELECT 1" 2>&1`,
+        `sqlite3 -readonly "${acDbFile}" < "${path.join(acWs, "regular.txt")}"`,
+        `sqlite3 -readonly "${acDbFile}" <<< "SELECT 1"`,
+        `sqlite3 -json -separator '|' -readonly "${acDbFile}" "SELECT id FROM steps WHERE role='system'"`,
+        `sqlite3 -readonly "${acDbFile}" "SELECT id FROM steps WHERE text LIKE '%delete%' OR text LIKE '%write%'"`,
+        `python3 -c "import sqlite3, sys; c=sqlite3.connect('file:${acSumDb}?mode=ro', uri=True); sys.stdout.write(str(c.execute('SELECT 1').fetchall()))"`,
+        `node -e "import {DatabaseSync} from 'node:sqlite'; const d=new DatabaseSync('${acDbFile}',{readOnly:true}); process.stdout.write(JSON.stringify(d.prepare('SELECT 1').all()))"`
+      ]) {
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: okDbCmd, WaitMsBeforeAsync: 5000 } } }).decision, "allow", `RUN-2/RUN-3 read-only DB query must allow: ${okDbCmd}`);
+      }
+      for (const badDbCmd of [
+        `sqlite3 "${acDbFile}" "SELECT 1" -readonly`,
+        `sqlite3 "${acDbFile}" -readonly`,
+        `sqlite3 -- -readonly "${acDbFile}" "SELECT 1"`,
+        `sqlite3 -separator -readonly "${acDbFile}" "SELECT 1"`,
+        `sqlite3 -init "${path.join(acWs, "regular.txt")}" -readonly "${acDbFile}" "SELECT 1"`,
+        `sh -c 'sqlite3 "${acDbFile}" "SELECT '\''-readonly'\''"'`,
+        `python3 -c "import os; os.remove('${acDbFile}')"`,
+        `node -e "import fs from 'node:fs'; fs.writeFileSync('${acDbFile}', '')"`,
+        `sqlite3 -readonly "${acDbFile}" "SELECT 1" > "${path.join(acWs, "dump2.txt")}"`
+      ]) {
+        assert.equal(runHook({ conversationId: acTop, cwd: acWs, toolCall: { name: "run_command", args: { CommandLine: badDbCmd, WaitMsBeforeAsync: 5000 } } }).decision, "deny", `SEC-3/RUN-3 unsafe DB command must deny: ${badDbCmd}`);
       }
       console.log(`  R02 alias fixture capability (${process.platform}): fileLinks=${hasFileLinks ? "ok" : "unsupported"}, dirLinks=${hasDirLinks ? "ok" : "unsupported"}`);
     } finally {

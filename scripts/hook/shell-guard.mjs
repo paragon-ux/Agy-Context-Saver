@@ -62,6 +62,7 @@ import {
   isProtectedGovernanceDirPath,
   isProtectedUserExportDirPath,
   hasCodeInterpreterUserExportMutation,
+  hasSqliteCliReadonlyFlag,
   mentionsProtectedUserExportDir,
   isAntigravityRootDir,
   isNativeConversationDbPath,
@@ -602,11 +603,13 @@ function extractRedirectTargets(tokens, writeOnly = false) {
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (!tok.quoted && REDIRECT_OP_REGEX.test(tok.raw)) {
-      if ((!writeOnly || tok.raw.includes(">")) && tokens[i + 1]) targets.push(tokens[i + 1].value);
+      const next = tokens[i + 1];
+      const isFdDup = next && !next.quoted && (tok.raw.endsWith(">&") || tok.raw.endsWith("<&")) && /^(?:\d+|-)$/.test(next.value);
+      if ((!writeOnly || tok.raw.includes(">")) && next && !isFdDup) targets.push(next.value);
       continue;
     }
     const attached = !tok.quoted && tok.raw.match(REDIRECT_ATTACHED_REGEX);
-    if (attached && (!writeOnly || tok.raw.includes(">"))) targets.push(attached[1].replace(/^["']|["']$/g, ""));
+    if (attached && (!writeOnly || tok.raw.includes(">")) && !/^&(?:\d+|-)$/.test(attached[1])) targets.push(attached[1].replace(/^["']|["']$/g, ""));
   }
   return targets;
 }
@@ -2754,12 +2757,13 @@ function checkShellNativeDbAccess(rawCmd, segments, inspectableTexts, convId, ct
         if (segVerbs.some(({ verb }) => verb === "sqlite3" || isCodeInterpreter(verb) || SHELL_INTERPRETERS.has(verb))) {
           for (const up of getUpstreamPipeSegs(segs, segIdx)) segParts.push(getSegTokens(up).map((t) => t.value).join(" "), ...(up.heredocBodies || []));
         }
-        const hasRealWriteRedir = redirs.some((r) => !/^(?:\/dev\/null|nul)$/i.test(cleanFileToken(r)));
+        const hasRealWriteRedir = extractRedirectTargets(toks, true).some((r) => !/^(?:\/dev\/null|nul)$/i.test(cleanFileToken(r)));
         for (const { verb, cmdIdx } of segVerbs) {
           if (NATIVE_DB_BULK_COPY_VERBS.has(verb) || (NATIVE_DB_RAW_DUMP_VERBS.has(verb) && (hasRealWriteRedir || pipeCmds.includes("tee")))) segBulkCopy = true;
-          if (verb === "sqlite3" && !toks.slice(cmdIdx + 1).some((t) => t.value === "-readonly" || t.value === "--readonly")) segWriteMode = true;
+          if (verb === "sqlite3" && !hasSqliteCliReadonlyFlag(toks, cmdIdx + 1)) segWriteMode = true;
         }
-        const risk = classifyNativeDbShellWriteRisk(segParts.filter(Boolean).join("\n"), { checkCli: !segVerbs.some((v) => v.verb === "sqlite3") });
+        const isPureSqlite = segVerbs.length > 0 && segVerbs.every((v) => v.verb === "sqlite3") && !pipeCmds.some((c) => isCodeInterpreter(c) || SHELL_INTERPRETERS.has(c));
+        const risk = classifyNativeDbShellWriteRisk(segParts.filter(Boolean).join("\n"), { checkCli: !segVerbs.some((v) => v.verb === "sqlite3"), checkCodeFs: !isPureSqlite });
         segMutation ||= risk.isMutation; segBulkCopy ||= risk.isBulkCopy; segWriteMode ||= risk.isWriteMode;
       }
       for (const n of new Set(nested.filter(Boolean))) {

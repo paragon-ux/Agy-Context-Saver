@@ -420,7 +420,9 @@ export function isProtectedUserExportDirPath(rawPath, cwd = "", { includeAncesto
 }
 
 const CODE_USER_EXPORT_MUTATION_RE =
-  /\b(?:write|writeSync|writeFile|writeFileSync|writeTextFile|writeTextFileSync|write_text|write_bytes|writealltext|writeallbytes|writealllines|appendalltext|appendFile|appendFileSync|createWriteStream|openSync|unlink|unlinkSync|rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|mkdir|mkdirSync|mkdir_p|makedirs|rename|renameSync|renames|chmod|chmodSync|chown|chownSync|copyFile|copyFileSync|cp|cp_r|cpSync|symlink|symlinkSync|symlink_to|link|linkSync|hardlink_to|truncate|truncateSync|rmtree|remove|removeSync|removedirs|remove_tree|delete|shutil|set-content|add-content|out-file|clear-content|file_put_contents|new-item|remove-item|move-item|copy-item|rename-item|move|utime|utimes|utimesSync|touch|exec|execSync|spawn|spawnSync|subprocess|popen|system|eval|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|exportReadableTranscriptToDir)\b|\bos\.replace\b|\bf?open\s*\([^,)]+,(?:\s*mode\s*=\s*)?\s*['"][rbUt]*[wa+x]|\bf?open\s*\([^,)]+,\s*['"][><+]|\bmode\s*=\s*['"][rbUt]*[wa+x]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbUt]*[wa+x]|\.replace\s*\(\s*[^,)]+\s*\)/i;
+  /\b(?:write|writeSync|writeFile|writeFileSync|writeTextFile|writeTextFileSync|write_text|write_bytes|writealltext|writeallbytes|writealllines|appendalltext|appendFile|appendFileSync|createWriteStream|openSync|unlink|unlinkSync|rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|mkdir|mkdirSync|mkdir_p|makedirs|rename|renameSync|renames|chmod|chmodSync|chown|chownSync|copyFile|copyFileSync|cp|cp_r|cpSync|symlink|symlinkSync|symlink_to|link|linkSync|hardlink_to|truncate|truncateSync|rmtree|remove|removeSync|removedirs|remove_tree|delete|shutil|set-content|add-content|out-file|clear-content|file_put_contents|new-item|remove-item|move-item|copy-item|rename-item|move|utime|utimes|utimesSync|touch|exec|execSync|spawn|spawnSync|subprocess|popen|system|eval|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|exportReadableTranscriptToDir)\b|\bos\.replace\b|\bf?open\s*\([^,()\r\n]{1,256},(?:\s*mode\s*=\s*)?\s*['"][rbUt]*[wa+x]|\bf?open\s*\([^,()\r\n]{1,256},\s*['"][><+]|\bmode\s*=\s*['"][rbUt]*[wa+x]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbUt]*[wa+x]|\.replace\s*\(\s*[^,()\r\n]{1,256}\s*\)/i;
+const NATIVE_DB_CODE_MUTATION_RE =
+  /\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|write_text|write_bytes|writealltext|writeallbytes|writealllines|appendalltext|appendFile|appendFileSync|createWriteStream|openSync|unlinkSync|rmSync|rm_r|rm_rf|rmdirSync|mkdirSync|mkdir_p|makedirs|renameSync|renames|chmodSync|chownSync|copyFile|copyFileSync|cp_r|cpSync|symlinkSync|symlink_to|linkSync|hardlink_to|truncateSync|rmtree|removeSync|removedirs|remove_tree|shutil|set-content|add-content|out-file|clear-content|file_put_contents|new-item|remove-item|move-item|copy-item|rename-item|utimesSync|execSync|spawnSync|subprocess|child_process|popen|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b|\b(?:os|fs|fsp|promises|pathlib)\s*\.\s*(?:remove|unlink|rename|replace|rmdir|mkdir|chmod|chown|link|symlink|truncate|system|rm|cp|write|writeSync|open)\b|\.(?:unlink|rmdir|rename|chmod|chown|truncate)\s*\(|\bf?open\s*\([^,()\r\n]{1,256},(?:\s*mode\s*=\s*)?\s*['"][rbUt]*[wa+x]|\bf?open\s*\([^,()\r\n]{1,256},\s*['"][><+]|\bmode\s*=\s*['"][rbUt]*[wa+x]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbUt]*[wa+x]|\.replace\s*\(\s*[^,()\r\n]{1,256}\s*\)/i;
 const CODE_DESTRUCTIVE_ANCESTOR_RE = /\b(?:rm|rmSync|rm_r|rm_rf|rmdir|rmdirSync|rmtree|unlink|unlinkSync|rename|renameSync|renames|move|remove|removeSync|removedirs|remove_tree|delete|remove-item|move-item|rename-item|del)\b|\bos\.replace\b/i;
 
 export function mentionsProtectedUserExportDir(text) {
@@ -455,7 +457,8 @@ const NATIVE_DB_FAST_RE = /(?:conversations|annotations|chapter_titles|conversat
 const NATIVE_DB_MENTION_RE = /(?:^|[\s'"`=(,;:/\\])(?:\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+(?:conversations(?:$|[\/\\'"`\s;|&)])|annotations(?:$|[\/\\'"`\s;|&)])|chapter_titles(?:$|[\/\\'"`\s;|&)])|conversation_summaries\.db\b|[a-z0-9_]+_summaries_proto\.pb\b)|(?:agyhub|jetbox)_summaries_proto\.pb\b)/i;
 const NATIVE_DB_SQL_WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+(?:OR\s+\w+\s+)?[\w"'`[\].]+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE|CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)|REPLACE\s+INTO|VACUUM\b|ATTACH\s+DATABASE|DETACH\s+DATABASE|REINDEX\b|PRAGMA\s+[a-z_]+\s*=|PRAGMA\s+(?:writable_schema|journal_mode|synchronous|locking_mode|auto_vacuum|foreign_keys|temp_store|user_version|application_id|wal_checkpoint|incremental_vacuum|optimize|shrink_memory)\s*\()|\.commit\s*\(|(?:^|[\s'"`;])\.(?:backup|save|clone|dump|restore|import|output|once|shell|system|open|load|read)\b(?!\s*\(|[/\\])/i;
 const NATIVE_DB_CLI_OPEN_RE = /(?:^|[;|&(\n]|["'])\s*(?:[\w./-]+\/)?sqlite3(?:\.exe)?(?:\s|$|["',])/i;
-const NATIVE_DB_CLI_RO_RE = /(?:^|[\s'"[,])--?readonly\b/i;
+const SQLITE_VAL_OPTS = new Set(["-cmd", "-separator", "-newline", "-nullvalue", "-vfs", "-mmap", "-nonce", "-A", "-f", "--cmd", "--separator", "--newline", "--nullvalue", "--vfs", "--mmap", "--nonce"]);
+const SQLITE_TWO_VAL_OPTS = new Set(["-lookaside", "-pagecache", "--lookaside", "--pagecache"]);
 const NATIVE_DB_URI_RO_RE = /[?&]mode=ro\b/i;
 const NATIVE_DB_URI_UNSAFE_RE = /(?:[?&](?:immutable=(?:1|true|yes|on)|nolock=(?:1|true|yes|on)|mode=(?!ro\b)[^&#'"`\s)]+)\b|\bfile:\/\/(?!\/|localhost(?:\/|$)))/i;
 const NATIVE_DB_JS_RO_RE = /\breadOnly\s*:\s*true\b|\breadonly\s*:\s*true\b|\b(?:SQLITE_)?OPEN_READONLY\b/i;
@@ -553,17 +556,41 @@ export function mentionsNativeConversationDb(text) {
   return Boolean(text && typeof text === "string" && NATIVE_DB_MENTION_RE.test(text));
 }
 
-export function classifyNativeDbShellWriteRisk(text, { checkCli = true } = {}) {
+export function hasSqliteCliReadonlyFlag(tokensOrText, startIdx = 0) {
+  let toks = tokensOrText, i = startIdx;
+  if (typeof tokensOrText === "string") {
+    toks = [...tokensOrText.matchAll(/'[^']*(?:'|$)|"[^"\\]*(?:\\.[^"\\]*)*(?:"|$)|[^\s'"]+/g)].map(([raw]) => {
+      const quoted = raw[0] === "'" || raw[0] === '"';
+      return { raw, value: quoted ? raw.slice(1, raw.length > 1 && raw.at(-1) === raw[0] ? -1 : undefined) : raw, quoted };
+    });
+    i = toks.findIndex((t) => /(?:^|[\\/])sqlite3(?:\.exe)?$/i.test(t.value)) + 1;
+    if (i <= 0) return false;
+  }
+  let found = false;
+  for (; i < toks.length; i++) {
+    const { raw, value: v, quoted } = toks[i];
+    if (!quoted && /^(?:&>>?|(?:\d+)?(?:>>?|<<<?|<|<<-|<&|>&|>\||<>))$/.test(raw)) { i++; continue; }
+    if (!quoted && /^(?:\d+)?(?:>>?|>\||<<?).+$/.test(raw)) continue;
+    if (v === "--" || !v.startsWith("-") || v === "-") break;
+    if (/^--?init$/i.test(v)) return false;
+    if (!quoted && (v === "-readonly" || v === "--readonly")) found = true;
+    else if (SQLITE_TWO_VAL_OPTS.has(v)) i += 2;
+    else if (SQLITE_VAL_OPTS.has(v)) i += 1;
+  }
+  return found;
+}
+
+export function classifyNativeDbShellWriteRisk(text, { checkCli = true, checkCodeFs = true } = {}) {
   const none = { isMutation: false, isBulkCopy: false, isWriteMode: false };
   if (!text || typeof text !== "string") return none;
-  if (NATIVE_DB_SQL_WRITE_RE.test(text) || CODE_USER_EXPORT_MUTATION_RE.test(text)) return { isMutation: true, isBulkCopy: false, isWriteMode: true };
+  if (NATIVE_DB_SQL_WRITE_RE.test(text) || (checkCodeFs && NATIVE_DB_CODE_MUTATION_RE.test(text))) return { isMutation: true, isBulkCopy: false, isWriteMode: true };
   const pyRe = /\b(?:import\s+sqlite3|from\s+sqlite3\s+import)\b/.test(text) ? /\b(?:[A-Za-z_]\w*\.)?connect\s*\(/gi : /\bsqlite3\.connect\s*\(/gi;
   const badPy = extractCallArgSlices(text, pyRe).some((s) => s === null || (!/\bSQLITE_OPEN_READONLY\b/.test(s) && !(NATIVE_DB_URI_RO_RE.test(s) && /\buri\s*=\s*True\b/.test(s))));
   const jsSlices = extractCallArgSlices(text, /\b(?:DatabaseSync|new\s+Database)\s*\(/gi);
   const badJs = jsSlices.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)) ||
     (/\bbetter-sqlite3\b/i.test(text) && !jsSlices.length && ((c) => !c.length || c.some((s) => s === null || !NATIVE_DB_JS_RO_RE.test(s)))(extractCallArgSlices(text, /\bnew\s+[A-Za-z_$][\w$]*\s*\(/gi)));
   const badUri = NATIVE_DB_URI_UNSAFE_RE.test(text);
-  const badCli = checkCli && text.split(/\r?\n|&&|\|\||;/).some((part) => NATIVE_DB_CLI_OPEN_RE.test(part) && !NATIVE_DB_CLI_RO_RE.test(part));
+  const badCli = checkCli && text.split(/\r?\n|&&|\|\||;|\|/).some((part) => NATIVE_DB_CLI_OPEN_RE.test(part) && !hasSqliteCliReadonlyFlag(part));
   return { ...none, isWriteMode: badUri || badPy || badJs || badCli };
 }
 

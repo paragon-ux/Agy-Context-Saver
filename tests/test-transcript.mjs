@@ -1415,7 +1415,13 @@ try {
           ["--help", "--bogus"],
           ["--version", "--bogus"],
           ["transcript", "--help", "--bogus"],
-          ["transcript", "list", "--parent", liveCoordId, "--help"]
+          ["transcript", "list", "--parent", liveCoordId, "--help"],
+          ["uninstall", "--version"],
+          ["uninstall", "-v"],
+          ["setup", "-v"],
+          ["status", "--version"],
+          ["restore-backups", "--version"],
+          ["transcript", "list", "--version"]
         ]) {
           const badHelpRes = runCli(badHelpArgs, multiEnv);
           assert.notEqual(badHelpRes.status, 0, `Expected non-zero exit for conflicting help/version args: ${badHelpArgs.join(" ")}`);

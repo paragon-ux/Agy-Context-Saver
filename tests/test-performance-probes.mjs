@@ -184,6 +184,23 @@ console.log("\n--- Probe 3: Batch Dereferencing & Streaming Ring Bounds ---");
   assert.equal(arr[63], 9999);
 }
 
+// ReDoS regression guard (SEC-2): bounded linear time on pathological unclosed open( / .replace( payloads
+{
+  const { hasCodeInterpreterUserExportMutation, classifyNativeDbShellWriteRisk } = await import("../scripts/hook/common.mjs");
+  const payloads = [
+    "~/.gemini/transcripts " + ".replace(".repeat(8000),
+    "~/.gemini/transcripts " + "open(".repeat(8000)
+  ];
+  for (const p of payloads) {
+    const t0 = performance.now();
+    hasCodeInterpreterUserExportMutation(p);
+    classifyNativeDbShellWriteRisk(p);
+    const dt = performance.now() - t0;
+    assert.ok(dt < 25, `Mutation classifier exceeded 25ms ReDoS ceiling (${dt.toFixed(2)}ms)`);
+  }
+  console.log("✓ Mutation regexes stayed linear (< 25ms on 8,000-repeat open( / .replace( inputs)");
+}
+
 hermetic.cleanup();
 console.log("\n==========================================================");
 console.log("ALL PERFORMANCE & MEMORY PROBES PASSED!");

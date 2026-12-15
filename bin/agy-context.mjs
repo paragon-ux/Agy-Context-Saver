@@ -378,7 +378,7 @@ function parseFlags(argv, spec) {
     if (token === "--") { afterDoubleDash = true; continue; }
     if (!token.startsWith("-") || token === "-") { positional.push(token); continue; }
     if (token === "-h") { opts.help = true; continue; }
-    if (token === "-v") { opts.version = true; continue; }
+    if (token === "-v") throw new Error("Conflicting flags: '--version' cannot be combined with operational flags or arguments.");
     if (token === "-c") {
       if (!booleans.has("check")) throw new Error("Unknown flag '-c' for this command.");
       opts.check = true;
@@ -390,7 +390,8 @@ function parseFlags(argv, spec) {
     const key = eqIdx === -1 ? token.slice(2) : token.slice(2, eqIdx);
     const inlineVal = eqIdx === -1 ? null : token.slice(eqIdx + 1);
 
-    if (key === "help" || key === "version") {
+    if (key === "version") throw new Error("Conflicting flags: '--version' cannot be combined with operational flags or arguments.");
+    if (key === "help") {
       if (inlineVal !== null) throw new Error(`Boolean flag '--${key}' does not accept value '${inlineVal}'.`);
       opts[key] = true;
       continue;

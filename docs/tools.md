@@ -129,15 +129,16 @@ agy-context transcript outline 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --full --out
 
 ## 4. `agy-context transcript step`
 
-**Usage:** `agy-context transcript step [<N|N,M|N-M|N..M>] [<id>] [options]`
+**Usage:** `agy-context transcript step [<N|N#C|N,M|N-M|N..M>] [<id>] [--call <N>] [options]`
 
 JSON slices use the same normalized values as unsliced projections. Batch pages and continuation cursors follow the serialized UTF-8 byte budget. When line-slicing `--field tool_args:<Key> --json`, present tool argument values must be strings, including when selected steps fall beyond the first page. Content projections preserve `truncated_fields` when the source marks the content as truncated.
 
-Extracts untruncated fields from `transcript_full.jsonl` (falling back to normalized `transcript.jsonl` records when needed) for a single step, a comma-separated list of steps, or a step range, with optional line slicing across every `--field` mode. Rendered Markdown and JSON outputs normalize `\r\n`/`\r` line endings and collapse excess blank lines, trim `<thinking>` trailing newlines before `>` quoting, strip leading duplicate `Created At:`/`Completed At:` headers on non-dialogue steps (including immediately after hook-rewrite or spillover truncation notices while preserving those notices, exit-code lines, and spillover URLs), pretty-print bounded (`<= 64 KB`) single-line JSON outputs in Markdown content renders (including `--field content` and `--full`), compact batched inline `--field tool_calls` Markdown arrays to one JSON call object per line so more steps pack into the `9,200`-byte ceiling (keeping single-step and `--full` `tool_calls` pretty-printed), decode compact `transcript.jsonl` `tool_calls[].args` encodings (gated strictly on compact-sourced steps), include `[Preceding tool turn: Step P ...]` (`precedingToolStep`, `precedingToolCount`, and matched call metadata in JSON) on `GENERIC` and `TOOL_RESULT` steps when using `--field all`, append the next skipped step's byte estimate (`(step M is ~X.X KB)`) to batch `next: --step <rest>` footers, set `upstreamTruncated: true` in JSON metadata on recorded Antigravity spillover previews (without injecting Markdown banners), and report the transcript's available `step_index` span (distinguishing out-of-range indices from interior step gaps) when requested steps are missing. JSON output (`--json`) is deduplicated: `--field all` emits `step` (`steps[].step` in batch mode), while projected fields emit only `data` (`steps[].data` in batch mode) without repeating raw steps or a duplicate top-level `data` array.
+Extracts untruncated fields from `transcript_full.jsonl` (falling back to normalized `transcript.jsonl` records when needed) for a single step, a specific tool call (`N#C` or `--call <N>`), a comma-separated list of steps, or a step range, with optional line slicing across every `--field` mode. Rendered Markdown and JSON outputs normalize `\r\n`/`\r` line endings and collapse excess blank lines, trim `<thinking>` trailing newlines before `>` quoting, strip leading duplicate `Created At:`/`Completed At:` headers on non-dialogue steps (including immediately after hook-rewrite or spillover truncation notices while preserving those notices, exit-code lines, and spillover URLs), pretty-print bounded (`<= 64 KB`) single-line JSON outputs in Markdown content renders (including `--field content` and `--full`), compact batched inline `--field tool_calls` Markdown arrays to one JSON call object per line so more steps pack into the `9,200`-byte ceiling (keeping single-step and `--full` `tool_calls` pretty-printed), decode compact `transcript.jsonl` `tool_calls[].args` encodings (gated strictly on compact-sourced steps), include `[Preceding tool turn: Step P ...]` (`precedingToolStep`, `precedingToolCount`, and matched call metadata in JSON) on `GENERIC` and `TOOL_RESULT` steps when using `--field all`, append the next skipped step's byte estimate (`(step M is ~X.X KB)`) to batch `next: --step <rest>` footers, set `upstreamTruncated: true` on recorded Antigravity spillover previews and `hookRewritten: true` on recorded pre-tool hook argument rewrites in JSON metadata (without injecting Markdown banners), and report the transcript's available `step_index` span (distinguishing out-of-range indices from interior step gaps) when requested steps are missing. JSON output (`--json`) is deduplicated: `--field all` emits `step` (`steps[].step` in batch mode), while projected fields emit only `data` (`steps[].data` in batch mode) without repeating raw steps or a duplicate top-level `data` array.
 
 | Flag / Argument | Value | Default | Description |
 | :--- | :---: | :---: | :--- |
-| `<steps>` / `--step` | `<N\|N,M\|N-M\|N..M>` | Required* | Step index, comma list (`10,12,15`), hyphen range (`10-15`), or dot range (`10..15`). (*Or pass `--start <N> --end <M>`.) |
+| `<steps>` / `--step` | `<N\|N#C\|N,M\|N-M\|N..M>` | Required* | Step index, 0-based tool-call selector (`494#7`, matching `[prev tool: Step P#idx]`), comma list (`10,12,15`), hyphen range (`10-15`), or dot range (`10..15`). (*Or pass `--start <N> --end <M>`.) |
+| `--call` | `<N>` | `(none)` | Extract a single 0-based tool call from a multi-call turn (equivalent to `N#C` on a single step; works with `--field tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`). |
 | `[<id>]` / `--id` | `<uuid>` | Active / auto | Conversation UUID (second positional arg or `--id`). |
 | `--start` / `--end` | `<N>` | `(none)` | Inclusive step range bounds when `--step` is omitted. |
 | `--field` | `<spec>` | `all` | Target field: `content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, or `all`. |
@@ -151,6 +152,8 @@ Extracts untruncated fields from `transcript_full.jsonl` (falling back to normal
 
 ```bash
 agy-context transcript step 1139 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --field content
+agy-context transcript step 494#7,503#2 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --field tool_calls
+agy-context transcript step 494 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --call 7 --field tool_args:CommandLine
 agy-context transcript step 110..115 --field tool_args:CommandLine --tail 40
 agy-context transcript step 566 --field tool_args:CommandLine --line-start 1 --line-end 40
 agy-context transcript step --step 42 --full --out ./step-42.md
@@ -177,13 +180,14 @@ agy-context transcript analyze 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --jq '[.[] |
 ## 5. `agy-context transcript list`
 
 - **Alias:** `ls`
-- **Usage:** `agy-context transcript list [<pattern>] [--query <regex>] [--opening] [--kind top-level|subagent|swarm|all] [--top-level] [--has-children] [--limit <N>] [--parent <uuid|current>] [--lineage] [--preview] [--json]`
+- **Usage:** `agy-context transcript list [<pattern>] [--query <regex>] [--id-prefix <hex>] [--opening] [--kind top-level|subagent|swarm|all] [--top-level] [--has-children] [--limit <N>] [--parent <uuid|current>] [--lineage] [--preview] [--json]`
 
 Lists and searches conversation directories across Antigravity brain roots (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-ide/brain`) containing a `.system_generated/logs/transcript.jsonl` (or `transcript_full.jsonl`) file, sorted newest-first by modification time (`mtime`). Disabled when the caller is restricted by a `self-only` or `deny` parent access policy.
 
 | Flag / Argument | Value | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `<pattern>` / `--query` | `<regex>` | `(none)` | Case-insensitive regex or substring search across conversations (opening prompt checked regardless of `step_index`, hydrating truncated openings from `transcript_full.jsonl`). |
+| `--id-prefix` | `<hex>` | `(none)` | Case-insensitive prefix match against conversation directory IDs (4 to 36 hex or hyphen characters; works standalone or alongside other filters). |
 | `--opening` | `(none)` | `false` | Requires `<pattern>` / `--query`; restricts search strictly to each session's opening prompt or task brief. |
 | `--kind` | `top-level \| subagent \| swarm \| all` | `(all)` | Filter sessions by detected lineage kind (`--top-level` is shorthand for `--kind top-level`). |
 | `--has-children` | `(none)` | `false` | Filter to parent sessions that spawned at least one child session (reports `childCount`). |
@@ -197,6 +201,7 @@ Markdown output clamps strictly to `9,200` UTF-8 bytes and discloses any unreada
 
 ```bash
 agy-context transcript ls --limit 5
+agy-context transcript list --id-prefix 68cbb7bc --top-level
 agy-context transcript list "suggested fixes" --top-level --opening
 agy-context transcript list --top-level --has-children --limit 10
 agy-context transcript list --parent 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --lineage --json
