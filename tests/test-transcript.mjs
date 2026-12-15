@@ -35,7 +35,7 @@ import {
   consumeTranscriptAccessGrant,
   ACTIVE_SWARM_WINDOW_MS
 } from "../lib/transcript-core.mjs";
-import { findGoverningPolicyForCaller } from "../lib/access-policy.mjs";
+import { findGoverningPolicyForCaller, verifyTranscriptCoreAccess } from "../lib/access-policy.mjs";
 import { isContainedInDir, isProtectedInternalOutPath, normalizeWinDevicePath, realOrNull } from "../lib/path-guards.mjs";
 import { runStatus } from "../scripts/install-register.mjs";
 import { getStateDir } from "../scripts/state-dir.mjs";
@@ -94,6 +94,98 @@ try {
     assert.ok(resZero.selectedSteps <= 200, `lastTurns: 0 must stay bounded (got ${resZero.selectedSteps})`);
     assert.ok(resZero.steps[resZero.steps.length - 1].step_index === 500, "Must keep trailing steps");
     console.log(`✓ CircularRingBuffer bounded 500-step log with lastTurns=0 to ${resZero.selectedSteps} steps`);
+  }
+
+  {
+    const writeFixture = (id, length, stepsPerTurn) => {
+      const logs = path.join(brainDir, id, ".system_generated", "logs");
+      fs.mkdirSync(logs, { recursive: true });
+      const steps = Array.from({ length }, (_, step_index) => ({
+        step_index,
+        type: step_index % stepsPerTurn === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+        content: `Transcript window step ${step_index}`
+      }));
+      for (const name of ["transcript.jsonl", "transcript_full.jsonl"]) {
+        fs.writeFileSync(path.join(logs, name), steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
+      }
+    };
+    const cliRead = (id, ...flags) => {
+      const result = runCli(["transcript", "read", "--id", id, ...flags]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const sparse = "aaaaaaaa-0000-4000-8000-00000000000a";
+    const dense = "bbbbbbbb-0000-4000-8000-00000000000b";
+    writeFixture(sparse, 120, 40);
+    writeFixture(dense, 50, 10);
+    const clipped = cliRead(sparse, "--last-turns", "3");
+    assert.match(clipped, /showing last 3 turns, clipped to 100 steps.*--offset\/--limit/);
+    assert.match(clipped, /Transcript window step 20\b/);
+    const intact = cliRead(dense, "--last-turns", "3");
+    assert.match(intact, /showing last 3 turns\)/);
+    assert.equal(JSON.parse(cliRead(dense, "--last-turns", "3", "--json")).steps[0].step_index, 20);
+    assert.match(cliRead(sparse, "--last-turns", "1", "--full"), /Transcript window step 80\b/);
+    console.log("✓ Streaming turns distinguish an intact window from a clipped one");
+  }
+
+  {
+    const id = "cccccccc-0000-4000-8000-00000000000c";
+    const logs = path.join(brainDir, id, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    const body = (length) => "line of tool output\n".repeat(Math.ceil(length / 20)).slice(0, length - 1) + "x";
+    const fullSteps = [14000, 5000, 2000, 30000].map((length, offset) => ({
+      step_index: 100 + offset * 2, type: "VIEW_FILE", content: body(length)
+    }));
+    const writeSteps = (file, steps) => fs.writeFileSync(path.join(logs, file), steps.map((step) => JSON.stringify(step)).join("\n") + "\n");
+    const page = (offset, ...flags) => {
+      const result = runCli(["transcript", "read", "--id", id, "--offset", String(offset), "--limit", "1", ...flags]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const compactSteps = fullSteps.map((step) => step.content.length <= 3000 ? step : ({
+      ...step, content: body(3000), truncated_fields: ["content"]
+    }));
+    writeSteps("transcript.jsonl", compactSteps);
+    const marker = (out) => out.match(/\[Content Truncated[^\]]+\]/)?.[0];
+    const recover = (step) => `full text: agy-context transcript step ${step} --id ${id} --field content --full`;
+    assert.equal(marker(page(1)), `[Content Truncated; record also compacted upstream; ${recover(102)}]`);
+    assert.equal(marker(page(2)), `[Content Truncated (1250 chars omitted); ${recover(104)}]`);
+    writeSteps("transcript_full.jsonl", fullSteps);
+    assert.equal(marker(page(0, "--mode", "full")), `[Content Truncated (8000 chars omitted); ${recover(100)}]`);
+    assert.equal(marker(page(0, "--mode", "full", "--full")), undefined);
+    const query = runCli(["transcript", "query", "--id", id, "--mode", "full", "--start", "100", "--end", "100", "tool output"]);
+    assert.equal(query.status, 0, query.stderr);
+    assert.ok(marker(query.stdout)?.includes(recover(100)), query.stdout);
+    console.log("✓ Read and query truncation markers identify the recoverable field and step");
+    const overflow = page(3, "--mode", "full", "--max-chars", "3000");
+    assert.ok(overflow.includes(`[Block truncated to inline ceiling; full step: agy-context transcript step 106 --id ${id} --field all --full]`));
+    assert.ok(Buffer.byteLength(overflow) <= 3000);
+    console.log("✓ Oversized read blocks name the full-step recovery command within the byte ceiling");
+    const restored = page(1);
+    assert.ok(restored.includes(body(5000)), "explicit page should contain the restored tool output");
+    assert.equal(marker(restored), undefined);
+    assert.equal(JSON.parse(page(1, "--json")).steps[0].content, body(5000));
+    const overview = runCli(["transcript", "read", "--id", id, "--last-turns", "3"]);
+    assert.equal(overview.status, 0, overview.stderr);
+    assert.ok(overview.stdout.includes(`[Content Truncated; record also compacted upstream; ${recover(102)}]`));
+    console.log("✓ Explicit pages restore compacted steps while the overview stays a preview");
+    const matches = Array.from({ length: 100 }, (_, step_index) => ({
+      step_index,
+      type: "PLANNER_RESPONSE",
+      content: body(4800) + `\ncontext before match\nverify marker ${step_index}\ncontext after match\n` + body(1400)
+    }));
+    writeSteps("transcript_full.jsonl", matches);
+    const snippets = runCli(["transcript", "query", "--id", id, "--mode", "full", "--limit", "100", "verify marker"]);
+    assert.equal(snippets.status, 0, snippets.stderr);
+    const shown = Number(snippets.stdout.match(/Matched Steps: 100 \(showing (\d+)\)/)?.[1]);
+    assert.ok(shown > 5, `expected more than 5 snippets, saw ${shown}`);
+    assert.equal([...snippets.stdout.matchAll(/context before match\nverify marker \d+\ncontext after match/g)].length, shown);
+    assert.match(snippets.stdout, /agy-context transcript step \d+ --id .*--field content --full/);
+    assert.match(snippets.stdout, /--end \d+/);
+    const regexSnippets = runCli(["transcript", "query", "--id", id, "--mode", "full", "VERIFY\\s+marker\\s+\\d+"]);
+    assert.equal(regexSnippets.status, 0, regexSnippets.stderr);
+    assert.match(regexSnippets.stdout, /context before match\nverify marker \d+\ncontext after match/);
+    console.log("✓ Inline queries show centered, pageable snippets for long matches");
   }
 
   // ==========================================================================
@@ -537,6 +629,7 @@ try {
     recordTranscriptHookGrant({ callerConvId: convTarget, subcommand: "read", targetConvId: convTarget, mode: "self-only" });
     const blockedCross = await readTranscript({ conversationId: "conv-rich-forensic", lastTurns: 1 });
     assert.equal(blockedCross.isError, true, "Cross-session read in self-only mode must fail closed inside transcript-core");
+    fs.rmSync(path.join(getStateDir(), "grants"), { recursive: true, force: true });
 
     // 5c. Explicit --file outside caller's brain directory fails closed inside transcript-core under self-only and active policies (L38)
     const externalJsonl = path.join(tempHome, "external-outside-brain.jsonl");
@@ -578,6 +671,7 @@ try {
     const blockedCurrentWildcard = await readTranscript({ conversationId: "conv-rich-forensic", lastTurns: 1 });
     assert.equal(blockedCurrentWildcard.isError, true, "Grant for 'current' must reject explicit cross-session conversationId (Defect 3B)");
     assert.match(blockedCurrentWildcard.text, /target mismatch/);
+    fs.rmSync(path.join(getStateDir(), "grants"), { recursive: true, force: true });
 
     // Early validation error in getStepDetail must consume disk grant (Defect 2A)
     recordTranscriptHookGrant({ callerConvId: convTarget, subcommand: "step", targetConvId: convTarget, mode: "self-only" });
@@ -2660,6 +2754,10 @@ try {
     };
     fs.writeFileSync(path.join(normLogs, "transcript.jsonl"), normCompactSteps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
     fs.writeFileSync(path.join(normLogs, "transcript_full.jsonl"), normFullSteps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
+    const compactOnlyConv = "conv-pr8-normalization-compact-only";
+    const compactOnlyLogs = path.join(brainDir, compactOnlyConv, ".system_generated", "logs");
+    fs.mkdirSync(compactOnlyLogs, { recursive: true });
+    fs.copyFileSync(path.join(normLogs, "transcript.jsonl"), path.join(compactOnlyLogs, "transcript.jsonl"));
 
     // 11.1 cleanMessageContent & Markdown rendering: CRLF, <thinking>, Created At deduping, single-line JSON pretty-print
     const cleanedCrlf = cleanMessageContent("a\r\nb\rc\r\n\r\n\r\nd", 500);
@@ -2685,7 +2783,7 @@ try {
     assert.equal(step2Full.stdout.includes("[line clamped]"), false, "step --full must not line-clamp non-JSON lines");
     assert.equal(step2Full.stdout.includes("Created At: 2026-11-17"), false, "step --full must strip leading Created At headers after prefixes");
 
-    const step1Read = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--include-thinking"]);
+    const step1Read = runCli(["transcript", "read", compactOnlyConv, "--mode", "compact", "--offset", "1", "--limit", "1", "--include-thinking"]);
     assert.equal(step1Read.status, 0, step1Read.stderr);
     assert.equal(step1Read.stdout.includes("\r"), false);
     assert.ok(step1Read.stdout.includes("> Paragraph one.\n> \n> Paragraph two.\n> </thinking>"), "thinking block must collapse extra blank lines and trim trailing newlines before </thinking>");
@@ -2713,7 +2811,7 @@ try {
     assert.match(step1Thinking.stdout, /Paragraph one\.\n\nParagraph two\.$/m);
 
     // 11.3 Compact --json normalization decodes 1-layer compact args & containers + keeps _fileOrd, while full-source native literals stay intact
-    const compactStep1Json = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
+    const compactStep1Json = runCli(["transcript", "read", compactOnlyConv, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
     assert.equal(compactStep1Json.status, 0, compactStep1Json.stderr);
     const cs1 = JSON.parse(compactStep1Json.stdout);
     assert.equal(cs1.steps[0]._fileOrd, 1);
@@ -2738,6 +2836,15 @@ try {
       [{ AllowMultiple: false, StartLine: 10, TargetContent: "foo\nbar" }],
       "nested compact JSON containers must decode recursively"
     );
+
+    const hydratedPage = runCli(["transcript", "read", convNorm, "--mode", "compact", "--offset", "1", "--limit", "1", "--json"]);
+    assert.equal(hydratedPage.status, 0, hydratedPage.stderr);
+    const [hydratedStep] = JSON.parse(hydratedPage.stdout).steps;
+    assert.equal(hydratedStep._fileOrd, 1);
+    assert.deepEqual(hydratedStep.tool_calls, [{
+      name: "write_file",
+      args: { ...normFullSteps[1].tool_calls[0].args, Content: "[1, 2, 3]\nLine 2\n\n\nLine 3" }
+    }]);
 
     const fullStep1Json = runCli(["transcript", "step", "1", convNorm, "--full", "--json"]);
     assert.equal(fullStep1Json.status, 0, fullStep1Json.stderr);
@@ -3593,6 +3700,70 @@ try {
     assert.equal(outlineFullRes.text.includes("REPORT_TAIL_MARKER"), false, "outline/summary --full must keep per-line tool summaries compact");
     assert.ok(Buffer.byteLength(outlineFullRes.text, "utf8") < 4000, "compact summary --full over 15 steps must stay tiny");
 
+    {
+      const idFor = (index) => `a5ad4f36-b365-43fa-af25-${index.toString(16).padStart(12, "0")}`;
+      const parentId = idFor(0);
+      const cohortHome = fs.mkdtempSync(path.join(os.tmpdir(), "acs-"));
+      // Keep the fixture representative even when the host uses a long temp path.
+      const standardBrain = path.join(realOrNull(cohortHome), ".gemini", "antigravity", "brain");
+      const cohortBrain = Buffer.byteLength(JSON.stringify(standardBrain)) <= 60 ? standardBrain : path.join(cohortHome, "brain");
+      const cohortEnv = { ...testEnv, AGY_BRAIN_DIR: cohortBrain };
+      const fixtures = new Map();
+      const previousBrain = process.env.AGY_BRAIN_DIR;
+      process.env.AGY_BRAIN_DIR = cohortBrain;
+      try {
+        for (let i = 0; i <= 25; i++) {
+          const id = idFor(i);
+          const filePath = path.join(cohortBrain, id, ".system_generated", "logs", "transcript.jsonl");
+          const steps = i === 0 ? 1 : 96 + i * 2;
+          const first = i === 0 ? { type: "USER_INPUT", content: "Audit the cohort" } : {
+            type: "SYSTEM_MESSAGE", source: "SYSTEM",
+            content: `[Message] sender=${parentId} priority=HIGH content=Your assignment (recorded on the board as #${i} for @audit-worker-${i}): verify the fixture.`
+          };
+          const entries = Array.from({ length: steps }, (_, step_index) => ({
+            step_index, created_at: new Date(1700000000000 + step_index * 1000).toISOString(),
+            ...(step_index === 0 ? first : {
+              type: step_index % 10 === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+              content: "Synthetic project audit and verification details. ".repeat(12 + i % 4)
+            })
+          }));
+          const content = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          fs.writeFileSync(filePath, content);
+          const mtime = new Date(1700000200000 + i * 1000);
+          fs.utimesSync(filePath, mtime, mtime);
+          fixtures.set(id, { steps, bytes: Buffer.byteLength(content) });
+        }
+
+        const { total, parentFilter, includeLineage, conversations } = listTranscriptConversations({ limit: 50, parentId });
+        const { text, reportText, ...health } = await checkContextHealth({ parentId });
+        assert.equal(total, 25);
+        assert.equal(health.sessionCount, 25);
+        for (const item of conversations) {
+          assert.equal(item.stepCount, fixtures.get(item.conversationId).steps);
+          assert.equal(item.bytes, fixtures.get(item.conversationId).bytes);
+        }
+        for (const item of health.sessions) {
+          assert.equal(item.metrics.totalSteps, fixtures.get(item.convId).steps);
+          assert.equal(item.metrics.totalBytes, fixtures.get(item.convId).bytes - item.metrics.totalSteps);
+        }
+        for (const [sub, expected] of [["list", { total, parentFilter, includeLineage, conversations }], ["health", health]]) {
+          const result = runCli(["transcript", sub, "--parent", parentId, "--json"], cohortEnv);
+          assert.equal(result.status, 0, result.stderr);
+          const previous = JSON.stringify(expected, null, 2) + "\n";
+          assert.ok(Buffer.byteLength(previous) >= 10240, "The pretty output must exceed the inline threshold");
+          assert.deepEqual(JSON.parse(result.stdout), JSON.parse(previous));
+          const compact = JSON.stringify(expected);
+          assert.equal(result.stdout.trimEnd(), compact);
+          assert.ok(Buffer.byteLength(result.stdout) < 10240, `${sub} must fit inline`);
+          console.log(`✓ 25-child ${sub} JSON: ${Buffer.byteLength(previous)} B pretty, ${Buffer.byteLength(result.stdout)} B compact`);
+        }
+      } finally {
+        process.env.AGY_BRAIN_DIR = previousBrain;
+        fs.rmSync(cohortHome, { recursive: true, force: true });
+      }
+    }
+
     // 13.3 Multi-ID & --parent cohort transcript health + zero-trust grant enforcement
     const cohortParent = "conv-l61-cohort-parent";
     const cohortWorkerA = "conv-l61-cohort-w1";
@@ -3704,6 +3875,7 @@ try {
           recordTranscriptHookGrant({ callerConvId: cohortParent, subcommand: "list", targetConvId });
           assert.equal(runCli(args, noEnvHealth).status, targetConvId && args === scoped ? 0 : 1);
           assert.equal(runCli(args, noEnvHealth).status, 1, "list grant cannot be replayed");
+          fs.rmSync(path.join(getStateDir(), "grants"), { recursive: true, force: true });
         }
         const grant = (callerConvId, targetConvId) => recordTranscriptHookGrant({ callerConvId, targetConvId, subcommand: "list" });
         const parentKey = `parent:${cohortParent}`;
@@ -4145,6 +4317,31 @@ try {
     assert.notEqual(stepBadMode.status, 0, "RUN-002 step --mode must fail fast");
     assert.match(stepBadMode.stderr, /Unknown flag/i);
 
+    const uuid = "cc327450-d125-4dd6-a122-015dfb93639f";
+    const replayLogs = path.join(brainDir, uuid, ".system_generated", "logs");
+    fs.mkdirSync(replayLogs, { recursive: true });
+    fs.writeFileSync(path.join(replayLogs, "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", content: `pattern ${uuid} current` },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "Reply" }
+    ].map((record) => JSON.stringify(record)).join("\n") + "\n");
+    const replayEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: uuid };
+    for (const command of [["query", "--roles", "error", "--full", uuid], ...["query", "grep", "search", "find"].map((sub) => [sub, uuid])]) {
+      const result = runCli(["transcript", ...command], replayEnv);
+      assert.notEqual(result.status, 0, command.join(" "));
+      assert.match(result.stderr, /Ambiguous positional UUID.*--id <uuid>.*--query <uuid>/);
+    }
+    for (const [command, matched] of [
+      [["query", "--query", uuid], 1], [["query", "--id", uuid, "--roles", "error"], 0],
+      [["query", "pattern", uuid], 1], [["query", uuid, "--id", "current"], 1],
+      [["query", "current"], 1], [["outline", uuid], 2]
+    ]) {
+      const result = runCli(["transcript", ...command, "--json"], replayEnv);
+      assert.equal(result.status, 0, result.stderr);
+      const data = JSON.parse(result.stdout);
+      assert.equal(data.convId, uuid);
+      assert.equal(data.matchedCount, matched, command.join(" "));
+    }
+
     // RUN-003: access rejects conflicting --status + mutation flags, and isStatusOnly checks denyChildren/ttl
     for (const conflictArgs of [["--status", "--ttl", "60"], ["--status", "--deny-children"], ["--status", "--off"]]) {
       const conflictRes = runCli(["transcript", "access", ...conflictArgs]);
@@ -4315,8 +4512,558 @@ try {
       else assert.match(simulated.stderr, /simulated stdout error/);
     }
 
+    // Relaxed 45,000-byte step ceiling, 25-match inline query default, duplicate step_index deduplication, and read --full footer
+    const capConv = "r1-relaxed-caps";
+    const capLogs = path.join(brainDir, capConv, ".system_generated", "logs");
+    fs.mkdirSync(capLogs, { recursive: true });
+    const mediumPayload = Array.from({ length: 60 }, (_, idx) => `line_${idx}_${"m".repeat(500)}`).join("\n") + "\nTAIL_30KB_OK";
+    const capEntries = [
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: mediumPayload }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", content: "dup_tok first" }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", content: "dup_tok second" }),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        JSON.stringify({
+          step_index: 10 + idx,
+          type: "PLANNER_RESPONSE",
+          content: `inline_match_tok_${idx} ${"z".repeat(260)} PREVIEW_320_MARK`,
+          ...(idx === 0
+            ? {
+                tool_calls: Array.from({ length: 8 }, (__, tIdx) => ({
+                  name: `tool_${tIdx}`,
+                  args: { Path: `/very/long/workspace/path/segment_${tIdx}/target_${idx}.mjs` }
+                }))
+              }
+            : {})
+        })
+      )
+    ];
+    fs.writeFileSync(path.join(capLogs, "transcript.jsonl"), capEntries.join("\n") + "\n");
+    fs.writeFileSync(path.join(capLogs, "transcript_full.jsonl"), capEntries.join("\n") + "\n");
+
+    const mediumStepRes = runCli(["transcript", "step", "1", "--id", capConv, "--field", "content"]);
+    assert.equal(mediumStepRes.status, 0, mediumStepRes.stderr);
+    assert.match(mediumStepRes.stdout, /TAIL_30KB_OK/, "30 KB step content must fit inside the 45,000-byte default ceiling without --full");
+
+    const inlineQuery12 = runCli(["transcript", "query", "inline_match_tok_", "--id", capConv]);
+    assert.equal(inlineQuery12.status, 0, inlineQuery12.stderr);
+    assert.match(inlineQuery12.stdout, /Matched Steps:\s+12\s+\(showing 12\)/, "Default inline query must show >5 snippet matches when within 9.2 KB");
+
+    const dupQuery = runCli(["transcript", "query", "dup_tok", "--id", capConv, "--json"]);
+    assert.equal(dupQuery.status, 0, dupQuery.stderr);
+    const dupParsed = JSON.parse(dupQuery.stdout);
+    assert.equal(dupParsed.matchedCount, 1, "Duplicate step_index records within ring capacity must not inflate matchedCount");
+    assert.equal(dupParsed.clamped, false, "Deduplicated step_index collision must not set clamped: true");
+
+    const fullSummaryPreview = runCli(["transcript", "outline", "--id", capConv, "--full"]);
+    assert.equal(fullSummaryPreview.status, 0, fullSummaryPreview.stderr);
+    assert.match(fullSummaryPreview.stdout, /PREVIEW_320_MARK/, "outline --full must expand summary content preview to 400 chars");
+
+    const readFullClampFooter = runCli(["transcript", "read", "--id", capConv, "--mode", "full", "--full", "--max-chars", "1500"]);
+    assert.equal(readFullClampFooter.status, 0, readFullClampFooter.stderr);
+    assert.equal(readFullClampFooter.stdout.includes("/ `--full` /"), false, "read --full clamp footer must not redundantly suggest --full");
+    fs.rmSync(path.join(brainDir, capConv), { recursive: true, force: true });
+
     fs.rmSync(path.join(brainDir, r1Conv), { recursive: true, force: true });
     console.log("✓ Section 17 (SEC-004 ReDoS, SEC-006 auth parity, RUN-001..004 CLI & --out parity) verified");
+  }
+
+  // ==========================================================================
+  // 18. Batch 1 Hardening Oracles (O-B1a D1, O-B1b D3, O-B1d T4 + A1 + T4a..T4e)
+  // ==========================================================================
+  console.log("\n--- 18. Batch 1 Hardening Oracles (D1, D3, T4 + A1) ---");
+  {
+    const spillBanner = "The tool's output was truncated due to being too long. You can find the full output in a file at /nonexistent/spill/out.txt";
+    const d1Conv = "conv-b1-d1";
+    const d1Logs = path.join(brainDir, d1Conv, ".system_generated", "logs");
+    fs.mkdirSync(d1Logs, { recursive: true });
+    const mkLines = (n, w) => Array.from({ length: n }, (_, i) => `line_${String(i + 1).padStart(3, "0")}_${"a".repeat(w)}`).join("\n");
+    const d1Steps = [
+      { step_index: 0, type: "GENERIC", status: "DONE", content: `${spillBanner}\nHere is a preview:\n${mkLines(40, 48)}` },
+      { step_index: 1, type: "TOOL_RESULT", status: "DONE", content: `Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01-01T00:00:01Z\n${spillBanner}\nHere is a preview:\n${mkLines(220, 44)}` },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: `Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01-01T00:00:01Z\nA pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\nCreated At: 2026-01-01T00:00:02Z\nCompleted At: 2026-01-01T00:00:03Z\n${spillBanner}\n${mkLines(30, 30)}` },
+      { step_index: 3, type: "GENERIC", status: "DONE", content: `Command exited with code 0.\n\nCommand output:\n${spillBanner}\nembedded` },
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", content: spillBanner },
+      { step_index: 5, type: "GENERIC", status: "DONE", content: "Partial read (lines 1-200)\nnormal body" },
+      { step_index: 6, type: "USER_INPUT", status: "DONE", content: spillBanner },
+      { step_index: 7, type: "GENERIC", status: "DONE", content: mkLines(30, 20) },
+      { step_index: 19, type: "GENERIC", status: "DONE", content: `${spillBanner}\nbody19`, tool_calls: [{ name: "run_command", args: { CommandLine: "echo hi" } }] },
+      { step_index: 170, type: "TOOL_RESULT", status: "DONE", content: `${spillBanner}\nbody170` }
+    ];
+    fs.writeFileSync(path.join(d1Logs, "transcript_full.jsonl"), d1Steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+    fs.writeFileSync(path.join(d1Logs, "transcript.jsonl"), d1Steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+
+    // O-B1a (D1): Markdown notice byte sizes, unmutated JSON, line-slice coordinates, clamp coexistence, tiny-budget error
+    for (const [idx, expectedBytes] of [[0, 247], [1, 247], [2, 247], [19, 248], [170, 249]]) {
+      const notice = `\n\n[Upstream note: target step ${idx} contains a recorded Antigravity truncation preview. ACS can retrieve the stored text but cannot reconstruct bytes omitted from that source record. Re-fetching this same preview will not recover those omitted bytes.]`;
+      assert.equal(Buffer.byteLength(notice, "utf8"), expectedBytes, `D1 notice UTF-8 bytes for step ${idx}`);
+      for (const f of ["all", "content"]) {
+        const md = await getStepDetail({ conversationId: d1Conv, stepIndex: idx, field: f });
+        assert.ok(!md.isError && md.text.endsWith(notice), `D1 MD ${f} step ${idx} must append notice`);
+        assert.equal(md.upstreamTruncated, true, `D1 JSON metadata step ${idx} ${f}`);
+        assert.ok(!String(md.step?.content ?? md.data ?? "").includes("[Upstream note:"), "D1 must not mutate step/data");
+      }
+      const tcMd = await getStepDetail({ conversationId: d1Conv, stepIndex: idx, field: "tool_calls" });
+      assert.ok(!tcMd.text.includes("[Upstream note:"), `D1 MD tool_calls step ${idx} must omit notice`);
+      assert.equal(tcMd.upstreamTruncated, true, `D1 JSON tool_calls step ${idx} must keep upstreamTruncated: true`);
+    }
+    const sliceMd = await getStepDetail({ conversationId: d1Conv, stepIndex: 1, field: "content", lineStart: 10, lineEnd: 25 });
+    const sliceJson = await getStepDetail({ conversationId: d1Conv, stepIndex: 1, field: "content", lineStart: 10, lineEnd: 25, slicedJson: true });
+    assert.equal(sliceJson.lineSlice.totalLines, 222, "D1 line slice totalLines must ignore notice");
+    assert.match(sliceMd.text, /\[Lines 10-25 of 222\]\n\n\[Upstream note: target step 1 /);
+    const clampD1 = await getStepDetail({ conversationId: d1Conv, stepIndex: 1, field: "content", maxOutputChars: 2000 });
+    assert.ok(Buffer.byteLength(clampD1.text + "\n", "utf8") <= 2000, "D1 clamped MD + notice must fit maxOutputChars");
+    assert.match(clampD1.text, /Step 1 \(content\) clamped[\s\S]*\[Upstream note: target step 1 /);
+    const batchD1 = await getStepDetail({ conversationId: d1Conv, stepIndex: "0,2,3,7", field: "content" });
+    assert.deepEqual(batchD1.steps.map((s) => [s.stepIndex, Boolean(s.upstreamTruncated)]), [[0, true], [2, true], [3, false], [7, false]]);
+    for (const negIdx of [3, 4, 5, 6, 7]) {
+      const neg = await getStepDetail({ conversationId: d1Conv, stepIndex: negIdx, field: "content" });
+      assert.equal(Object.hasOwn(neg, "upstreamTruncated"), false, `D1 false positive on step ${negIdx}`);
+      assert.ok(!neg.text.includes("[Upstream note:"));
+    }
+    await assert.rejects(
+      () => getStepDetail({ conversationId: d1Conv, stepIndex: 0, field: "content", maxOutputChars: 200 }),
+      (err) => err?.code === "ERR_TRANSCRIPT_BUDGET_EXCEEDED"
+    );
+    for (const extra of [[], ["--json"]]) {
+      const tinyCli = runCli(["transcript", "step", "0", "--id", d1Conv, "--field", "content", "--max-chars", "200", ...extra]);
+      assert.equal(tinyCli.status, 1, `D1 tiny-budget CLI ${extra.join(" ")} must exit 1`);
+      assert.equal(tinyCli.stdout, "", `D1 tiny-budget CLI ${extra.join(" ")} must emit 0 stdout`);
+    }
+
+    // O-B1b (D3): Normalized detectedError parity without mutating status, data, outline, or export
+    const d3Conv = "conv-b1-d3";
+    const d3Logs = path.join(brainDir, d3Conv, ".system_generated", "logs");
+    fs.mkdirSync(d3Logs, { recursive: true });
+    const longHdrs = Array.from({ length: 16 }, () => "Created At: 2026-01-01T00:00:00.000Z").join("\n");
+    const d3Steps = [
+      { step_index: 0, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nCommand output:\nSyntaxError" },
+      { step_index: 1, type: "GENERIC", status: "DONE", content: `${longHdrs}\nCommand exited with code 2.\n\nCommand output:\nfail` },
+      { step_index: 2, type: "GENERIC", status: "eRrOr", content: "Command exited with code 1." },
+      { step_index: 3, type: "GENERIC", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\nUnknown JSON field" },
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", content: "healthy" }
+    ];
+    fs.writeFileSync(path.join(d3Logs, "transcript_full.jsonl"), d3Steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+    fs.writeFileSync(path.join(d3Logs, "transcript.jsonl"), d3Steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+    const qD3 = await queryTranscript({ conversationId: d3Conv, roles: ["all"], full: true });
+    assert.deepEqual(qD3.items.map((it) => [it.step_index, it.status, Boolean(it.detectedError)]), [[0, "DONE", true], [1, "DONE", true], [2, "eRrOr", false], [3, "DONE", false], [4, "DONE", false]]);
+    for (const i of [2, 3, 4]) assert.equal(Object.hasOwn(qD3.items[i], "detectedError"), false);
+    const sD3Batch = await getStepDetail({ conversationId: d3Conv, stepIndex: "0,1,2,3,4", field: "all" });
+    assert.deepEqual(sD3Batch.steps.map((s) => [s.stepIndex, s.step.status, Boolean(s.detectedError)]), [[0, "DONE", true], [1, "DONE", true], [2, "eRrOr", false], [3, "DONE", false], [4, "DONE", false]]);
+    const sD3Single = await getStepDetail({ conversationId: d3Conv, stepIndex: 0, field: "content" });
+    assert.equal(sD3Single.detectedError, true);
+    assert.equal(sD3Single.data, d3Steps[0].content);
+    const expD3 = await exportSanitizedTranscript({ conversationIds: [d3Conv], sanitized: true, outputFormat: "json" });
+    assert.equal(expD3._serializedJson.includes("detectedError"), false);
+
+    // O-B1d (T4 + A1 + T4a..T4e): Atomic claim, diagnostic-only fallback, cleanup ownership, getStepDetail full/compact, CLI subprocesses
+    const t4Parent = "conv-b1-t4-parent";
+    const t4Child = "conv-b1-t4-child";
+    const t4Other = "conv-b1-t4-other";
+    const t4FullOnly = "conv-b1-t4-fullonly";
+    for (const [cid, files] of [
+      [t4Parent, ["transcript.jsonl", "transcript_full.jsonl"]],
+      [t4Child, ["transcript.jsonl", "transcript_full.jsonl"]],
+      [t4Other, ["transcript.jsonl", "transcript_full.jsonl"]],
+      [t4FullOnly, ["transcript_full.jsonl"]]
+    ]) {
+      const ld = path.join(brainDir, cid, ".system_generated", "logs");
+      fs.mkdirSync(ld, { recursive: true });
+      const body = JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: `body-${cid}` }) + "\n";
+      for (const f of files) fs.writeFileSync(path.join(ld, f), body);
+    }
+    const t4ChildState = path.join(getStateDir(), `agy-session-${t4Child}.json`);
+    fs.writeFileSync(t4ChildState, JSON.stringify({ lineage: { isChildSession: true, parentConvId: t4Parent, launchDirective: "self-only" } }));
+    const grantsDir = path.join(getStateDir(), "grants");
+    const listGrants = () => (fs.existsSync(grantsDir) ? fs.readdirSync(grantsDir).filter((f) => f.startsWith("grant-") && f.endsWith(".json")) : []);
+    const clearGrants = () => { for (const f of listGrants()) { try { fs.unlinkSync(path.join(grantsDir, f)); } catch {} } };
+    const prevEnvId = process.env.GEMINI_CONVERSATION_ID;
+    manageTranscriptAccessPolicy({ _testAuthorizedOwner: t4Parent, mode: "self-only" });
+    try {
+      clearGrants();
+      process.env.GEMINI_CONVERSATION_ID = t4Parent;
+      // Neon Bugs 1-3 + T4c: envConvId mismatch, diagnostic-only fallback, owned-cache return, no-context & different-target cleanup
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "read", targetConvId: t4Parent, mode: "open" });
+      consumeTranscriptAccessGrant({ subcommand: "query", targetConvId: t4Parent });
+      assert.equal(listGrants().length, 1, "T4 Bug 1: query cleanup under envConvId must preserve sibling read grant");
+      consumeTranscriptAccessGrant();
+      assert.equal(listGrants().length, 1, "T4c: empty cleanup must preserve pending sibling grant");
+      consumeTranscriptAccessGrant({ subcommand: "read", targetConvId: t4Other });
+      assert.equal(listGrants().length, 1, "T4c: different-target read cleanup must preserve sibling read grant");
+      const mmSub = verifyTranscriptCoreAccess({ subcommand: "step", targetConvId: t4Parent, consumeGrant: true });
+      assert.equal(mmSub.allowed, false);
+      assert.match(mmSub.error, /subcommand mismatch/);
+      assert.equal(listGrants().length, 1, "T4 Bug 2: subcommand mismatch must preserve sibling grant");
+      clearGrants();
+      process.env.GEMINI_CONVERSATION_ID = t4Child;
+      recordTranscriptHookGrant({ callerConvId: t4Child, subcommand: "read", targetConvId: t4Child, mode: "self-only" });
+      const mmCross = verifyTranscriptCoreAccess({ subcommand: "read", targetConvId: t4Parent, consumeGrant: true });
+      assert.equal(mmCross.allowed, false);
+      assert.match(mmCross.error, /self-only mode/);
+      assert.equal(listGrants().length, 1, "T4 Bug 2b: self-only cross mismatch must preserve sibling grant");
+      clearGrants();
+      process.env.GEMINI_CONVERSATION_ID = t4Parent;
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "step", targetConvId: t4Parent, mode: "open" });
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "step", targetConvId: t4Parent, mode: "open" });
+      const pre = verifyTranscriptCoreAccess({ subcommand: "step", targetConvId: t4Parent, consumeGrant: false });
+      assert.equal(pre.allowed, true);
+      consumeTranscriptAccessGrant({ subcommand: "step", targetConvId: t4Parent });
+      assert.equal(listGrants().length, 1, "T4 Bug 3: cached preflight cleanup must consume only 1 of 2 grants");
+      assert.equal(verifyTranscriptCoreAccess({ subcommand: "step", targetConvId: t4Parent, consumeGrant: true }).allowed, true);
+      assert.equal(listGrants().length, 0);
+
+      // T4a: deterministic atomic claim failure (chmod 0500 grantsDir on POSIX) must fail closed, never authorize via fallback
+      if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+        recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "read", targetConvId: t4Parent, mode: "open" });
+        fs.chmodSync(grantsDir, 0o500);
+        try {
+          const failedClaim = verifyTranscriptCoreAccess({ subcommand: "read", targetConvId: t4Parent, consumeGrant: true });
+          assert.equal(failedClaim.allowed, false, "T4a: failed atomic claim must fail closed even after matching record observed");
+          assert.match(failedClaim.error, /direct or unverified/);
+        } finally { fs.chmodSync(grantsDir, 0o700); clearGrants(); }
+      }
+
+      // T4b: real two-process race on single pending grant => exactly one authorized
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "read", targetConvId: t4Parent, mode: "open" });
+      const raceEnv = { ...testEnv, GEMINI_CONVERSATION_ID: t4Parent };
+      const raceStatuses = await Promise.all([0, 1].map(() => new Promise((resolve, reject) => {
+        const c = spawn(process.execPath, [cliScript, "transcript", "read", "--id", t4Parent, "--json"], { env: raceEnv });
+        c.on("error", reject);
+        c.on("close", (code) => resolve(code));
+      })));
+      assert.deepEqual(raceStatuses.sort(), [0, 1], `T4b: exactly one concurrent CLI process may win single grant (got ${raceStatuses})`);
+      assert.equal(listGrants().length, 0);
+
+      // T4d: getStepDetail full-only (compact missing), both files, neither file, and sibling preservation
+      for (const target of [t4FullOnly, t4Parent]) {
+        clearGrants();
+        recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "step", targetConvId: target, mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "step", targetConvId: target, mode: "open" });
+        recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "step", targetConvId: t4Other, mode: "open" });
+        const stepOk = await getStepDetail({ conversationId: target, stepIndex: 0 });
+        assert.ok(!stepOk.isError, `T4d step on ${target} must succeed: ${stepOk.text}`);
+        assert.equal(listGrants().length, 2, `T4d step on ${target} must consume exactly 1 grant (leaving 1 same-target + 1 other-target)`);
+      }
+      clearGrants();
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "step", targetConvId: "missing-conv-b1", mode: "open" });
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "step", targetConvId: t4Other, mode: "open" });
+      const stepMissing = await getStepDetail({ conversationId: "missing-conv-b1", stepIndex: 0 });
+      assert.equal(stepMissing.isError, true);
+      assert.equal(listGrants().length, 1, "T4d missing transcript must clean only owned target and preserve sibling");
+
+      // A1 CLI subprocess cleanup ownership checks
+      clearGrants();
+      const parentCliEnv = { ...testEnv, GEMINI_CONVERSATION_ID: t4Parent };
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "read", targetConvId: t4Parent, mode: "open" });
+      assert.notEqual(runCli(["unknown-cmd"], parentCliEnv).status, 0);
+      assert.equal(listGrants().length, 1, "A1(a): non-transcript CLI error must leave pending grant untouched");
+      assert.notEqual(runCli(["transcript", "step", "0", "--id", t4Parent], parentCliEnv).status, 0);
+      assert.equal(listGrants().length, 1, "A1(b): core governance denial + emitError must preserve unrelated sibling grant");
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "query", targetConvId: t4Parent, mode: "open" });
+      recordTranscriptHookGrant({ callerConvId: t4Parent, subcommand: "query", targetConvId: t4Other, mode: "open" });
+      assert.notEqual(runCli(["transcript", "query", "--id", t4Parent, "--bogus-flag-b1"], parentCliEnv).status, 0);
+      assert.equal(listGrants().length, 2, "A1(c): pre-core invalid flag with explicit target must consume only matching (query, t4Parent), leaving read and (query, t4Other)");
+    } finally {
+      manageTranscriptAccessPolicy({ on: true, _testAuthorizedOwner: t4Parent });
+      if (prevEnvId !== undefined) process.env.GEMINI_CONVERSATION_ID = prevEnvId;
+      else delete process.env.GEMINI_CONVERSATION_ID;
+      clearGrants();
+      try { fs.unlinkSync(t4ChildState); } catch {}
+      for (const c of [d1Conv, d3Conv, t4Parent, t4Child, t4Other, t4FullOnly]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+    }
+    console.log("✓ Section 18 (Batch 1 O-B1a D1, O-B1b D3, O-B1d T4 + A1 + T4a..T4e) verified");
+  }
+
+  // ==========================================================================
+  // 19. Batch 2 Bounded Internal Analytical Execution (A01-A07)
+  // ==========================================================================
+  console.log("\n--- 19. Batch 2 Bounded Internal Analyze Oracles (A01-A07) ---");
+  {
+    const { analyzeTranscript, captureAnalyzeSourceFile } = await import("../lib/transcript-core.mjs");
+    const { computeAnalyzeRequestDigest } = await import("../lib/access-policy.mjs");
+    const hasTrustedJq = fs.existsSync("/usr/bin/jq") || fs.existsSync("/usr/local/bin/jq") || fs.existsSync("/opt/homebrew/bin/jq") || fs.existsSync("/opt/local/bin/jq");
+    const aTop = "conv-a2-top";
+    const aChildOpen = "conv-a2-child-open";
+    const aChildDeny = "conv-a2-child-deny";
+    const aChildSelf = "conv-a2-child-self";
+    const aTarget = "conv-a2-target";
+    const aCompact = "conv-a2-compact";
+    const aTail = "conv-a2-tail";
+    const aNoLineage = "conv-a2-nolineage";
+    const grantsDir = path.join(getStateDir(), "grants");
+    const listGrants = () => (fs.existsSync(grantsDir) ? fs.readdirSync(grantsDir).filter((f) => f.startsWith("grant-") && f.endsWith(".json")) : []);
+    const clearGrants = () => { for (const f of listGrants()) { try { fs.unlinkSync(path.join(grantsDir, f)); } catch {} } };
+    const writeLog = (cid, file, body) => {
+      const ld = path.join(brainDir, cid, ".system_generated", "logs");
+      fs.mkdirSync(ld, { recursive: true });
+      fs.writeFileSync(path.join(ld, file), body, "utf8");
+    };
+    const spillHdr = "The tool's output was truncated due to being too long. You can find the full output in a file at /nonexistent/a2.txt";
+    const targetRecs = [
+      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Audit target", thinking: "PRIVATE_THINKING_SECRET", input_tokens: 999, model: "secret-model" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "inspect ui_state.mjs --full-arg-check" } }, { name: "run_command", args: { CommandLine: "check masked 2>&1 || true" } }] },
+      { step_index: 2, type: "GENERIC", status: "ERROR", content: "Denied" },
+      { step_index: 3, type: "GENERIC", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\nUnknown JSON field" },
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "run_test main.ts" } }, { name: "run_command", args: { CommandLine: "bg inspect ui_state.mjs" } }] },
+      { step_index: 5, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nCommand output:\nSyntaxError" },
+      { step_index: 6, type: "SYSTEM_MESSAGE", status: "DONE", content: "Task finished ok" },
+      { step_index: 7, type: "GENERIC", status: "DONE", content: `${spillHdr}\nHere is a preview:\npreview line` },
+      { step_index: 8, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "send_message", args: { Message: "Final report: café 🚀\nline 2" } }] },
+      { step_index: 8, type: "GENERIC", status: "DONE", content: "duplicate-idx" },
+      { step_index: null, type: "GENERIC", status: "DONE", content: "null-idx" }
+    ];
+    writeLog(aTop, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "top" }) + "\n");
+    writeLog(aChildOpen, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${aTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: allow]\nopen` }) + "\n");
+    const oldChildTs = new Date(Date.now() - 5000);
+    fs.utimesSync(path.join(brainDir, aChildOpen, ".system_generated", "logs", "transcript.jsonl"), oldChildTs, oldChildTs);
+    writeLog(aChildDeny, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${aTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: deny]\ndeny` }) + "\n");
+    writeLog(aChildSelf, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "SYSTEM_MESSAGE", content: `[Message] sender=${aTop} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nself` }) + "\n");
+    writeLog(aTarget, "transcript_full.jsonl", targetRecs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    writeLog(aCompact, "transcript.jsonl", JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "compact-only" }) + "\n");
+    writeLog(aTail, "transcript_full.jsonl", JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "ok" }) + "\n{\"content\":");
+    const mintAnalyze = (caller, target, expr, mode = "open", tsOverride = null) => {
+      const ok = recordTranscriptHookGrant({ callerConvId: caller, subcommand: "analyze", targetConvId: target, mode, requestDigest: computeAnalyzeRequestDigest(expr) });
+      assert.equal(ok, true);
+      if (tsOverride !== null) {
+        const latest = listGrants().map((f) => path.join(grantsDir, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+        const g = JSON.parse(fs.readFileSync(latest, "utf8"));
+        g.ts = tsOverride;
+        fs.writeFileSync(latest, JSON.stringify(g));
+      }
+    };
+    const b64u = (s) => Buffer.from(s, "utf8").toString("base64url");
+    const runAnalyzeCli = (args, env) => runCli(["transcript", "analyze", ...args], env);
+    const topEnv = { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aTop };
+    const aTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-a2-"));
+    try {
+      clearGrants();
+      // A01: help (0 grants), no stream/stage, strict CLI grammar, Watchpoint 4 (pendingErrorGrantContext stays null)
+      const helpRes = runAnalyzeCli(["--help"], topEnv);
+      assert.equal(helpRes.status, 0, helpRes.stderr);
+      assert.match(helpRes.stdout, /--jq64/);
+      assert.equal(listGrants().length, 0);
+      assert.notEqual(runCli(["transcript", "stream", aTarget], topEnv).status, 0);
+      assert.notEqual(runCli(["transcript", "stage", aTarget], topEnv).status, 0);
+      recordTranscriptHookGrant({ callerConvId: aTop, subcommand: "read", targetConvId: aTarget, mode: "open" });
+      for (const bad of [[], [aTarget], [aTarget, "--jq", "length", "extra"], [aTarget, "--id", aTarget, "--jq", "length"], [aTarget, "--jq64", "not=valid"], ["global", "--jq", "length"]]) {
+        const r = runAnalyzeCli(bad, topEnv);
+        assert.equal(r.status, 1, `A01 invalid args must exit 1: ${bad.join(" ")}`);
+        assert.equal(r.stdout, "");
+        assert.match(r.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+      }
+      assert.equal(listGrants().length, 1, "Watchpoint 4: analyze parse errors must not touch sibling grants");
+      assert.equal(runAnalyzeCli(["--help"], topEnv).status, 0);
+      assert.equal(listGrants().length, 1, "Watchpoint 4: analyze --help must not consume sibling grants");
+      clearGrants();
+
+      // A02: mandatory grant even in open, caller/lineage/policy/digest/TTL/future-ts/race/order-of-checks
+      const noGrant = runAnalyzeCli([aTarget, "--jq", "length"], topEnv);
+      assert.equal(noGrant.status, 1);
+      assert.equal(noGrant.stdout, "");
+      assert.match(noGrant.stderr, /^\[ACS_ANALYZE_ERROR\] /);
+      // Denial precedes source existence check
+      const missingUnauth = runAnalyzeCli(["nonexistent-conv-xyz", "--jq", "length"], topEnv);
+      assert.equal(missingUnauth.status, 1);
+      assert.match(missingUnauth.stderr, /authorization|grant/i);
+      // Missing/conflicting/global/missing-lineage callers fail closed even with a grant
+      for (const [label, env, caller] of [
+        ["missing-env", testEnv, aTop],
+        ["conflicting-env", { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aTop, GEMINI_CONVERSATION_ID: aChildOpen }, aTop],
+        ["global-env", { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: "global" }, "global"],
+        ["missing-lineage", { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aNoLineage }, aNoLineage]
+      ]) {
+        clearGrants();
+        mintAnalyze(caller, aTarget, "length");
+        const r = runAnalyzeCli([aTarget, "--jq", "length"], env);
+        assert.equal(r.status, 1, `A02 ${label} must fail closed`);
+        assert.equal(r.stdout, "");
+      }
+      // Wrong digest, wrong target, future timestamp, sibling preservation
+      clearGrants();
+      mintAnalyze(aTop, aTarget, "length");
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "."], topEnv).status, 1, "A02 mismatched digest must fail");
+      assert.equal(runAnalyzeCli([aCompact, "--jq", "length"], topEnv).status, 1, "A02 mismatched target must fail");
+      assert.equal(listGrants().length, 1, "A02 mismatched analyze attempts must preserve pending grant");
+      clearGrants();
+      mintAnalyze(aTop, aTarget, "length", "open", Date.now() + 60000);
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "length"], topEnv).status, 1, "A02 future grant ts must fail");
+      clearGrants();
+      // Mid-TTL policy flip: mint open grant -> parent flips deny -> child analyze must fail closed
+      mintAnalyze(aChildOpen, aTarget, "length", "open");
+      manageTranscriptAccessPolicy({ _testAuthorizedOwner: aTop, mode: "deny" });
+      try {
+        const midFlip = runAnalyzeCli([aTarget, "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildOpen });
+        assert.equal(midFlip.status, 1, "A02 mid-TTL policy flip to deny must reject even after grant claim");
+        assert.equal(midFlip.stdout, "");
+      } finally { manageTranscriptAccessPolicy({ on: true, _testAuthorizedOwner: aTop }); }
+      // Child deny & self-only foreign fail; self-only own & current succeed
+      clearGrants();
+      mintAnalyze(aChildDeny, aTarget, "length", "deny");
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildDeny }).status, 1);
+      clearGrants();
+      mintAnalyze(aChildSelf, aTarget, "length", "self-only");
+      assert.equal(runAnalyzeCli([aTarget, "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildSelf }).status, 1);
+      clearGrants();
+
+      if (hasTrustedJq) {
+        // Real two-process race on identical analyze grant => exactly one wins
+        mintAnalyze(aTop, aTarget, "length");
+        const race = await Promise.all([0, 1].map(() => new Promise((resolve, reject) => {
+          const c = spawn(process.execPath, [cliScript, "transcript", "analyze", aTarget, "--jq", "length"], { env: topEnv });
+          c.on("error", reject);
+          c.on("close", (code) => resolve(code));
+        })));
+        assert.deepEqual(race.sort(), [0, 1], `A02 concurrent analyze race must have 1 winner (got ${race})`);
+
+        // Self-only current + --jq64 Unicode round-trip + delegated open child
+        mintAnalyze(aChildSelf, aChildSelf, "length", "self-only");
+        const selfCur = runAnalyzeCli(["current", "--jq", "length"], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildSelf });
+        assert.equal(selfCur.status, 0, selfCur.stderr);
+        assert.equal(JSON.parse(selfCur.stdout).records, 1);
+
+        const uniExpr = '[.[] | select(.step_index == 8) | .tool_calls[]? | select(.name == "send_message") | .args.Message]';
+        mintAnalyze(aChildOpen, aTarget, uniExpr);
+        const b64Res = runAnalyzeCli([aTarget, "--jq64", b64u(uniExpr)], { ...testEnv, ANTIGRAVITY_CONVERSATION_ID: aChildOpen });
+        assert.equal(b64Res.status, 0, b64Res.stderr);
+        assert.deepEqual(JSON.parse(b64Res.stdout).results, [["Final report: café 🚀\nline 2"]]);
+
+        // A03: PATH shadow ignored, hostile host HOME/.jq & host env excluded, dangerous exprs denied, no raw child stderr leak
+        const hostHome = path.join(aTmp, "host-home");
+        const shadowBin = path.join(aTmp, "shadow-bin");
+        fs.mkdirSync(hostHome);
+        fs.mkdirSync(shadowBin);
+        fs.writeFileSync(path.join(hostHome, ".jq"), 'def synth_home_leak: "LEAKED";');
+        fs.writeFileSync(path.join(shadowBin, "jq"), "#!/bin/sh\nprintf SHADOW\n", { mode: 0o755 });
+        const hostileEnv = { ...topEnv, HOME: hostHome, USERPROFILE: hostHome, SYNTH_SECRET: "TOPSECRET", PATH: `${shadowBin}${path.delimiter}${process.env.PATH || ""}` };
+        mintAnalyze(aTop, aTarget, "length");
+        const shadowOk = runAnalyzeCli([aTarget, "--jq", "length"], hostileEnv);
+        assert.equal(shadowOk.status, 0, shadowOk.stderr);
+        assert.deepEqual(JSON.parse(shadowOk.stdout), { source: "full", records: 11, incompleteTrailingRecordOmitted: false, results: [11] });
+        mintAnalyze(aTop, aTarget, "synth_home_leak");
+        const noHomeJq = runAnalyzeCli([aTarget, "--jq", "synth_home_leak"], hostileEnv);
+        assert.equal(noHomeJq.status, 1, "A03 hostile HOME/.jq must not load");
+        assert.equal(noHomeJq.stdout, "");
+        assert.doesNotMatch(noHomeJq.stderr, /synth_home_leak|LEAKED|TOPSECRET/);
+        for (const badExpr of ["env", "$ENV", '"\\(env)"', 'import "x" as x; .', "import #c", '"x" | modulemeta', 'include "x"; .', "debug", "stderr", "halt_error(1)", "input_filename"]) {
+          const r = runAnalyzeCli([aTarget, "--jq", badExpr], topEnv);
+          assert.equal(r.status, 1, `A03 bad expr must reject: ${badExpr}`);
+          assert.equal(r.stdout, "");
+        }
+        // Child error after partial stdout must emit 0 stdout and never leak error string
+        mintAnalyze(aTop, aTarget, '1, error("SECRET_ERR_TOKEN")');
+        const partialErr = runAnalyzeCli([aTarget, "--jq", '1, error("SECRET_ERR_TOKEN")'], topEnv);
+        assert.equal(partialErr.status, 1);
+        assert.equal(partialErr.stdout, "");
+        assert.doesNotMatch(partialErr.stderr, /SECRET_ERR_TOKEN/);
+
+        // A04: closed schema (no thinking/tokens/model), D1/D3, dup/null step_index, compact fallback, partial tail, capture integrity, 16 MiB+1
+        mintAnalyze(aTop, aTarget, ".");
+        const allRes = runAnalyzeCli([aTarget, "--jq", "."], topEnv);
+        assert.equal(allRes.status, 0, allRes.stderr);
+        assert.equal(allRes.stdout.includes("PRIVATE_THINKING_SECRET"), false);
+        assert.equal(allRes.stdout.includes("input_tokens"), false);
+        assert.equal(allRes.stdout.includes("secret-model"), false);
+        const rows = JSON.parse(allRes.stdout).results[0];
+        assert.deepEqual(rows.slice(-2).map((r) => [r.fileOrdinal, r.step_index]), [[9, 8], [10, null]]);
+        assert.equal(rows[5].detectedError, true);
+        assert.equal(rows[5].status, "DONE");
+        assert.equal(rows[7].upstreamTruncated, true);
+        mintAnalyze(aTop, aCompact, "length");
+        const compRes = runAnalyzeCli([aCompact, "--jq", "length"], topEnv);
+        assert.equal(compRes.status, 0, compRes.stderr);
+        assert.equal(JSON.parse(compRes.stdout).source, "compact");
+        mintAnalyze(aTop, aTail, "length");
+        const tailRes = runAnalyzeCli([aTail, "--jq", "length"], topEnv);
+        assert.equal(tailRes.status, 0, tailRes.stderr);
+        assert.equal(JSON.parse(tailRes.stdout).incompleteTrailingRecordOmitted, true);
+        // Capture boundary: append excluded, truncation detected, same-path replacement detected, hardlink/symlink/>16MiB rejected
+        const capFile = path.join(aTmp, "cap.jsonl");
+        fs.writeFileSync(capFile, "{}\n");
+        const capReal = fs.realpathSync.native(capFile);
+        const capRoot = fs.realpathSync.native(aTmp);
+        assert.equal(captureAnalyzeSourceFile(capFile, capReal, capRoot, { afterOpen: () => fs.appendFileSync(capFile, "{}\n") }).toString("utf8"), "{}\n");
+        fs.writeFileSync(capFile, "{}\n");
+        assert.throws(() => captureAnalyzeSourceFile(capFile, capReal, capRoot, { afterOpen: () => fs.truncateSync(capFile, 0) }));
+        fs.writeFileSync(capFile, "{}\n");
+        assert.throws(() => captureAnalyzeSourceFile(capFile, capReal, capRoot, { afterRead: () => { fs.writeFileSync(capFile + ".new", "{}\n"); fs.renameSync(capFile + ".new", capFile); } }));
+        fs.linkSync(capFile, capFile + ".hard");
+        assert.throws(() => captureAnalyzeSourceFile(capFile, capReal, capRoot));
+        fs.unlinkSync(capFile + ".hard");
+        const giantFile = path.join(aTmp, "giant.jsonl");
+        fs.writeFileSync(giantFile, "x");
+        fs.truncateSync(giantFile, 16 * 1024 * 1024 + 1);
+        assert.throws(() => captureAnalyzeSourceFile(giantFile, fs.realpathSync.native(giantFile), capRoot));
+
+        // Invalid UTF-8, blank/malformed interior, non-object, mistyped field, non-ENOENT full leaf
+        for (const [cid, buf] of [
+          ["conv-a2-utf8", Buffer.from([0xff, 0xfe])],
+          ["conv-a2-blank", Buffer.from("{}\n\n{}\n")],
+          ["conv-a2-arr", Buffer.from("[]\n")],
+          ["conv-a2-badtype", Buffer.from('{"content":123}\n')]
+        ]) {
+          const ld = path.join(brainDir, cid, ".system_generated", "logs");
+          fs.mkdirSync(ld, { recursive: true });
+          fs.writeFileSync(path.join(ld, "transcript_full.jsonl"), buf);
+          mintAnalyze(aTop, cid, "length");
+          const r = runAnalyzeCli([cid, "--jq", "length"], topEnv);
+          assert.equal(r.status, 1, `A04 invalid record fixture ${cid} must fail`);
+          assert.equal(r.stdout, "");
+          fs.rmSync(path.join(brainDir, cid), { recursive: true, force: true });
+        }
+
+        // A05: exact 9,200 B envelope accepted, 9,201 B rejected, empty [], multi-values, Unicode bytes, timeout
+        mintAnalyze(aTop, aTarget, "empty");
+        const emptyRes = runAnalyzeCli([aTarget, "--jq", "empty"], topEnv);
+        assert.equal(emptyRes.status, 0, emptyRes.stderr);
+        assert.deepEqual(JSON.parse(emptyRes.stdout).results, []);
+        mintAnalyze(aTop, aTarget, '""');
+        const baseLen = Buffer.byteLength(runAnalyzeCli([aTarget, "--jq", '""'], topEnv).stdout, "utf8");
+        const edge = 9200 - baseLen;
+        const okExpr = `"x" * ${edge}`;
+        const overExpr = `"x" * ${edge + 1}`;
+        mintAnalyze(aTop, aTarget, okExpr);
+        const exactOk = runAnalyzeCli([aTarget, "--jq", okExpr], topEnv);
+        assert.equal(exactOk.status, 0, exactOk.stderr);
+        assert.equal(Buffer.byteLength(exactOk.stdout, "utf8"), 9200, "A05 exact 9,200 B envelope must succeed");
+        mintAnalyze(aTop, aTarget, overExpr);
+        const exactOver = runAnalyzeCli([aTarget, "--jq", overExpr], topEnv);
+        assert.equal(exactOver.status, 1, "A05 9,201 B envelope must reject");
+        assert.equal(exactOver.stdout, "");
+        // Multi-value ordering + timeout enforcement
+        mintAnalyze(aTop, aTarget, "1, 2, 3");
+        const multiRes = runAnalyzeCli([aTarget, "--jq", "1, 2, 3"], topEnv);
+        assert.equal(multiRes.status, 0);
+        assert.deepEqual(JSON.parse(multiRes.stdout).results, [1, 2, 3]);
+        const slowExpr = "reduce range(0;1000000000) as $i (0;.+$i)";
+        mintAnalyze(aTop, aTarget, slowExpr);
+        const timedOut = runAnalyzeCli([aTarget, "--jq", slowExpr], topEnv);
+        assert.equal(timedOut.status, 1, "A05 nonterminating jq filter must time out");
+        assert.equal(timedOut.stdout, "");
+        assert.match(timedOut.stderr, /timeout/i);
+
+        // A06: synthetic exact W1-W4 (full args, masked join, chronology, verbatim report, SYSTEM_MESSAGE & parent-only discovery)
+        const w1Expr = '(reduce .[] as $o ({}; if $o.type=="PLANNER_RESPONSE" then reduce range(0; ($o.tool_calls//[])|length) as $i (.; .[($o.step_index+1+$i|tostring)]={planner:$o.step_index,name:$o.tool_calls[$i].name,arg:$o.tool_calls[$i].args.CommandLine}) else . end)) as $tc | {errors:[.[]|select(.status=="ERROR" or .detectedError==true)|{step:.step_index,planner:$tc[(.step_index|tostring)].planner,arg:$tc[(.step_index|tostring)].arg}],masked:[.[]|select(.type=="GENERIC" and ((.content//"")|test("Unknown JSON field")))|{step:.step_index,planner:$tc[(.step_index|tostring)].planner,arg:$tc[(.step_index|tostring)].arg}]}';
+        mintAnalyze(aTop, aTarget, w1Expr);
+        const w1 = JSON.parse(runAnalyzeCli([aTarget, "--jq", w1Expr], topEnv).stdout).results[0];
+        assert.deepEqual(w1, {
+          errors: [{ step: 2, planner: 1, arg: "inspect ui_state.mjs --full-arg-check" }, { step: 5, planner: 4, arg: "run_test main.ts" }],
+          masked: [{ step: 3, planner: 1, arg: "check masked 2>&1 || true" }]
+        });
+        const w4Expr = '(reduce .[] as $o ({}; if $o.type=="PLANNER_RESPONSE" then reduce range(0; ($o.tool_calls//[])|length) as $i (.; .[($o.step_index+1+$i|tostring)]=$o.tool_calls[$i].args.CommandLine) else . end)) as $tc | [.[]|select((.type=="GENERIC" or .type=="SYSTEM_MESSAGE") and ((($tc[(.step_index|tostring)]//"")+"\\n"+(.content//""))|test("ui_state[.]mjs|preview line")))|{step:.step_index,type,upstreamTruncated:(.upstreamTruncated//false)}]';
+        mintAnalyze(aTop, aTarget, w4Expr);
+        const w4 = JSON.parse(runAnalyzeCli([aTarget, "--jq", w4Expr], topEnv).stdout).results[0];
+        assert.deepEqual(w4, [
+          { step: 2, type: "GENERIC", upstreamTruncated: false },
+          { step: 6, type: "SYSTEM_MESSAGE", upstreamTruncated: false },
+          { step: 7, type: "GENERIC", upstreamTruncated: true }
+        ]);
+      }
+      assert.equal(typeof analyzeTranscript, "function");
+    } finally {
+      clearGrants();
+      fs.rmSync(aTmp, { recursive: true, force: true });
+      for (const c of [aTop, aChildOpen, aChildDeny, aChildSelf, aTarget, aCompact, aTail]) fs.rmSync(path.join(brainDir, c), { recursive: true, force: true });
+    }
+    console.log("✓ Section 19 (Batch 2 bounded internal analyze A01-A06) verified");
   }
 } finally {
   fs.rmSync(tempHome, { recursive: true, force: true });

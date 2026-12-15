@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { getCanonicalStateDir, getStateDir } from "../state-dir.mjs";
@@ -14,6 +15,8 @@ import {
   getProfileHomeDir,
   getBrainDir,
   getBrainDirs,
+  openRegularFile,
+  realOrNull,
   resolveRealOrAncestorPath,
   isContainedInDir,
   isContainedInAnyBrainDir,
@@ -40,7 +43,7 @@ export { STATE_TTL_MS };
 export const MAX_SAFE_SLICE_LINES = 800;
 export const MAX_SMALL_AUTO_ALLOW_LINES = 800;
 export const MAX_SMALL_AUTO_ALLOW_BYTES = 45 * 1024;
-export const MAX_SPILLOVER_SLICE_LINES = 150;
+export const MAX_SPILLOVER_SLICE_LINES = 800;
 export const MAX_FULL_FILE_LINES = 800;
 export const MAX_FULL_FILE_BYTES = 45 * 1024;
 export const MAX_LINE_COUNT_SCAN_BYTES = 1024 * 1024;
@@ -163,6 +166,8 @@ export function resolveHookPath(p, cwd = "") {
   return p && typeof p === "string" ? (cwd ? path.resolve(cwd, p) : path.resolve(p)) : "";
 }
 
+export const hasDotDotTraversal = (s) => Boolean(typeof s === "string" && /(?:^|[\/\\])\.\.(?:$|[\/\\])/.test(s));
+
 export function expandLeadingTilde(p) {
   if (!p || typeof p !== "string") return "";
   const t = p.trim();
@@ -261,8 +266,13 @@ export function isProtectedInternalStatePath(rawPath, cwd = "") {
   return expandAndResolvePathVariants(rawPath, cwd).some(isProtectedInternalState);
 }
 
-const AGY_PROTECTED_SOURCE_RE =
-  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:transcript-core|access-policy|path-guards|backoff)\.mjs|bin\/agy-context\.mjs)$/i;
+export const CODE_FILE_ACCESS_RE = /\b(?:open|read|readFile|readFileSync|createReadStream|readdir|listdir|scandir|walk|glob|iglob|readlines|Path|subprocess|popen|system|exec|spawn|eval|require|import|from\s+\w+\s+import|__import__|fs\.|os\.|io\.|path\.)\b/i;
+
+const AGY_GUARD_SOURCE_RE =
+  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:access-policy|path-guards|backoff)\.mjs)$/i;
+const AGY_FEATURE_SOURCE_RE = /(?:^|\/)(?:lib\/transcript-core\.mjs|bin\/agy-context\.mjs)$/i;
+
+export const featureEditPrompt = (file) => `Restricted child session is editing '${file}' (Agy-Context-Saver feature code). Confirm to allow.`;
 
 export function isInsideAgyContextSaverRepo(resolvedPath) {
   if (!resolvedPath || typeof resolvedPath !== "string") return false;
@@ -295,7 +305,7 @@ export function isInsideAgyContextSaverRepo(resolvedPath) {
 }
 
 export function isProtectedGovernanceFileMutationPath(rawPath, convId = "global", ctx = {}) {
-  if (!rawPath || typeof rawPath !== "string") return false;
+  if (!rawPath || typeof rawPath !== "string") return null;
   const cwd = ctx?.cwd || "";
   for (const v of expandAndResolvePathVariants(rawPath, cwd)) {
     const norm = v.replace(/\\/g, "/");
@@ -304,15 +314,22 @@ export function isProtectedGovernanceFileMutationPath(rawPath, convId = "global"
       /\/\.gemini\/config\/scripts\/execution-guard-hook\.mjs$/i.test(norm) ||
       /\/\.gemini\/config\/plugins\/agy-context-saver(?:$|\/)/i.test(norm) ||
       /\/\.gemini\/antigravity(?:-cli|-ide)?\/bin\/agy-context(?:-saver)?(?:\.(?:cmd|exe|bat))?$/i.test(norm)
-    ) return true;
+    ) return "runtime";
   }
+  let featureSource = false;
   if (evaluateCallerTranscriptAccess(convId, ctx).isRestrictedChild) {
     const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
     for (const cand of [resolved, resolveRealOrAncestorPath(resolved, { cwd })]) {
-      if (AGY_PROTECTED_SOURCE_RE.test(cand.replace(/\\/g, "/")) && isInsideAgyContextSaverRepo(cand)) return true;
+      const norm = cand.replace(/\\/g, "/");
+      const guard = AGY_GUARD_SOURCE_RE.test(norm);
+      const feature = AGY_FEATURE_SOURCE_RE.test(norm);
+      if ((guard || feature) && isInsideAgyContextSaverRepo(cand)) {
+        if (guard) return "guard-source";
+        featureSource = true;
+      }
     }
   }
-  return false;
+  return featureSource ? "feature-source" : null;
 }
 
 const USER_EDITABLE_GEMINI_CONFIG_RE =
@@ -354,23 +371,62 @@ export function isBenchmarkGuardDisabled(convId = "global", ctx = {}) {
   return (raw === "1" || raw === "true") && !evaluateCallerTranscriptAccess(convId, ctx).isRestrictedChild;
 }
 
-export function extractBrainOwnerConvId(rawPath, ctx = {}) {
-  if (!rawPath || typeof rawPath !== "string") return null;
+export function collectBrainOwnerConvIds(rawPath, ctx = {}) {
+  const owners = new Set();
+  if (!rawPath || typeof rawPath !== "string") return owners;
   const cwd = ctx?.cwd || "";
-  for (const v of expandAndResolvePathVariants(rawPath, cwd)) {
-    const m = v.replace(/\\/g, "/").match(/(?:^|\/)\.gemini\/antigravity(?:-cli|-ide)?\/brain\/([^/]+)(?:\/|$)/i);
-    if (m?.[1]) return m[1];
-  }
   const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
-  return resolved ? extractConvId(resolved, { strictBrainContainment: true }) : null;
+  for (const v of [...expandAndResolvePathVariants(rawPath, cwd), ...(resolved ? [resolved] : [])]) {
+    for (const p of [v, resolveRealOrAncestorPath(v, { cwd })]) {
+      const m = p && p.replace(/\\/g, "/").match(/(?:^|\/)\.gemini\/antigravity(?:-cli|-ide)?\/brain\/([^/]+)(?:\/|$)/i);
+      if (m?.[1]) owners.add(m[1]);
+      const cid = p && extractConvId(p, { strictBrainContainment: true });
+      if (cid) owners.add(cid);
+    }
+  }
+  return owners;
 }
+
+export const extractBrainOwnerConvId = (rawPath, ctx = {}) =>
+  collectBrainOwnerConvIds(rawPath, ctx).values().next().value || null;
 
 export function isCrossConversationTargetDenied(rawPath, convId = "global", ctx = {}, callerAccess = null) {
   if (!rawPath || typeof rawPath !== "string") return false;
   const access = callerAccess || evaluateCallerTranscriptAccess(convId, ctx);
   if (!access.isRestrictedChild && access.allowed && access.mode !== "self-only") return false;
-  const ownerConvId = extractBrainOwnerConvId(rawPath, ctx);
-  return Boolean(ownerConvId && (!convId || convId === "global" || ownerConvId !== convId));
+  return [...collectBrainOwnerConvIds(rawPath, ctx)].some((o) => !convId || convId === "global" || o !== convId);
+}
+
+export function isSymlinkMaskedInternalPath(rawPath, cwd = "") {
+  const abs = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
+  const absNorm = abs ? abs.replace(/\\/g, "/") : "";
+  if (!absNorm || /(?:^|\/)\.system_generated\//i.test(absNorm)) return false;
+  try { if (fs.lstatSync(abs).isSymbolicLink()) return true; } catch {}
+  const canon = resolveRealOrAncestorPath(abs, { cwd }).replace(/\\/g, "/");
+  return canon !== absNorm && /(?:^|\/)\.system_generated\//i.test(canon);
+}
+
+export function hasInternalSymlinkSegment(statPath, ctx = {}) {
+  if (!statPath || typeof statPath !== "string") return false;
+  const norm = path.normalize(statPath);
+  const roots = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
+  const hasSym = (base, parts, checkBase = false) => {
+    let cur = base;
+    if (checkBase) { try { if (fs.lstatSync(cur).isSymbolicLink()) return true; } catch {} }
+    for (const part of parts) {
+      cur = path.join(cur, part);
+      try { if (fs.lstatSync(cur).isSymbolicLink()) return true; } catch {}
+    }
+    return false;
+  };
+  for (const root of [...roots, ...roots.map(realOrNull).filter(Boolean)]) {
+    const rNorm = path.normalize(root);
+    const rel = path.relative(rNorm, norm);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return hasSym(rNorm, rel.split(path.sep).filter(Boolean), true);
+  }
+  const slash = statPath.replace(/\\/g, "/");
+  const idx = slash.toLowerCase().lastIndexOf("/.system_generated/");
+  return idx !== -1 && hasSym(statPath.slice(0, idx), slash.slice(idx + 1).split("/"));
 }
 
 // --- Spillover & Task Log Resolution / State Inspection ---
@@ -378,6 +434,98 @@ export function isCrossConversationTargetDenied(rawPath, convId = "global", ctx 
 export function isStepSpilloverPath(targetPath) {
   return Boolean(targetPath && typeof targetPath === "string" &&
     /(?:^|\/)\.system_generated\/steps\/\d+\/output\.txt$/i.test(cleanFileToken(targetPath).replace(/\\/g, "/")));
+}
+
+function resolveInternalOperand(rawPath, ctx) {
+  if (!rawPath || rawPath !== rawPath.trim() || /^~|[\0\r\n]/.test(rawPath) || hasDotDotTraversal(rawPath)) return "";
+  const win = process.platform === "win32";
+  const portable = win ? rawPath.replace(/\\/g, "/") : rawPath;
+  if ((!win && portable.includes("\\")) || portable.startsWith("//") ||
+      (win ? portable.replace(/^[a-z]:\//i, "/") : portable).includes(":")) return "";
+  if (path.isAbsolute(rawPath)) return !win || /^[a-z]:\//i.test(portable) ? path.normalize(rawPath) : "";
+  const { cwd, hasExplicitCwd } = ctx;
+  if (!hasExplicitCwd || hasDotDotTraversal(cwd) || (win && !/^[a-z]:[/\\]/i.test(cwd))) return "";
+  return resolveHookPath(rawPath, cwd);
+}
+
+function verifyOwnInternalFile(effective, convId, ctx, ownRelativePath) {
+  if (!effective || !isSafeSessionId(convId) || convId === "global") return {};
+  try {
+    const validRawRoots = getBrainDirs({ activeTranscriptPath: ctx.transcriptPath }).filter((r) => {
+      try { return fs.lstatSync(r).isDirectory(); } catch { return false; }
+    });
+    const expected = path.join(convId, ownRelativePath);
+    const normEff = path.normalize(effective);
+    const opRoot = [...validRawRoots, ...validRawRoots.map(realOrNull).filter(Boolean)]
+      .map((r) => path.normalize(r))
+      .find((r) => path.relative(r, normEff) === expected);
+    if (!opRoot || fs.lstatSync(opRoot).isSymbolicLink()) return {};
+    const parts = expected.split(path.sep).filter(Boolean);
+    let cur = opRoot;
+    let st = null;
+    for (let i = 0; i < parts.length; i++) {
+      cur = path.join(cur, parts[i]);
+      st = fs.lstatSync(cur);
+      if (st.isSymbolicLink() || (i === parts.length - 1 ? !st.isFile() : !st.isDirectory())) return {};
+    }
+    const canonical = realOrNull(normEff);
+    const canonRoots = new Set(validRawRoots.map(realOrNull).filter(Boolean));
+    const matches = canonical ? [...canonRoots].filter((root) => path.relative(root, canonical) === expected) : [];
+    if (matches.length !== 1) return {};
+    return st.nlink === 1 ? { validatedPath: canonical } : { multiplyLinked: true };
+  } catch { return {}; }
+}
+
+export function validateSpilloverTarget(rawPath, convId, ctx, callerAccess) {
+  const effective = resolveInternalOperand(rawPath, ctx);
+  const step = effective && rawPath.match(/(?:^|[/\\])\.system_generated[/\\]steps[/\\](\d+)[/\\]output\.txt$/)?.[1];
+  const { validatedPath, multiplyLinked } = step
+    ? verifyOwnInternalFile(effective, convId, ctx, path.join(".system_generated", "steps", step, "output.txt")) : {};
+  if (validatedPath) return { allowed: true, validatedPath };
+  if (!callerAccess.isRestrictedChild && callerAccess.allowed && callerAccess.mode !== "self-only") return { allowed: true };
+  const problem = multiplyLinked
+    ? "Multiply linked spillover file (nlink > 1) is prohibited"
+    : "Only a verified regular spillover file in the caller's own session may be read";
+  return { allowed: false, reason: "Antigravity Execution Governance: " + problem + " under Parent Transcript Isolation." };
+}
+
+export async function verifyCompletedTaskLog(rawPath, match, convId, ctx) {
+  const effective = resolveInternalOperand(rawPath, ctx);
+  const name = path.basename(effective);
+  const taskName = "task-" + match.id;
+  if (name !== taskName + ".log" && name !== match.id + ".log") return null;
+  const { validatedPath } = verifyOwnInternalFile(effective, convId, ctx, path.join(".system_generated", "tasks", name));
+  if (!validatedPath) return null;
+  const transcriptRel = path.join(".system_generated", "logs", "transcript.jsonl");
+  const effectiveTranscript = path.join(path.dirname(path.dirname(effective)), "logs", "transcript.jsonl");
+  const transcript = verifyOwnInternalFile(effectiveTranscript, convId, ctx, transcriptRel).validatedPath;
+  if (!transcript) return null;
+
+  try {
+    const opened = openRegularFile(transcript, { expectedPath: transcript });
+    if (!opened) return null;
+    if (opened.stat.nlink !== 1n || opened.stat.size === 0n) {
+      fs.closeSync(opened.fd);
+      return null;
+    }
+    const input = fs.createReadStream(transcript, { fd: opened.fd, end: Number(opened.stat.size) - 1 });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (!line.includes("SYSTEM_MESSAGE")) continue;
+        let record;
+        try { record = JSON.parse(line); } catch { continue; }
+        if (record?.type !== "SYSTEM_MESSAGE" || (record.source !== undefined && record.source !== "SYSTEM")) continue;
+        if (typeof record.content !== "string") continue;
+        const event = /^Task (?:id )?"([^"\r\n]+)" (?:finished with result:|was cancell?ed\b|cancell?ed\.)/.exec(record.content);
+        if (event?.[1] === convId + "/" + taskName) return validatedPath;
+      }
+    } finally {
+      lines.close();
+      input.destroy();
+    }
+  } catch {}
+  return null;
 }
 
 function isInsideAntigravityBrainPath(targetPath, ctx = {}) {
@@ -579,13 +727,6 @@ export function resolveInternalReadStatPaths(candidateTok, convId, ctx = {}, tas
   return [...new Set(results)];
 }
 
-export function isOversizedInternalTarget(target, convId, ctx = {}, taskMatch = null, isSpillover = false) {
-  for (const p of resolveInternalReadStatPaths(target, convId, ctx, taskMatch, isSpillover)) {
-    try { const st = fs.statSync(p); if (st.isFile()) return st.size > MAX_FULL_FILE_BYTES; } catch {}
-  }
-  return false;
-}
-
 export function getTaskState(match, convId, ctx = {}) {
   const { taskName, logPath, transcript } = resolveTaskPaths(match, convId, ctx);
   if (transcript) {
@@ -600,9 +741,12 @@ export function getTaskState(match, convId, ctx = {}) {
   return "UNKNOWN";
 }
 
-function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
+export const TRANSCRIPT_OUT_HINT = "(no &&, ;, ||; pipe '| rg/jq/head/tail' for <10 KiB inline; 10-45 KiB spills: 'read_file' output.txt; >45 KiB: '--out <path>' on outline/query/read/step; list and health have no --out; slice with '| tail -n +A | head -n N' or 'step --field tool_args:<Key> --full --line-start N --line-end M')";
+
+function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}, matched = "") {
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
-  const taskLine = "- To inspect background tasks: Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>). Do not read internal task logs.";
+  const matchedLine = matched ? `\n- Matched: '${matched}'. If this is a search pattern or message text rather than a file path, rewrite it without that literal filename.` : "";
+  const taskLine = "- To inspect background tasks: Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>). Do not read internal task logs." + matchedLine;
   if (!accessEval.allowed) {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
@@ -613,16 +757,16 @@ function buildInternalStateDenial(kindLabel, convId = "global", ctx = {}) {
   if (accessEval.mode === "self-only") {
     return (
       `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated and governance state) is strictly prohibited.\n` +
-      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript' (read-only '|' ok; no '&&'/';'): 'outline'/'query'/'read'/'step --id ${convId} --full' ('--out <path>' if >9 KB raw) via run_command.\n` +
+      `- Cross-session transcript inspection is DISABLED for this session (mode: self-only). You may only inspect your own transcript via 'agy-context transcript': 'outline'/'query'/'read'/'step --id ${convId} --full' ${TRANSCRIPT_OUT_HINT} via run_command.\n` +
       taskLine
     );
   }
   return (
     `Antigravity Execution Governance: Direct ${kindLabel} to internal Antigravity execution state (.system_generated) is strictly prohibited to prevent transcript bloat and polling loops.\n` +
-    "- To inspect conversation transcripts: Run 'agy-context transcript' (read-only '|' ok; no '&&'/';') via run_command: 'list'/'health --parent|--id u1,u2 --json' -> parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ('--out <path>' if >9 KB raw).\n" +
+    `- To inspect conversation transcripts: Run 'agy-context transcript' via run_command: 'list --parent <uuid>'/'health --parent <uuid> or --id u1,u2' with --json, then parallel 'outline'/'query'/'read'/'step --id <uuid> --full' ${TRANSCRIPT_OUT_HINT}.\n` +
     taskLine
   );
 }
 
-export const buildInternalStateShellDenial = (convId = "global", ctx = {}) => buildInternalStateDenial("shell access", convId, ctx);
-export const buildInternalStateToolDenial = (convId = "global", ctx = {}) => buildInternalStateDenial("access", convId, ctx);
+export const buildInternalStateShellDenial = (convId = "global", ctx = {}, matched = "") => buildInternalStateDenial("shell access", convId, ctx, matched);
+export const buildInternalStateToolDenial = (convId = "global", ctx = {}, matched = "") => buildInternalStateDenial("access", convId, ctx, matched);

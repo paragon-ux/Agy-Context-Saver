@@ -24,17 +24,23 @@ import {
   isExecutableScriptPath,
   evaluateCallerTranscriptAccess,
   isProtectedInternalState,
+  CODE_FILE_ACCESS_RE,
   isProtectedInternalStatePath,
   hasInlineTranscriptCoreInvocation,
   isProtectedGovernanceFileMutationPath,
+  featureEditPrompt,
   isUserEditableGeminiConfigPath,
   isProtectedBenchmarkFilePath,
   isBenchmarkGuardDisabled,
   isCrossConversationTargetDenied,
+  isSymlinkMaskedInternalPath,
+  hasInternalSymlinkSegment,
   isStepSpilloverPath,
+  validateSpilloverTarget,
   matchTaskLogToken,
   getTaskState,
-  isOversizedInternalTarget,
+  verifyCompletedTaskLog,
+  resolveInternalReadStatPaths,
   buildInternalStateToolDenial
 } from "./common.mjs";
 
@@ -52,9 +58,9 @@ const MUTATION_PATH_KEYS = [
   "AbsolutePath", "absolutePath", "absolute_path", "FilePath", "filePath", "file_path"
 ];
 
-function collectPathAliases(args, keys, includeArrays = false) {
+function collectPathAliases(args, keys, includeArrays = false, preserveSpelling = false) {
   const seen = new Set();
-  const push = (v) => { if (typeof v === "string" && v.trim()) seen.add(v.trim()); };
+  const push = (v) => { if (typeof v === "string" && v.trim()) seen.add(preserveSpelling ? v : v.trim()); };
   for (const k of keys) push(args[k]);
   if (includeArrays) {
     for (const arr of [args.paths, args.Paths]) if (Array.isArray(arr)) arr.forEach(push);
@@ -99,17 +105,6 @@ function isAntigravitySpecialFile(targetPath, cwd = "") {
     } catch {}
   }
   return true;
-}
-
-function isSymlinkMaskedInternalPath(rawPath, cwd = "") {
-  const abs = resolveHookPath(expandLeadingTilde(cleanFileToken(rawPath)), cwd);
-  if (!abs) return false;
-  const absNorm = abs.replace(/\\/g, "/");
-  if (/(?:^|\/)\.system_generated\//i.test(absNorm)) return false;
-  let isLink = false;
-  try { isLink = fs.lstatSync(abs).isSymbolicLink(); } catch {}
-  const canonical = resolveRealOrAncestorPath(abs, { cwd }).replace(/\\/g, "/");
-  return isLink || (canonical !== absNorm && /(?:^|\/)\.system_generated\//i.test(canonical));
 }
 
 function isOwnSwarmPlanPath(rawPath, convId, ctx = {}) {
@@ -194,7 +189,7 @@ function isProtectedDiscoveryAncestorPath(candidateTarget, isDiscoveryTool, isRe
   return false;
 }
 
-function getFileMetrics(filePath, cwd = "") {
+function getFileMetrics(filePath, cwd = "", { followSymlinks = true, verified = false } = {}) {
   if (!filePath || typeof filePath !== "string") return null;
   try {
     const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(filePath)), cwd);
@@ -204,11 +199,13 @@ function getFileMetrics(filePath, cwd = "") {
       try { fs.lstatSync(resolved); dangling = true; } catch {}
       return !dangling && fs.existsSync(path.dirname(resolved)) ? { exists: false, bytes: 0, lineCount: 0, oversized: false } : null;
     }
-    const opened = openRegularFile(resolved, { followSymlinks: true });
+    const opened = openRegularFile(resolved, { followSymlinks, expectedPath: verified ? filePath : undefined });
     if (!opened) return null;
     try {
+      if (verified && opened.stat.nlink !== 1n) return null;
       const buf = readBoundedFile(opened, MAX_LINE_COUNT_SCAN_BYTES);
       const bytes = buf.length;
+      if (verified && BigInt(bytes) !== opened.stat.size) return null;
       if (bytes === 0) return { exists: true, bytes: 0, lineCount: 0, oversized: false };
       let nlCount = 0;
       for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) nlCount++;
@@ -216,10 +213,28 @@ function getFileMetrics(filePath, cwd = "") {
       return { exists: true, bytes, lineCount, oversized: bytes > MAX_FULL_FILE_BYTES };
     } catch (err) {
       if (err.code !== "EFBIG") return null;
-      const bytes = Math.max(Number(opened.stat.size), MAX_LINE_COUNT_SCAN_BYTES + 1);
+      const statBytes = Number(opened.stat.size);
+      if (verified && statBytes <= MAX_LINE_COUNT_SCAN_BYTES) return null;
+      const bytes = Math.max(statBytes, MAX_LINE_COUNT_SCAN_BYTES + 1);
       return { exists: true, bytes, lineCount: null, oversized: true };
     } finally { fs.closeSync(opened.fd); }
   } catch { return null; }
+}
+
+function internalSizeTag(validatedPath) {
+  const metrics = getFileMetrics(validatedPath, "", { followSymlinks: false, verified: true });
+  if (!metrics?.exists) return "";
+  const { lineCount, bytes } = metrics;
+  const limits = [
+    lineCount > MAX_SMALL_AUTO_ALLOW_LINES ? `${MAX_SMALL_AUTO_ALLOW_LINES} lines` : "",
+    bytes > MAX_SMALL_AUTO_ALLOW_BYTES ? "45 KiB" : ""
+  ].filter(Boolean);
+  if (!limits.length) return "";
+  const kib = bytes % 512 === 0
+    ? `${bytes / 1024} KiB`
+    : `${(Math.ceil((bytes * 10) / 1024) / 10).toFixed(1)} KiB (${bytes.toLocaleString("en-US")} bytes)`;
+  const actual = lineCount === null ? `${kib}, lines unknown` : `${lineCount} lines, ${kib}`;
+  return ` (actual file: ${actual}). Exceeds ${limits.join(" and ")}`;
 }
 
 async function hasHostRtkAvailable() {
@@ -289,13 +304,14 @@ export async function handleInspectionTool(ctx) {
   const isDiscoveryTool = toolName === "grep_search" || toolName === "find_by_name" || toolName === "list_dir";
   const isRecursiveDiscoveryTool = toolName === "grep_search" || toolName === "find_by_name";
 
-  const allCandidates = collectPathAliases(args, INSPECTION_PATH_KEYS, true);
+  const allCandidates = collectPathAliases(args, INSPECTION_PATH_KEYS, true, toolName === "read_file");
   if (allCandidates.length === 0 && isDiscoveryTool && cwd) allCandidates.push(cwd);
 
   const rawStart = args.StartLine !== undefined ? args.StartLine : (args.startLine !== undefined ? args.startLine : args.start_line);
   const rawEnd = args.EndLine !== undefined ? args.EndLine : (args.endLine !== undefined ? args.endLine : args.end_line);
   const hasByteOffset = args.ByteOffset !== undefined || args.byteOffset !== undefined || args.byte_offset !== undefined;
   const hasSliceParams = rawStart !== undefined || rawEnd !== undefined;
+  const omittedBounds = toolName === "read_file" && !hasSliceParams && !hasByteOffset;
 
   const isBoundedInternalSlice = (() => {
     if (toolName !== "read_file" || rawStart === undefined || rawEnd === undefined) return false;
@@ -304,24 +320,47 @@ export async function handleInspectionTool(ctx) {
     return Number.isInteger(s) && Number.isInteger(e) && s > 0 && e >= s && (e - s + 1) <= MAX_SPILLOVER_SLICE_LINES;
   })();
 
-  const safeHarborCandidates = new Set();
+  const canReadInternalFile = (cand, taskMatch, isSpillover, validatedPath) => {
+    if (toolName !== "read_file" || isSymlinkMaskedInternalPath(cand, cwd)) return false;
+    const statPaths = validatedPath ? [validatedPath] : resolveInternalReadStatPaths(cand, convId, ctx, taskMatch, isSpillover);
+    if (statPaths.some((p) => hasInternalSymlinkSegment(p, ctx))) return false;
+    if (isBoundedInternalSlice) return true;
+    if (!omittedBounds) return false;
+    for (const statPath of statPaths) {
+      const m = getFileMetrics(statPath, "", { followSymlinks: false });
+      if (m?.exists) {
+        return !m.oversized && m.lineCount !== null && m.lineCount <= MAX_SMALL_AUTO_ALLOW_LINES && m.bytes <= MAX_SMALL_AUTO_ALLOW_BYTES;
+      }
+    }
+    return false;
+  };
 
-  // Checks 2a (step spillovers) & 2b (task logs) across EVERY candidate path
+  const safeHarborCandidates = new Set();
+  const denyInternalRead = async (kind, pathForMetrics) => {
+    const tag = pathForMetrics ? internalSizeTag(pathForMetrics) : "";
+    const bound = MAX_SPILLOVER_SLICE_LINES;
+    const cmd = (await hasHostRtkAvailable())
+      ? `'rtk read --tail-lines ${bound} <path>' or 'rtk read --head-lines ${bound} <path>'`
+      : `'tail -n ${bound} <path>' or 'head -n ${bound} <path>'`;
+    respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of ${kind} via '${toolName}' is denied${tag}. Pass a bounded slice ('StartLine' and 'EndLine', max ${bound} lines) to 'read_file' or run ${cmd} via run_command.` });
+  };
+
+  // Pass 1: Isolation, internal-state, and RUNNING checks across EVERY candidate before any size-metric denial
+  const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
+  const isRestricted = Boolean(callerAccess.isRestrictedChild || !callerAccess.allowed || callerAccess.mode === "self-only");
+  const pendingInternalReads = [];
+  const handledInternal = new Set();
   for (const cand of allCandidates) {
     if (isStepSpilloverPath(cand) || expandAndResolvePathVariants(cand, cwd).some(isStepSpilloverPath)) {
-      if (isCrossConversationTargetDenied(cand, convId, ctx)) {
-        respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's step spillover is prohibited under Parent Transcript Isolation." });
-      }
-      if (!isSymlinkMaskedInternalPath(cand, cwd) && isBoundedInternalSlice) { safeHarborCandidates.add(cand); continue; }
-      const spillCmd = (await hasHostRtkAvailable())
-        ? (isOversizedInternalTarget(cand, convId, ctx, null, true) ? `'rtk read --tail-lines 150 ${cand}' (or '--head-lines 150')` : `'rtk read ${cand}'`)
-        : `'tail -n 150 ${cand}' (or 'head -n 150 ${cand}')`;
-      respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of step spillover via '${toolName}' is denied. Pass a bounded slice ('StartLine' and 'EndLine', max ${MAX_SPILLOVER_SLICE_LINES} lines) to 'read_file' or run ${spillCmd} via run_command instead.` });
+      const target = validateSpilloverTarget(cand, convId, ctx, callerAccess);
+      if (!target.allowed) respond({ decision: "deny", reason: target.reason });
+      pendingInternalReads.push({ kind: "spillover", cand, target });
+      handledInternal.add(cand);
+      continue;
     }
-
     const taskMatch = matchTaskLogToken(cand, convId, ctx);
     if (taskMatch) {
-      if (isCrossConversationTargetDenied(taskMatch.realPath || cand, convId, ctx)) {
+      if (isCrossConversationTargetDenied(taskMatch.realPath || cand, convId, ctx, callerAccess)) {
         respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's task log is prohibited under Parent Transcript Isolation." });
       }
       const state = getTaskState(taskMatch, convId, ctx);
@@ -329,34 +368,50 @@ export async function handleInspectionTool(ctx) {
         const { denyRunningTask } = await import("./task-guard.mjs");
         denyRunningTask(taskMatch.id, convId, taskMatch.token, ctx);
       }
-      if (state === "COMPLETED") {
-        if (!isSymlinkMaskedInternalPath(cand, cwd) && isBoundedInternalSlice) { safeHarborCandidates.add(cand); continue; }
-        const taskCmd = (await hasHostRtkAvailable())
-          ? (isOversizedInternalTarget(cand, convId, ctx, taskMatch, false) ? `'rtk read --tail-lines 150 ${cand}' (or '--head-lines 150')` : `'rtk read ${cand}'`)
-          : `'tail -n 150 ${cand}' (or 'head -n 150 ${cand}')`;
-        respond({ decision: "deny", reason: `Antigravity Governance: Unbounded inspection of completed task logs via '${toolName}' is denied. Pass a bounded slice ('StartLine' and 'EndLine', max ${MAX_SPILLOVER_SLICE_LINES} lines) to 'read_file' or run ${taskCmd} via run_command instead.` });
+      if (state !== "COMPLETED") {
+        respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct access to internal Antigravity execution state (.system_generated/tasks) is strictly prohibited to prevent polling loops. Rely on native Reactive Wakeup (<SYSTEM_MESSAGE>) upon completion." });
       }
-      respond({ decision: "deny", reason: "Antigravity Execution Governance: Direct access to internal Antigravity execution state (.system_generated/tasks) is strictly prohibited to prevent polling loops. Rely on native Reactive Wakeup (<SYSTEM_MESSAGE>) upon completion." });
+      pendingInternalReads.push({ kind: "task", cand, taskMatch });
+      handledInternal.add(cand);
     }
   }
 
   // Check 2c: Internal state & discovery ancestor roots (never scanning Query/Pattern/Includes/Excludes/Extensions)
   const isSingleFileReadTool = toolName === "read_file" || toolName === "view_file";
   for (const cand of allCandidates) {
-    if (safeHarborCandidates.has(cand)) continue;
+    if (handledInternal.has(cand)) continue;
     if (isSingleFileReadTool && !hasByteOffset && isOwnSwarmPlanPath(cand, convId, ctx)) {
       safeHarborCandidates.add(cand);
       continue;
     }
     if (isProtectedInternalStatePath(cand, cwd) || isProtectedDiscoveryAncestorPath(cand, isDiscoveryTool, isRecursiveDiscoveryTool, ctx)) {
-      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx) });
+      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx, cand) });
     }
   }
 
-  // Check 2d: Cross-conversation brain artifact isolation
+  // Check 2d: Cross-conversation brain artifact isolation (runs BEFORE Pass 2 metrics!)
   for (const cand of allCandidates) {
-    if (isCrossConversationTargetDenied(cand, convId, ctx)) {
+    if (handledInternal.has(cand)) continue;
+    if (isCrossConversationTargetDenied(cand, convId, ctx, callerAccess)) {
       respond({ decision: "deny", reason: "Antigravity Execution Governance: Cross-conversation inspection of another session's brain artifacts is prohibited under Parent Transcript Isolation." });
+    }
+  }
+
+  // Pass 2: Safe-harbor & bounded-read metrics after every candidate cleared isolation
+  for (const item of pendingInternalReads) {
+    if (item.kind === "spillover") {
+      if (canReadInternalFile(item.cand, null, true, isRestricted ? item.target.validatedPath : undefined)) {
+        safeHarborCandidates.add(item.cand);
+        continue;
+      }
+      await denyInternalRead("step spillover", omittedBounds ? item.target.validatedPath : null);
+    } else {
+      if (canReadInternalFile(item.cand, item.taskMatch, false)) {
+        safeHarborCandidates.add(item.cand);
+        continue;
+      }
+      const pathForMetrics = omittedBounds ? await verifyCompletedTaskLog(item.cand, item.taskMatch, convId, ctx) : null;
+      await denyInternalRead("completed task logs", pathForMetrics);
     }
   }
 
@@ -367,7 +422,7 @@ export async function handleInspectionTool(ctx) {
       decision: "deny",
       reason: hasRtk
         ? `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, or run 'rtk read <file>' via run_command for read-only logs and spillovers instead.`
-        : `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, or run bounded 'head -n 150 <file>' / 'tail -n 150 <file>' via run_command for read-only logs and spillovers instead.`
+        : `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, or run bounded 'head -n ${MAX_SPILLOVER_SLICE_LINES} <file>' / 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <file>' via run_command for read-only logs and spillovers instead.`
     });
   }
 
@@ -388,9 +443,11 @@ export async function handleInspectionTool(ctx) {
   respond({ decision: "allow" });
 }
 
+const SHELL_FILE_ACCESS_RE = /(?:^|[;&|\n(])\s*(?:[\w./-]+\/)?(?:cat|head|tail|less|more|dd|sed|awk|grep|rg|cut|sort|type|get-content)\s|(?:^|\s)<[^<]/i;
+
 function getRestrictedChildScriptBlockReason(body) {
   if (!body || typeof body !== "string") return null;
-  if (isProtectedInternalState(body)) return "internal-state";
+  if (isProtectedInternalState(body) && (CODE_FILE_ACCESS_RE.test(body) || SHELL_FILE_ACCESS_RE.test(body))) return "internal-state";
   if (hasInlineTranscriptCoreInvocation(body)) {
     return "inline-transcript-core";
   }
@@ -409,11 +466,15 @@ export function handleMutationTool(ctx) {
   const callerAccess = evaluateCallerTranscriptAccess(convId, ctx);
 
   let userConfigConfirmTarget = null;
+  let featureConfirmTarget = null;
   for (const targetFile of targetFiles) {
     if (isProtectedInternalStatePath(targetFile, cwd) && !isOwnSwarmPlanPath(targetFile, convId, ctx)) {
-      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx) });
+      respond({ decision: "deny", reason: buildInternalStateToolDenial(convId, ctx, targetFile) });
     }
-    if (isProtectedGovernanceFileMutationPath(targetFile, convId, ctx)) {
+    const mutation = isProtectedGovernanceFileMutationPath(targetFile, convId, ctx);
+    if (mutation === "feature-source") {
+      featureConfirmTarget ??= targetFile;
+    } else if (mutation) {
       if (isUserEditableGeminiConfigPath(targetFile, convId, ctx)) {
         if (!userConfigConfirmTarget) userConfigConfirmTarget = targetFile;
       } else {
@@ -452,6 +513,9 @@ export function handleMutationTool(ctx) {
     }
   }
 
+  if (featureConfirmTarget) {
+    respond({ decision: "force_ask", reason: featureEditPrompt(featureConfirmTarget) });
+  }
   if (userConfigConfirmTarget) {
     respond({
       decision: "force_ask",

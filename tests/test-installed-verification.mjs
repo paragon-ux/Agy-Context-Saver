@@ -150,6 +150,7 @@ console.log("✓ Installed CLI shim and global hooks.json execution verified");
 const installScript = path.resolve(__dirname, "../scripts/install-register.mjs");
 const completeDirectStatus = spawnSync(process.execPath, [installScript, "--status"], { encoding: "utf-8" });
 assert.equal(completeDirectStatus.status, 0, "install-register.mjs --status on complete profile must exit 0");
+assert.doesNotMatch(completeDirectStatus.stdout, /Execution guard: DISABLED/);
 
 const disabledConfig = path.join(geminiConfigDir, "config.json");
 fs.writeFileSync(disabledConfig, JSON.stringify({ plugins: { "agy-context-saver": { enabled: false } } }));
@@ -157,6 +158,9 @@ try {
   const disabledStatus = spawnSync(process.execPath, [cliScript, "status"], { encoding: "utf8" });
   assert.equal(disabledStatus.status, 1);
   assert.match(disabledStatus.stdout, /Execution Governor Hook \(agy-context-saver\): PAUSED/);
+  const directDisabled = spawnSync(process.execPath, [installScript, "--status"], { encoding: "utf8" });
+  assert.equal(directDisabled.status, 1);
+  assert.ok(directDisabled.stdout.includes("Execution guard: DISABLED in config.json (plugins.agy-context-saver.enabled=false)"));
 } finally {
   fs.unlinkSync(disabledConfig);
 }

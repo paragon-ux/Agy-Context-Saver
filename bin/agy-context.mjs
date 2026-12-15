@@ -14,12 +14,15 @@ import { fileURLToPath } from "node:url";
 import { validateSafeExportOutPath } from "../lib/path-guards.mjs";
 import {
   consumeTranscriptAccessGrant,
-  manageTranscriptAccessPolicy
+  manageTranscriptAccessPolicy,
+  resolveCallerEnvId,
+  parseAnalyzeArgs
 } from "../lib/access-policy.mjs";
 import {
   readTranscript,
   queryTranscript,
   getStepDetail,
+  analyzeTranscript,
   checkContextHealth,
   listTranscriptConversations,
   exportSanitizedTranscript,
@@ -40,6 +43,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const pkgPath = path.resolve(__dirname, "../package.json");
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 process.stdout.on("error", (err) => {
   if (err?.code === "EPIPE" || (err?.code === "ENOTCONN" && err.syscall === "write")) process.exit(0);
@@ -66,6 +70,7 @@ Transcript Commands:
   transcript read [id]         Stream recent turns in Markdown/JSON (--outline, --full)
   transcript query [pat] [id]  Search turns and tool calls (grep, search, find, tools)
   transcript step <N|N..M>     Extract full fields for one step or range (--field, --tail)
+  transcript analyze <id>      Run a bounded jq query over one authorized transcript
   transcript health [id]       Audit turns, transcript size, RTK, and polling (stats, info)
   transcript list              List recent sessions with optional lineage (alias: ls)
   transcript export [id]       Export sanitized transcript index (--sanitized, dump)
@@ -89,11 +94,16 @@ Run 'agy-context <command> --help' or 'agy-context transcript <subcommand> --hel
 }
 
 const COMMON_DEEP_OPTS = [
-  "  --full                 Opt into 512 KB deep output tier",
+  "  --full                 Raise the ACS output ceiling to 512 KB (default: 9.2 KB compact, 45 KB step)",
   "  --max-chars <N>        Override UTF-8 output budget (up to 524288 bytes)",
   "  --out, --output <path> Write output to a safe .md/.json/.txt file",
   "  --file <path>          Explicit transcript .jsonl path inside Antigravity brain roots",
-  "  --json                 Emit structured JSON output"
+  "  --json                 Emit structured JSON output (omit for compact Markdown)",
+  "",
+  "Start with --summary to select step IDs, then fetch needed fields or line slices with 'step'.",
+  "Antigravity can spill run_command stdout around 10 KiB, including --full output.",
+  "Pipes see only emitted stdout, and '| rg' can hide clamp footers; verify counts and nextCursor",
+  "bounds, and expand only missing ranges."
 ];
 
 const HELP_ALIASES = {
@@ -112,6 +122,7 @@ const SUBCOMMAND_HELP = {
       "  read [id]            Stream recent conversation turns (--outline, --full, --out)",
       "  query [pat] [id]     Search turns and tool calls (grep, search, find, tools, outline)",
       "  step <N|N..M> [id]   Extract untruncated fields for a step, list, or range",
+      "  analyze <id>         Run a bounded jq query over one authorized transcript",
       "  health [id]          Check turn counts, byte size, RTK, and polling (stats, info)",
       "  list                 List recent conversations with optional lineage (alias: ls)",
       "  export [id]          Export sanitized transcript index (--sanitized, alias: dump)",
@@ -132,10 +143,11 @@ const SUBCOMMAND_HELP = {
       "  --outline, --summary   Delegate to 1-line-per-step outline (accepts --start, --end)",
       "  --include-tools        Include tool names/args in outline mode",
       "  --full-args            Show untruncated tool arguments in outline mode",
-      "  --include-thinking     Include model thinking blocks",
+      "  --include-thinking     Include model thinking blocks in targeted ranges",
       ...COMMON_DEEP_OPTS
     ],
-    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50"]
+    examples: ["agy-context transcript read --last-turns 3", "agy-context transcript read --outline --start 0 --end 50 --full"],
+    footer: "Avoid full-session --outline --include-tools --full and --include-thinking on large transcripts."
   },
   query: {
     title: "transcript query (grep, search, find, tools, outline, summary)",
@@ -156,9 +168,10 @@ const SUBCOMMAND_HELP = {
       ...COMMON_DEEP_OPTS
     ],
     examples: [
-      'agy-context transcript grep "verification failed" --limit 5',
-      'agy-context transcript tools "run_command" --field tool_args:CommandLine'
-    ]
+      "agy-context transcript query --id <uuid> --roles error --summary",
+      'agy-context transcript tools "run_command" --id <uuid> --field tool_args:CommandLine'
+    ],
+    footer: "Note: --roles error matches ERROR status and non-zero exit headers (sets detectedError: true in JSON;\ncommands masked by '2>&1 || true' exit 0). Avoid full-session --include-thinking.\nUse --id <uuid> to select a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
@@ -175,9 +188,21 @@ const SUBCOMMAND_HELP = {
       ...COMMON_DEEP_OPTS
     ],
     examples: [
-      "agy-context transcript step 10..15 --field content --tail 40",
-      "agy-context transcript step --step 42 --full --out ./step-42.md"
-    ]
+      "agy-context transcript step 42 --id <uuid> --field tool_args:Content --line-start 174 --line-end 230",
+      "agy-context transcript step 42 --id <uuid> --field content --full --out ./step-42.md"
+    ],
+    footer: "Recorded upstream Antigravity spillover previews add '[Upstream note: ...]' in Markdown and\nupstreamTruncated: true in JSON; re-fetching the same step cannot recover omitted source bytes."
+  },
+  analyze: {
+    title: "transcript analyze",
+    usage: "agy-context transcript analyze <id> --jq '<expr>'",
+    body: [
+      "  --jq <expr>    jq expression over the authorized record array",
+      "  --jq64 <expr>  Unpadded base64url UTF-8 alternative for shell quoting",
+      "  Optional jq 1.7/1.8; 16 MiB input, 9.2 KB result, 5 s timeout; no pipes or redirects."
+    ],
+    examples: ["agy-context transcript analyze <id> --jq '[.[] | select(.status==\"ERROR\" or .detectedError==true) | .step_index]'"],
+    footer: "Use query --summary and step --field for selective retrieval. Analytical results are not sanitized."
   },
   health: {
     title: "transcript health (aliases: stats, info)",
@@ -192,7 +217,8 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript health",
       "agy-context transcript stats --parent current --json",
       "agy-context transcript info --id <uuid1>,<uuid2> --json"
-    ]
+    ],
+    footer: "For large cohorts, pipe --json to jq to select fields, filter sessions, or slice the sessions array."
   },
   list: {
     title: "transcript list (alias: ls)",
@@ -203,7 +229,8 @@ const SUBCOMMAND_HELP = {
       "  --lineage              Include sessionKind, stepCount, parentConvId, and @rosterName",
       "  --json                 Emit structured JSON output"
     ],
-    examples: ["agy-context transcript list --limit 5", "agy-context transcript ls --parent current --lineage --json"]
+    examples: ["agy-context transcript list --limit 5", "agy-context transcript ls --parent current --lineage --json"],
+    footer: "For large cohorts, pipe --json to jq to select fields, filter sessions, or slice the conversations array."
   },
   export: {
     title: "transcript export (alias: dump)",
@@ -398,7 +425,11 @@ function validateExplicitFileFlag(fileArg) {
 let pendingErrorGrantContext = null;
 
 function emitError(message, asJson = false, extra = {}) {
-  consumeTranscriptAccessGrant(pendingErrorGrantContext || undefined);
+  if (pendingErrorGrantContext) {
+    const ctx = pendingErrorGrantContext;
+    pendingErrorGrantContext = null;
+    consumeTranscriptAccessGrant(ctx);
+  }
   console.error(asJson ? JSON.stringify({ isError: true, error: message, ...extra }, null, 2) : `Error: ${message}`);
   process.exit(1);
 }
@@ -597,18 +628,45 @@ function emitTranscriptResult(res, asJson, rawOut, safeOutPath, options) {
   else process.stdout.write(serializeTranscriptResult(res, asJson, options.maxBytes, options).content);
 }
 
+function inferPreParseTarget(sub, rest) {
+  const isMulti = ["health", "stats", "info", "export", "dump"].includes(sub);
+  const ids = [];
+  let parent = null, hasFile = false, bad = false;
+  for (let i = 0; i < rest.length && rest[i] !== "--"; i++) {
+    const tok = rest[i];
+    if (tok === "--file" || tok.startsWith("--file=")) { hasFile = true; if (tok === "--file") i++; continue; }
+    const key = tok === "--id" || tok.startsWith("--id=") ? "id" : (tok === "--parent" || tok.startsWith("--parent=") ? "parent" : "");
+    if (!key) continue;
+    const trimmed = String((tok.includes("=") ? tok.slice(key.length + 3) : rest[++i]) ?? "").trim();
+    if (!trimmed) { bad = true; break; }
+    if (key === "parent") { if (parent !== null) bad = true; parent = trimmed; }
+    else trimmed.split(",").map((s) => s.trim()).filter(Boolean).forEach((v) => ids.push(v));
+  }
+  if (bad || (hasFile && (parent || ids.length)) || (parent && ids.length)) return "";
+  const cur = (v) => { if (v.toLowerCase() !== "current") return v; try { return resolveCallerEnvId() || "current"; } catch { return ""; } };
+  if (parent !== null) { const p = cur(parent); return p ? `parent:${p}` : ""; }
+  if (sub === "list" || sub === "ls") return "";
+  const uniq = [...new Set(ids)];
+  if (uniq.length === 1) return cur(uniq[0]);
+  return uniq.length > 1 && isMulti && !uniq.some((v) => v.toLowerCase() === "current") ? `multi:${uniq.sort().join(",")}` : "";
+}
+
 function parseTranscriptSubcommand(sub, rest, spec) {
   const isList = sub === "list" || sub === "ls";
-  pendingErrorGrantContext = { subcommand: sub, targetConvId: isList ? "" : null };
+  pendingErrorGrantContext = { subcommand: sub, targetConvId: inferPreParseTarget(sub, rest) };
   const { opts, positional } = parseFlags(rest, spec);
   if (isList) {
     const parent = String(opts.parent ?? "").trim();
-    const resolved = parent.toLowerCase() === "current" ? process.env.GEMINI_CONVERSATION_ID?.trim() : parent;
+    let resolved = parent;
+    if (parent.toLowerCase() === "current") {
+      try { resolved = resolveCallerEnvId() || ""; } catch { resolved = ""; }
+    }
     pendingErrorGrantContext.targetConvId = resolved ? `parent:${resolved}` : opts.parent === undefined ? null : "";
   }
   if (opts.help) {
     assertCleanHelp(opts, positional);
-    consumeTranscriptAccessGrant({ subcommand: sub });
+    pendingErrorGrantContext = null;
+    consumeTranscriptAccessGrant({ subcommand: sub, allowHelpCleanup: true });
     printSubcommandHelp(sub);
     process.exit(0);
   }
@@ -666,6 +724,7 @@ const TRANSCRIPT_HANDLERS = {
       const useFullRange = startStep === undefined && endStep === undefined && lastTurns === undefined;
       const effectiveStart = useFullRange ? 0 : startStep;
       const effectiveEnd = useFullRange ? 999999 : endStep;
+      pendingErrorGrantContext = null;
       const res = await queryTranscript({
         conversationId: opts.id, filePath: explicitFile, startStep: effectiveStart, endStep: effectiveEnd, lastTurns,
         maxResults: limit ?? ((isFull || safeOutPath) ? 2000 : 500), summaryOnly: true, includeToolCalls: true,
@@ -683,6 +742,7 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error(`Invalid --mode '${mode}' for 'transcript read' (expected 'compact' or 'full').`);
     }
     const offset = parseNonNegInt(opts.offset, "offset");
+    pendingErrorGrantContext = null;
     const res = await readTranscript({
       conversationId: opts.id, filePath: explicitFile, mode, lastTurns: lastTurns ?? 3, offset, limit,
       includeThinking: Boolean(opts["include-thinking"]), full: isFull, maxOutputChars: effectiveMaxChars, allowExternalPaths: false
@@ -699,6 +759,9 @@ const TRANSCRIPT_HANDLERS = {
       values: ["id", "query", "roles", "mode", "start", "end", "last-turns", "last", "tail", "limit", "field", "max-chars", "out", "output", "file"]
     });
     const isOutlineSub = sub === "outline" || sub === "summary";
+    if (["query", "grep", "search", "find"].includes(sub) && opts.query === undefined && opts.id === undefined && positional.length === 1 && STRICT_UUID_RE.test(positional[0])) {
+      throw new Error(`Ambiguous positional UUID '${positional[0]}' for 'transcript ${sub}': pass '--id <uuid>' to inspect that conversation, or '--query <uuid>' to search for that UUID text.`);
+    }
     if (sub === "grep" || sub === "search" || sub === "find") opts["include-tools"] = true;
     if (sub === "tools" || isOutlineSub) {
       if (sub === "tools") {
@@ -728,6 +791,7 @@ const TRANSCRIPT_HANDLERS = {
     }
     const { startStep, endStep } = parseStepRange(opts);
     const roles = opts.roles ? opts.roles.split(",").map((r) => r.trim()).filter(Boolean) : ["all"];
+    pendingErrorGrantContext = null;
     const res = await queryTranscript({
       conversationId: opts.id, filePath: validateExplicitFileFlag(opts.file), query: opts.query, roles, mode,
       startStep, endStep, lastTurns: parseLastTurns(opts), maxResults: parsePositiveInt(opts.limit, "limit"),
@@ -773,6 +837,7 @@ const TRANSCRIPT_HANDLERS = {
         true
       );
     }
+    pendingErrorGrantContext = null;
     const res = await getStepDetail({
       conversationId: opts.id, filePath: explicitFile, stepIndex: opts.step, startStep, endStep,
       field: effectiveField, headLines, tailLines, lineStart, lineEnd, slicedJson: Boolean(opts.json && hasLineSlice),
@@ -787,6 +852,17 @@ const TRANSCRIPT_HANDLERS = {
     emitTranscriptResult(res, Boolean(opts.json), rawOut, safeOutPath, {
       label: "transcript step", maxBytes: effectiveMaxChars ?? (isFull ? MAX_DEEP_OUTPUT_CHARS : MAX_FIELD_CHARS)
     });
+  },
+
+  analyze(sub, rest) {
+    pendingErrorGrantContext = null;
+    const failAnalyze = (reason) => { process.stderr.write(`[ACS_ANALYZE_ERROR] ${reason}; use query --summary / step --field or narrow expression\n`); process.exit(1); };
+    const parsed = parseAnalyzeArgs(rest);
+    if (parsed.help) { printSubcommandHelp("analyze"); process.exit(0); }
+    if (parsed.error) failAnalyze(parsed.error);
+    const res = analyzeTranscript({ conversationId: parsed.target, expression: parsed.expression });
+    if (res.isError) failAnalyze(res.error);
+    process.stdout.write(res.json);
   },
 
   async health(sub, rest) {
@@ -809,16 +885,18 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
+    const healthFile = validateExplicitFileFlag(opts.file);
+    pendingErrorGrantContext = null;
     const res = await checkContextHealth({
       conversationIds: opts.id || [],
       parentId: opts.parent,
-      filePath: validateExplicitFileFlag(opts.file),
+      filePath: healthFile,
       allowExternalPaths: false
     });
     if (res.isError) emitError(res.text, Boolean(opts.json), res.candidates ? { candidates: res.candidates } : {});
     if (opts.json) {
       const { text, reportText, ...payload } = res;
-      console.log(JSON.stringify(payload, null, 2));
+      console.log(JSON.stringify(payload));
     } else {
       console.log(res.reportText);
     }
@@ -831,6 +909,7 @@ const TRANSCRIPT_HANDLERS = {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
     }
     const limit = parsePositiveInt(opts.limit, "limit") ?? (opts.parent !== undefined ? 50 : 10);
+    pendingErrorGrantContext = null;
     const listed = listTranscriptConversations({ limit, parentId: opts.parent, includeLineage: Boolean(opts.lineage) });
     if (listed.isError) emitError(listed.text || listed.error, Boolean(opts.json));
     if (opts.json) {
@@ -839,7 +918,7 @@ const TRANSCRIPT_HANDLERS = {
         ...(listed.parentFilter ? { parentFilter: listed.parentFilter } : {}),
         ...(listed.includeLineage ? { includeLineage: true } : {}),
         conversations: listed.conversations
-      }, null, 2));
+      }));
       return;
     }
     const dirLabel = listed.brainDirs.length === 1 ? listed.brainDirs[0] : listed.brainDirs.join(", ");
@@ -874,6 +953,7 @@ const TRANSCRIPT_HANDLERS = {
     const { explicitFile, rawOut, safeOutPath, effectiveMaxChars } = parseOutputOptions(opts);
     const { startStep, endStep } = parseStepRange(opts);
     const asJson = Boolean(opts.json);
+    pendingErrorGrantContext = null;
     const res = await exportSanitizedTranscript({
       conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, sanitized: Boolean(opts.sanitized),
       startStep, endStep, limit: parsePositiveInt(opts.limit, "limit"),
@@ -906,6 +986,7 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.status && hasMutationFlag) {
       throw new Error("Conflicting flags: '--status' cannot be combined with policy mutation flags.");
     }
+    pendingErrorGrantContext = null;
     const res = manageTranscriptAccessPolicy({
       status: Boolean(opts.status) || !hasMutationFlag,
       off: Boolean(opts.off), denyChildren: Boolean(opts["deny-children"]), on: Boolean(opts.on),
@@ -933,7 +1014,7 @@ async function handleTranscriptCommand(argv) {
   const canonical = HELP_ALIASES[sub] || sub;
   const handler = TRANSCRIPT_HANDLERS[canonical];
   if (!handler) {
-    throw new Error(`Unknown transcript subcommand '${sub}'. Expected read, query, step, health, list, export, or access.`);
+    throw new Error(`Unknown transcript subcommand '${sub}'. Expected read, query, step, analyze, health, list, export, or access.`);
   }
   await handler(sub, argv.slice(1));
 }

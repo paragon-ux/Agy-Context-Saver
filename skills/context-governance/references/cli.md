@@ -1,6 +1,10 @@
 # `agy-context` CLI Reference
 
-Run `agy-context` via `run_command` (`~/.gemini/antigravity/bin/agy-context`). Invoke `agy-context transcript ...` without `&&`, `||`, `;`, write redirects, or subshells; safe stdin-only read-only filter pipes (`| rg`, `| grep`, `| head`, `| tail`, `| jq`, `| wc`, `| cut`, `| sort`, `| uniq`, `| tr`, plus `2>/dev/null`) are allowed to stay under Antigravity's `~10 KB` (`9,892 B`) `run_command` spillover ceiling. For unfiltered `--full` dumps `> 9.2 KB`, pass `--out <path>` (prints `lineCount` and `bytesWritten`) and read directly with parallel `<= 800L` `read_file` slices.
+Run `agy-context` via `run_command` (`~/.gemini/antigravity/bin/agy-context`). Invoke `agy-context transcript ...` without `&&`, `||`, `;`, write redirects, or subshells. To avoid `run_command`'s `~10 KiB` middle-truncation: (1) pipe through stdin-only read-only filters (`| rg`, `| grep`, `| head`, `| tail`, `| jq`, `| wc`, `| cut`, `| sort`, `| uniq`, `| tr`, plus `2>/dev/null`) to keep batch queries `< 10 KiB` inline with zero spillover; (2) if a `10-45 KiB` command spills to `.system_generated/steps/<step>/output.txt`, inspect `output.txt` directly with `read_file` (omitted bounds when `<= 800` lines and `<= 45 KiB`, or `<= 800`-line slices above that); and (3) reserve `--out <path>` (prints `lineCount` and `bytesWritten`) mainly for `> 45 KiB` extractions.
+
+ACS limits compact output to 9.2 KB by default and step output to 45 KB. `--full` raises the ceiling to 512 KB, while Antigravity can still spill `run_command` stdout around 10 KiB. Default Markdown omits JSON indentation overhead; reserve `--json` for `list`/`health`, `| jq` projections, or structured field checks.
+
+Filters such as `| rg` and `| wc` only see emitted stdout, and `| rg` can hide the ACS clamp footer. Verify returned step counts and `nextCursor` bounds before treating a filtered result as complete, and use `| tail -n +A | head -n N` to slice emitted lines.
 
 ## 1. `agy-context transcript health` (aliases: `stats`, `info`)
 Checks turn counts, step counts, raw transcript size, RTK status, and busy-polling events for a single session, comma-separated/repeatable `--id` list, or an entire parent cohort via `--parent <uuid|current>`.
@@ -14,27 +18,38 @@ Streams recent conversation turns in Markdown (default ~`9.2 KB` inline ceiling 
 agy-context transcript read [<id>] [--id <conv>] [--mode compact|full] [--last-turns N] [--offset N] [--limit N] [--outline] [--include-thinking] [--full] [--max-chars N] [--out <path>] [--json] [--file <path>]
 ```
 
+For large transcripts, bound the outline with `read --outline --start N --end M --full` or select records with `query --roles error`. Avoid full-session `--outline --include-tools --full` exports and full-session `--include-thinking`. Search existing exports with `rg` to read only the relevant sections.
+
 ## 3. `agy-context transcript query` (aliases: `grep`, `search`, `find`, `tools`, `outline`, `summary`)
 Searches conversation transcripts by regex or substring with automatic dereferencing of truncated fields, role filtering (`user`, `assistant`, `subagent`, `tool`, `generic`, `system`, `error`, `all`), and `--full-args` / `--field` projection. Default inline outputs stay within ~`9.2 KB` (with `--summary` defaulting to `100` steps, `date=YYYY-MM-DD UTC` header compaction, duplicate tool collapse `(xN)`, boilerplate stripping with `[spill: steps/<N>]`, and compact `{ step_index, type, role, created_at, status, summary }` items on `--summary`/`outline --json`); `--full` uses a `512 KB` ceiling and defaults to `500` steps. `--out` uses the same byte ceiling and `--max-chars` sets a specific ceiling (keeping `--summary`/`outline` lines compact and `LARGE_BODY_ARG_KEYS` summarized unless `--full-args` is also passed). The `tools` alias defaults to `--roles assistant --field tool_args --include-tools`, and `outline` / `summary` map to `query --summary --include-tools`. These aliases and `read --outline` default to 500 steps, or 2,000 with `--full` or `--out`.
-- **Recommended batched forensic workflow**:
-  1. **Cohort discovery & metrics**: `agy-context transcript list --parent <uuid> --lineage` and `agy-context transcript health --parent <uuid> --json` (or `--id <u1,u2,...> --json`)
-  2. **Batched `--full` audit (one parallel turn across sessions)**: `agy-context transcript outline --id <conv> --full | rg "DENIED|ERROR"` (or `| tail -n 80`, keeping stdout `< 10 KB` with zero spillover) or `--full --out <path>` for unfiltered `> 9.2 KB` dumps (prints exact `lineCount` + `bytesWritten` for immediate parallel `<= 800L` `read_file` slices)
-  3. **Targeted step extraction (only when specific truncated outputs remain)**: `agy-context transcript step <N,M,K|N..M> --id <conv> --field content --full` (batch-extract specific step outputs without 1-by-1 `--step <N>` loops)
+- **Recommended selective forensic workflow**:
+  1. **Cohort discovery**: `agy-context transcript list --parent <uuid> --lineage --json` and `agy-context transcript health --parent <uuid> --json` (or `--id <u1,u2,...> --json`).
+  2. **Summary-first candidate selection**: Start with `agy-context transcript query --id <conv> --roles error --summary` or targeted pattern summaries (`query "<pat>" --id <conv> --summary`) to collect matching step IDs inline before requesting `--full` bodies. `--roles error` matches both `status: "ERROR"` records and `GENERIC`/`TOOL_RESULT` records with non-zero exit headers (emitting `detectedError: true` in non-summary `query --json` and `step --json` when raw `status` is not `"ERROR"`); commands masked by `2>&1 || true` exit `0` and require targeted text queries when auditing masked stderr.
+  3. **Projected field & slice retrieval**: Fetch only needed fields or line windows (`step <N> --id <conv> --field content`, `step <N> --id <conv> --field tool_args:<Key> --line-start A --line-end B`, and `--full` only when a field exceeds 45 KB). Check counts and clamp footers, expand only missing ranges, and use `--out <path>` for `> 45 KB` exports.
 ```bash
 agy-context transcript query [<pattern>] [<id>] [--id <conv>] [--query <regex>] [--roles csv] [--mode auto|compact|full] [--start N] [--end N] [--last-turns N] [--limit N] [--summary] [--include-tools] [--full-args] [--field content|thinking|tool_calls|tool_args|tool_args:Key|all] [--include-thinking] [--full] [--max-chars N] [--out <path>] [--json] [--file <path>]
 ```
 
 ## 4. `agy-context transcript step`
-Extracts untruncated content or specific fields (`content`, `thinking`, `tool_calls`, `tool_args`, `tool_args:<Key>`, `all`) for one step or a batch/range of steps (`2,8,14`, `2-10`, `2..10`, or `--start 2 --end 10`) from `transcript_full.jsonl`, with optional `--head <N>`, `--tail <N>`, `--line-start <N>`..`--line-end <N>`, `--max-chars <N>`, `--out <path>`, and `--full` (`512 KB` unclamped mode). JSON output (`--json`) is deduplicated: `--field all` emits `step` (`steps[].step` in batch mode), while projected fields (`content`, `thinking`, `tool_calls`, `tool_args*`) emit only `data` (`steps[].data` in batch mode) without duplicating raw steps.
+Loads full step records from `transcript_full.jsonl` for one step or a batch/range (`2,8,14`, `2-10`, `2..10`, or `--start 2 --end 10`). Use `step 42 --field tool_args:Content --line-start 174 --line-end 230` (adding `--full` if a field exceeds 45 KB) to extract a targeted string slice. With `--json`, `--field all` emits `step` (`steps[].step` in batch mode), while field projections emit `data` (`steps[].data` in batch mode). When a `GENERIC` or `TOOL_RESULT` step contains a recorded Antigravity spillover preview, `step` appends an `[Upstream note: ...]` footer on `all`/`content` Markdown and sets `upstreamTruncated: true` in `--json` because omitted source bytes cannot be reconstructed by re-fetching that step.
 ```bash
 agy-context transcript step (<spec> | --step <spec> | --start N --end M) [--id <conv>] [--field content|thinking|tool_calls|tool_args|tool_args:Key|all] [--head N] [--tail N] [--line-start N] [--line-end N] [--full] [--max-chars N] [--out <path>] [--json] [--file <path>]
 ```
+
+## 4b. `agy-context transcript analyze`
+Use only for joins or aggregates. An optional trusted jq 1.7/1.8 installation evaluates a filter over one authorized array of normalized records (no top-level thinking; not sanitized). No external pipeline or output file. Success JSON includes source, records, incompleteTrailingRecordOmitted and results; source/normalized input <=16 MiB, result <=9.2 KB, filter timeout 5 s. If unavailable or the result exceeds the budget, use summary queries and projected step fields. An error means no valid analytical result.
+```bash
+agy-context transcript analyze <id> --jq '[.[] | select(.status=="ERROR" or .detectedError==true) | .step_index]'
+```
+For cmd.exe or shell quoting ambiguity, replace `--jq '<expr>'` with `--jq64 <unpadded-base64url-encoded-UTF8-expression>`; both forms require the same hook authorization.
 
 ## 5. `agy-context transcript list` (alias: `ls`)
 Lists recent conversations across Antigravity's brain roots (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-ide/brain`) sorted by modification time, with optional `--parent <uuid>` filtering and `--lineage` metadata.
 ```bash
 agy-context transcript list [--limit N] [--parent <uuid>] [--lineage] [--json]
 ```
+
+Large `list` or `health` cohorts can still exceed the inline limit. Project the fields you need, filter sessions, or slice the array with `jq`. For example, pipe `list --parent <uuid> --json` to `jq -c '{total, items: [.conversations[:20][] | {id: .conversationId, steps: .stepCount}]}'`. For `health`, project from `.sessions` and retain `.totals` if needed. Printing every full object on its own line keeps the same data and can still spill.
 
 ## 6. `agy-context transcript export` (alias: `dump`)
 Exports a sanitized conversation transcript summary (`--sanitized` is required to redact tool payload bodies and secrets for safe sharing or restricted child review), keeping stdout within ~`9.2 KB` inline unless `--full` or `--out`/`--output <path>` unlocks the `512 KB` deep tier (`--max-chars` overrides up to `524,288` bytes).
