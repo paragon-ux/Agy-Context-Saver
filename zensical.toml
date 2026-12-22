@@ -1,7 +1,7 @@
 [project]
 site_url = "https://paragon-ux.github.io/Agy-Context-Saver/"
 site_name = "Agy-Context-Saver Documentation"
-site_description = "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall."
+site_description = "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall. Standalone, and compatible with Agy-Squad and Agy-Orchestrator."
 site_author = "paragon-ux"
 copyright = "Copyright &copy; 2026 paragon-ux. Released under the MIT License."
 
