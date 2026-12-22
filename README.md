@@ -115,6 +115,13 @@ Read the full documentation at [paragon-ux.github.io/Agy-Context-Saver](https://
 
 For multi-agent cohort planning and SHA-256 proof bundling, see the companion [Agy-Squad](https://paragon-ux.github.io/Agy-Squad/) plugin.
 
+## Related projects
+
+Agy-Squad, Agy-Orchestrator, and Agy-Context-Saver are independent Antigravity plugins that work well together.
+
+- [Agy-Squad](https://github.com/paragon-ux/Agy-Squad) ([docs](https://paragon-ux.github.io/Agy-Squad/)): `/swarm` and subagent teams: bounded squads, read-only reviewers, and SHA-256 audited reports.
+- [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator) ([docs](https://paragon-ux.github.io/Agy-Orchestrator/)): `/orchestrate`: model-aware subagent delegation for multi-step coding, porting, and refactoring.
+
 ## License
 
 MIT License. Copyright (c) 2026 paragon-ux.
