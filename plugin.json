@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-context-saver",
   "displayName": "Agy-Context-Saver",
-  "version": "2.3.0",
-  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall.",
+  "version": "2.3.1",
+  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall. Standalone, and compatible with Agy-Squad and Agy-Orchestrator.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "paragon-ux",
