@@ -49,7 +49,7 @@ Setup touches your Antigravity profile, so here is the full list:
 - Removes its own retired MCP entries from `mcp_config.json` and leaves other servers alone.
 - Reads Antigravity's conversation logs in place. It opens Antigravity's SQLite files read-only, and only for details the logs do not contain.
 
-Run `agy-context status` to check what is installed. Run `agy plugin disable agy-context-saver` to pause the hook. Run `agy-context uninstall` to remove everything above, or `agy-context uninstall --restore-backups` to also restore your previous `hooks.json`.
+Run `agy-context status` to check what is installed. Run `agy plugin disable agy-context-saver` to pause the hook. Run `agy-context uninstall` to remove the plugin link, the hook, and the shims. It leaves other plugins' hooks, third-party MCP servers, and any `rtk` you installed yourself alone. Add `--restore-backups` to also restore your previous `hooks.json`.
 
 ## Core ACS
 
