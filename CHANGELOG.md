@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Reorganized the README so the first screen covers what changes after install, what you type (nothing new; the model runs `agy-context transcript`), the quickstart, and how to pause or uninstall.
+- Added a README section listing everything setup changes on your machine and what uninstall leaves untouched.
+- Kept the two-module overview (`Core ACS` for execution control and doom-loop prevention, and `ACS-Transcript` for cross-session JSONL search, filtering, and `jq` analysis), restored `read` in the 8-command `ACS-Transcript` reference table, kept the Guarded Native SQLite fallback details, restored grouped Documentation links, and kept the comparison column in the matched 214-step benchmark table (with its single-run scope and bytes-not-tokens note).
+- Noted the Antigravity CLI version the maintainer environment runs in the installation prerequisites.
+- Ignored the local `wt/` worktree folder in Git.
+
 ## [2.3.1] - 2026-12-21
 
 ### Changed

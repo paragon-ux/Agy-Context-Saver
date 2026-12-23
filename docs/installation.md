@@ -7,7 +7,7 @@
 ## Prerequisites
 
 - **Node.js**: Version 22.0.0 or later (`>=22` required; tested on Node 22 and 24 across Windows, macOS, and Linux).
-- **Google Antigravity**: Antigravity 2.0+ (Windows, macOS, or Linux).
+- **Google Antigravity**: Antigravity 2.0+ (Windows, macOS, or Linux). The maintainer environment is `agy` 1.6.1 on Linux (WSL2).
 - **RTK (`>= 1.1.0`)**: Either pre-installed on `PATH` (`brew install rtk`, `cargo install --locked rtk`, or the official install script) or automatically downloaded into `bin/` during `agy-context setup` and verified against pinned `rtk v1.1.0` SHA-256 release checksums (on Windows ARM64, install `rtk` manually or pass `--allow-degraded`; see [RTK Support Matrix](RTK-SUPPORT-MATRIX.md)).
 - **Optional `jq` (`1.7` or `1.8`, for `agy-context transcript analyze` only)**: Must live in a trusted system path (`/usr/bin/jq`, `/usr/local/bin/jq`, `/opt/homebrew/bin/jq`, or `/opt/local/bin/jq` with non-group/world-writable ancestor directories on POSIX; `%ProgramFiles%\jq\jq.exe` or `%ProgramFiles%\jq.exe` on Windows; user `PATH` shims are ignored; see [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze)).
 
