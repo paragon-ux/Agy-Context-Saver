@@ -67,11 +67,11 @@ Setup touches your Antigravity profile, so here is the full list:
 - Sets `suppress_hook_warning = true` in RTK's own config. It does not change your global Git settings.
 - Removes its own retired MCP entries from `mcp_config.json` and leaves other servers alone.
 
-The transcript CLI reads Antigravity's conversation logs in place. It opens Antigravity's SQLite files read-only, and only for details the logs do not contain.
+The transcript CLI reads Antigravity's conversation logs in place. When those logs lack a detail, the model may query Antigravity's SQLite files read-only through Core ACS.
 
 ## How it works
 
-The hook runs before each tool call. It does not replace Antigravity's shell, file, or task tools.
+Agy-Context-Saver ships two modules in one package: **Core ACS** (the hook, `agy-context`, and RTK) and **ACS-Transcript** (`agy-context transcript`). Core ACS runs before each tool call and does not replace Antigravity's shell, file, or task tools.
 
 ![Default Antigravity session vs. Antigravity with Agy-Context-Saver](docs/assets/default-vs-context-saver.svg)
 
@@ -91,20 +91,38 @@ Choose the detail level:
 - `--level 2` (default): dialogue, cleaned system messages, checkpoints, errors, and compact tool summaries.
 - `--level 3`: full recorded tool arguments and outputs.
 
-Add `--include-thinking` to include recorded reasoning. Add `--redact --redact-paths` before sharing to scrub detected secrets and local paths, and review the file before you send it.
+Add `--include-thinking` to include recorded reasoning. Add `--redact --redact-paths` before sharing to scrub detected secrets and local paths, and review the file before you send it. Exports come from Antigravity's recorded JSONL logs rather than a native database dump.
 
 ```bash
 # Inside Antigravity chat (pass a conversation ID in a standalone terminal)
 agy-context transcript export current --user-export --level 2 --redact --redact-paths
 ```
 
-## Transcript CLI
+## ACS-Transcript
 
 Antigravity stores conversation history as raw JSON Lines files with no built-in search. `agy-context transcript` reads those logs in place and keeps every default response under 9.2 KB, so output does not spill into files.
 
 ![Native Antigravity logs vs. agy-context Transcript CLI](docs/assets/transcript-cli-vs-native.svg)
 
-The subcommands are `list`, `health`, `query`, `step`, `analyze`, `export`, and `access`. The model picks the right one. The [CLI and hook reference](https://paragon-ux.github.io/Agy-Context-Saver/tools/) documents every flag, and the [governance guide](https://paragon-ux.github.io/Agy-Context-Saver/governance/) covers the read-only SQLite fallback.
+The model picks the right subcommand automatically. You do not have to memorize these commands; the table below is for reference.
+
+| Command | What it does |
+| :--- | :--- |
+| `list` | Finds recent sessions by text or ID prefix and traces child subagent or `/swarm` teams. |
+| `health` | Summarizes turn counts, errors, silent or masked shell failures, and background tasks. |
+| `query` | Searches conversation text and tool calls, pointing to exact matching lines. |
+| `step` | Pulls full pre-compaction commands, individual tool calls (`494#7`), outputs, or targeted line slices. |
+| `analyze` | Runs bounded local `jq` filters for structured counts and cross-step joins. |
+| `export` | Writes readable local Markdown snapshots or redacted summary indexes. |
+| `access` | Controls which transcripts child subagents and `/swarm` workers can read (`open`, `allowlist`, `self-only`, or `deny`). |
+
+ACS-Transcript stays isolated from the hook code so it can work on its own and move to a standalone package later. When Core ACS is also active inside Antigravity, the hook automatically fills in the current conversation ID and enforces the policies set with `access`. The [CLI and hook reference](https://paragon-ux.github.io/Agy-Context-Saver/tools/) documents every flag.
+
+### Guarded Native SQLite fallback
+
+Most search, recall, and audit tasks read Antigravity's JSONL logs directly, keeping ACS-Transcript decoupled from Antigravity's changing internal database schema. A few host-internal details only exist in Antigravity's SQLite files (`conversations/<id>.db` and `conversation_summaries.db`), including API errors such as HTTP 429 quota limits, post-hook rewritten effective tool arguments, pre-fork history, and database-only metadata.
+
+Rather than reverse-engineering that schema inside ACS-Transcript or blocking those lookups completely, Core ACS enforces **Guarded Native** access. Verified top-level sessions (and child workers authorized by their parent) can run strictly read-only `python3` (`sqlite3.connect("file:...?mode=ro", uri=True)`) or `sqlite3 -readonly` queries when JSONL logs lack the required detail. The hook denies mutations, bulk copies, non-read-only opens, and restricted child sessions. See the [governance guide](https://paragon-ux.github.io/Agy-Context-Saver/governance/) for the full boundary.
 
 ### Benchmark
 
@@ -112,11 +130,11 @@ We audited one 214-step conversation (about 1.4 MB of raw log) with the same Ant
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](docs/assets/transcript-cli-benchmark.svg)
 
-| | Native | Transcript CLI |
-| :--- | :--- | :--- |
-| Wall time | 332 s | 47 s |
-| Turns | 47 | 7 |
-| Delivered output | 372.9 KB | 131.3 KB |
+| Metric | Native | Transcript CLI | Difference |
+| :--- | :--- | :--- | :--- |
+| Wall time | 332 s | 47 s | 7.06x faster (-86%) |
+| Turns | 47 | 7 | 85% fewer turns |
+| Delivered output | 372.9 KB | 131.3 KB | 65% less output |
 
 Delivered output is measured in bytes, not model tokens, and results vary by task and model. The [full benchmark](https://paragon-ux.github.io/Agy-Context-Saver/transcript-cli/) covers all nine iterations and the output budgets.
 

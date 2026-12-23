@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reorganized the README so the first screen covers what changes after install, what you type (nothing new; the model runs `agy-context transcript`), the quickstart, and how to pause or uninstall.
 - Added a README section listing everything setup changes on your machine and what uninstall leaves untouched.
-- Shortened the README sections on how the hook works, conversation export, and the transcript CLI, moving the matched 214-step benchmark table below them with its single-run scope.
+- Kept the two-module overview (`Core ACS` and `ACS-Transcript`), the 7-command `ACS-Transcript` reference table, the Guarded Native SQLite fallback details, and the comparison column in the matched 214-step benchmark table (with its single-run scope and bytes-not-tokens note).
 - Noted the Antigravity CLI version the maintainer environment runs in the installation prerequisites.
 - Ignored the local `wt/` worktree folder in Git.
 
