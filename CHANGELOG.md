@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Rewrote the top of the README to say what changes after setup and that the model, not you, runs the transcript commands.
-- Added a README section that lists everything setup changes on your machine, with the commands to check, pause, and uninstall.
-- Said in the README that the 7.06x transcript benchmark is one 214-step session.
+- Reorganized the README so the first screen covers what changes after install, what you type (nothing new; the model runs `agy-context transcript`), the quickstart, and how to pause or uninstall.
+- Added a README section listing everything setup changes on your machine and what uninstall leaves untouched.
+- Shortened the README sections on how the hook works, conversation export, and the transcript CLI, moving the matched 214-step benchmark table below them with its single-run scope.
 - Noted the Antigravity CLI version the maintainer environment runs in the installation prerequisites.
 - Ignored the local `wt/` worktree folder in Git.
 
