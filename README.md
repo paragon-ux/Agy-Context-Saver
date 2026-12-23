@@ -21,7 +21,7 @@ After setup you chat as usual. A hook trims noisy command output and keeps large
 Agy-Context-Saver keeps Google Antigravity sessions focused and fast on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). It ships two independent modules in one package:
 
 - **Core ACS** (`agy-context` + hook + `RTK`, a CLI output compressor): Live-session context protection that trims noisy terminal output, keeps large file reads bounded, guards configuration and database files, and stops background-task polling loops.
-- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched live audit, it ran 7.06x faster with 85% fewer turns and 65% less delivered context than reading raw logs, while keeping exact earlier commands and outputs recoverable after `/compact`.
+- **ACS-Transcript** (`agy-context transcript`): A local CLI for searching, auditing, and exporting Antigravity conversation logs. In a matched live audit of one 214-step session, it ran 7.06x faster with 85% fewer turns and 65% less delivered context than reading raw logs, while keeping exact earlier commands and outputs recoverable after `/compact`.
 
 ## Quickstart
 
@@ -38,6 +38,18 @@ npx --package=agy-context-saver agy-context status
 ```
 
 Reload Antigravity Desktop IDE or start a new session after setup or uninstall so the hook reloads cleanly. Disabling the plugin in Antigravity Customizations (or running `agy plugin disable agy-context-saver`) pauses the live-session hook while leaving `agy-context transcript` working from your terminal. For PATH setup, local checkouts, v1.x upgrades, and uninstallation, see the [Installation and setup guide](https://paragon-ux.github.io/Agy-Context-Saver/installation/).
+
+## What setup changes on your machine
+
+Setup touches your Antigravity profile, so here is the full list:
+
+- Registers one global `PreToolUse` hook named `agy-context-saver` in `~/.gemini/config/hooks.json`. It applies to your sessions, subagents, and `/swarm` workers.
+- Installs `agy-context` and `agy-context-saver` command shims in `~/.gemini/antigravity/bin/`.
+- Uses RTK 1.1.0 or newer. It reuses a compatible `rtk` already on your `PATH`, and only downloads a SHA-256-verified copy when none is found.
+- Removes its own retired MCP entries from `mcp_config.json` and leaves other servers alone.
+- Reads Antigravity's conversation logs in place. It opens Antigravity's SQLite files read-only, and only for details the logs do not contain.
+
+Run `agy-context status` to check what is installed. Run `agy plugin disable agy-context-saver` to pause the hook. Run `agy-context uninstall` to remove everything above, or `agy-context uninstall --restore-backups` to also restore your previous `hooks.json`.
 
 ## Core ACS
 

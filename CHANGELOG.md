@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Rewrote the top of the README to say what changes after setup and that the model, not you, runs the transcript commands.
+- Added a README section that lists everything setup changes on your machine, with the commands to check, pause, and uninstall.
+- Said in the README that the 7.06x transcript benchmark is one 214-step session.
 - Noted the Antigravity CLI version the maintainer environment runs in the installation prerequisites.
 - Ignored the local `wt/` worktree folder in Git.
 
