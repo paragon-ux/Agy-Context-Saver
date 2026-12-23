@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Rewrote the top of the README to say what changes after setup and that the model, not you, runs the transcript commands.
+- Noted the Antigravity CLI version the maintainer environment runs in the installation prerequisites.
+- Ignored the local `wt/` worktree folder in Git.
+
 ## [2.3.1] - 2026-12-21
 
 ### Changed

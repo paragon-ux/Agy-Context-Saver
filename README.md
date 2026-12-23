@@ -14,6 +14,10 @@
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql"><img src="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql/badge.svg" alt="CodeQL"></a>
 </p>
 
+Antigravity keeps your full conversation on disk, but after `/compact` the model can no longer see most of it, and long build and test logs fill the context window long before that. Agy-Context-Saver covers both.
+
+After setup you chat as usual. A hook trims noisy command output and keeps large file reads bounded. When you ask for something from earlier, such as "what command did I run before compaction?" or "export this conversation as Markdown", the model looks it up with `agy-context transcript`. You do not need to learn the transcript commands. They are written for the model, and the table below is for reference.
+
 Agy-Context-Saver keeps Google Antigravity sessions focused and fast on Linux, macOS, and Windows (Node.js 22 or newer, zero external npm dependencies). It ships two independent modules in one package:
 
 - **Core ACS** (`agy-context` + hook + `RTK`, a CLI output compressor): Live-session context protection that trims noisy terminal output, keeps large file reads bounded, guards configuration and database files, and stops background-task polling loops.
