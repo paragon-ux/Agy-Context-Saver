@@ -12,29 +12,31 @@ Core ACS routes noisy test, build, lint, container, and git sync commands throug
 
 ### Bounded file reads and workspace search
 
-Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace paths while staying blocked on internal `.system_generated/` and runtime state directories. Ordinary workspace files up to 800 lines and 45 KiB (plus safe media files and Antigravity rules or skills) read in a single call. Larger files require explicit line ranges up to 800 lines so one stray read cannot consume a large share of the context window.
+Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace paths while staying blocked on internal `.system_generated/` and runtime state directories. Ordinary workspace files up to `800` lines and `45 KiB` (plus safe media files and Antigravity rules or skills) read in a single call. Larger files require explicit line ranges up to `800` lines, and `read_many_files` is denied so one call cannot dump multiple large files into context. Own step spillovers and `COMPLETED` task logs follow the same `800`-line / `45 KiB` read bounds, while `RUNNING` task logs stay blocked until the task finishes.
 
 ### Background-task and subagent timer pacing
 
 When a background command or subagent is already running, Core ACS stops repeated polling loops so Antigravity's reactive wakeup can resume automatically once work finishes:
 
-- Background task polling follows a per-task exponential backoff ladder (`0 s` to `600 s`), while conditioned stall watchdogs auto-clamp to the required floor instead of dropping monitoring.
-- Direct subagents allow a single Check #1 expected-completion timer (`DurationSeconds >= 30`, bound to a strict non-self subagent conversation UUID in `TimerCondition`) with zero polling violations. Repeat checks on the same subagent step onto `180 s -> 450 s -> 600 s` backoff.
-- One-shot `schedule` timers inside `/swarm` sessions stay blocked so swarm boards rely on reactive notifications.
+- Background task polling follows a per-task exponential backoff ladder (`0 s` to `600 s`). Conditioned task stall watchdogs (`TimerCondition="<convId>/task-X"`) auto-clamp values from `15 s` up to the required floor (`30 s -> 75 s -> 188 s -> 469 s -> 600 s`); unconditioned task timers or durations under `15 s` are hard-denied.
+- Direct subagents allow one initial expected-completion timer (`DurationSeconds >= 30`, bound to a strict non-self subagent conversation UUID in `TimerCondition`) with zero polling violations. Repeat checks on the same subagent auto-clamp values from `30 s` up to the required floor (`180 s -> 450 s -> 600 s`), while durations under `30 s` or invalid `TimerCondition` values are hard-denied.
+- One-shot `schedule` timers that poll `/swarm` boards or workers (or `TimerCondition="any"` poll loops) stay blocked so swarm boards rely on reactive notifications. Conditioned `task-*` watchdogs and remote CI timers remain allowed inside `/swarm`.
 
-## How the agent learns ACS without prompt bloat
+## How the agent loads guidance without prompt bloat
 
-Core ACS separates always-loaded rules from deep reference material so every prompt stays small:
+Agy-Context-Saver splits always-loaded rules from deep reference material across a shared agent knowledge layer so routine turns stay small:
 
 - `rules/AGENTS.md` (`3.4 KB`) stays always loaded with core execution bounds, batching discipline, and transcript routing cues.
-- The bundled `context-governance` skill splits deeper operational references into 10 compact topic pages under `skills/context-governance/references/` (each under 5 KiB, between 2.9 KiB and 4.3 KiB). Antigravity opens only the specific page needed for tasks such as transcript exports, access policies, watchdogs, or RTK troubleshooting.
-- An automated offline legibility gate in `tests/test-transcript-architecture.mjs` and an opt-in live legibility probe verify that agents can still locate exact rules quickly after splitting the reference files.
+- The bundled `context-governance` skill splits deeper operational references into 10 compact topic pages under `skills/context-governance/references/` (each under `5 KiB`): 4 pages cover Core ACS (timers, RTK and lifecycle, file and config guards, and access policies) and 6 pages cover ACS-Transcript workflows. Antigravity opens only the specific page needed for a task.
+- An automated offline legibility check and an opt-in live legibility probe verify that agents locate exact rules accurately across the split pages.
 
 ## Safety boundaries and child access controls
 
-### Protected configuration and state files
+Core ACS is an application-layer guardrail designed to keep sessions lean and stop accidental tool misuse, not an OS sandbox or security boundary for untrusted code. See [SECURITY.md](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/SECURITY.md) for the full threat model and trust boundaries.
 
-Core ACS blocks accidental edits to `~/.gemini/config/hooks.json`, backup files, plugin files, conversation databases, and hook state. Restricted child sessions are also blocked from running mutating `agy-context` lifecycle commands or editing governance files mid-run.
+### Protected configuration, state, and benchmark files
+
+Core ACS hard-denies edits to `~/.gemini/config/hooks.json`, backup files, plugin files, conversation databases, and hook state. Non-destructive edits to `~/.gemini/config/{config,mcp_config}.json` (or `~/.gemini/antigravity/{config,mcp_config}.json`) prompt for confirmation (`force_ask`) in unrestricted top-level sessions, while all child sessions are hard-denied from editing those config files, running `--user-export`, or running mutating `agy-context` lifecycle commands. Edits to benchmark or evaluation directories (`benchmarks/`, `evaluation/`, `evaluators/`, `scoring/`, `ground_truth/`, `prompt_templates/`) also prompt for confirmation unless opted out with `AGY_DISABLE_BENCHMARK_GUARD=1`.
 
 ### Parent-controlled child transcript access
 

@@ -1,14 +1,14 @@
 # ACS-Transcript
 
-ACS-Transcript (`agy-context transcript`) searches, audits, and exports Google Antigravity conversation logs without flooding model context. It lives behind a dedicated module boundary (`lib/transcript-core.mjs`) separate from Core ACS's hook code so it stays portable and zero-dependency.
+ACS-Transcript (`agy-context transcript`) searches, audits, and exports Google Antigravity conversation logs without flooding model context. It lives behind a dedicated module boundary (`lib/transcript-core.mjs`) separate from Core ACS's hook code so its core query and export commands stay portable and zero-dependency. Six of the 10 bundled local `context-governance` agent wiki pages cover ACS-Transcript workflows so the agent loads only the specific reference it needs on demand.
 
 ![Native Antigravity logs vs. agy-context Transcript CLI](../assets/transcript-cli-vs-native.svg)
 
 ## What ACS-Transcript reads and why it stays fast
 
-Google Antigravity writes conversation history as raw JSON Lines files (`transcript.jsonl` and `transcript_full.jsonl`) across Desktop, IDE, and CLI brain directories. Reading those files directly means hunting for session IDs across folders and hitting Antigravity's ~10 KB terminal spillover cutoff.
+Google Antigravity writes conversation history as raw JSON Lines files (`transcript.jsonl` and `transcript_full.jsonl`) across Desktop, IDE, and CLI brain directories (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-ide/brain`, and `~/.gemini/antigravity-cli/brain`). Reading those files directly means hunting for session IDs across folders and hitting Antigravity's ~10 KB terminal spillover cutoff.
 
-ACS-Transcript reads those JSONL files in place and keeps every default inline response under `9.2 KB`, returning exact step numbers, line numbers, and resume cursors when output is clamped. When a session stores chunked logs under `logs/chunks/` without a consolidated JSONL file, `export --user-export` (including `--parent` exports) falls back to `logs/chunks/` automatically; `list` and the other search commands read consolidated JSONL files only.
+ACS-Transcript reads those JSONL files in place and keeps every default inline response under `9.2 KB`, returning exact step numbers, line numbers, and resume cursors when output is clamped. When a session stores chunked logs under `logs/chunks/` without a consolidated JSONL file, `export --user-export` (on explicit conversation IDs or `--parent` exports) falls back to `logs/chunks/` automatically; `list` and the other search commands read consolidated JSONL files only.
 
 ## Chat usage vs. standalone terminal
 
@@ -16,9 +16,9 @@ Inside Antigravity chat, you do not need to memorize flags. Ask naturally for ea
 
 Outside chat in any terminal (Node.js 22+):
 
-- **Zero-dependency standalone commands (`read`, `list`, `health`, `query`, `step`, `export`):** Run directly with no external binaries. When running `export --user-export` outside chat, pass an explicit conversation ID instead of `current` if multiple sessions are recent; standalone exports may also write to an existing custom output directory instead of `~/.gemini/transcripts`.
-- **Child access governance (`access`):** Controls which transcripts child subagents and `/swarm` workers can read during live sessions. Standalone mutations fail closed if a parent restriction is already active.
-- **Structured `jq` analysis (`analyze`, in-session only):** Runs only inside an authorized Antigravity session with a single-use `PreToolUse` capability grant and an optional trusted system `jq` `1.7` or `1.8` binary located in a fixed system directory (user `PATH` shims are ignored).
+- **Zero-dependency standalone commands (`read`, `list`, `health`, `query`, `step`, `export`):** Run directly with no external binaries. Outside chat, `current` fails closed if multiple sessions were active within the last 5 minutes (pass an explicit conversation ID instead) and cannot discover chunk-only sessions. Standalone `export --user-export` may also write to an existing custom output directory instead of `~/.gemini/transcripts`.
+- **Child access governance (`access`):** Controls which transcripts child subagents and `/swarm` workers can read during live sessions. Standalone mutations fail closed if a parent CLI policy or an active launch-restricted child session is present.
+- **Structured `jq` analysis (`analyze`, in-session only):** Runs only inside an authorized Antigravity session with a single-use `PreToolUse` capability grant and a trusted system `jq` `1.7` or `1.8` binary in a fixed system directory (required for `analyze`, optional for the other commands; user `PATH` shims are ignored).
 
 ## All 8 commands at a glance
 
@@ -29,8 +29,8 @@ Outside chat in any terminal (Node.js 22+):
 | `health` | Chat & terminal | Summarizes step ranges, active and cumulative token usage, last model, elapsed and idle timing, `auto` vs. `manual /compact` compactions, errors, masked exit-0 failures, background tasks, and compact `--parent` cohort rollups. |
 | `query` | Chat & terminal | Searches conversation text and tool calls across compact and full logs, returning matching `[L#]` line numbers, preceding tool pointers, and compaction labels. |
 | `step` | Chat & terminal | Pulls full pre-compaction commands, individual tool calls (`494#7`), outputs, or targeted line slices (`--line-start` / `--line-end`). |
-| `analyze` | In-session only | Runs bounded local `jq` filters (trusted system `jq` `1.7` or `1.8`) for cross-step counts and joins; auto-clamps top-level JSON arrays at `9.2 KB` up to a `64 KiB` raw `jq` stdout fail-closed ceiling. |
-| `export` | Chat & terminal | Writes readable Markdown snapshots (`--user-export`, with `logs/chunks/` fallback) or sanitized summary indexes (`--sanitized`). |
+| `analyze` | In-session only | Runs bounded local `jq` filters (requires trusted system `jq` `1.7` or `1.8`) for cross-step counts and joins; auto-clamps top-level JSON arrays at `9.2 KB` up to a `64 KiB` raw `jq` stdout fail-closed ceiling, while non-arrays and arrays whose first item exceeds `9.2 KB` fail closed. |
+| `export` | Chat & terminal | Writes readable Markdown snapshots (`--user-export`, with `logs/chunks/` fallback on explicit IDs or `--parent`) or sanitized summary indexes (`--sanitized`). |
 | `access` | Live governance | Sets child transcript visibility (`open`, `allowlist`, `self-only`, or `deny`) for subagents and `/swarm` workers. |
 
 ## Export a conversation
