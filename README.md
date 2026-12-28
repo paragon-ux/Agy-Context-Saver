@@ -4,7 +4,7 @@
 
 <h1 align="center">Agy-Context-Saver</h1>
 
-<p align="center"><strong>Keep sessions lean. Recall any turn after compaction.</strong></p>
+<p align="center"><strong>Stop leaking your context window. Recall any turn after compaction.</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/agy-context-saver"><img src="https://img.shields.io/npm/v/agy-context-saver.svg" alt="npm version"></a>
@@ -14,19 +14,47 @@
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql"><img src="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql/badge.svg" alt="CodeQL"></a>
 </p>
 
-Agy-Context-Saver keeps Google Antigravity sessions lean on Linux, macOS, and Windows (zero npm dependencies). One install ships two modules:
+Long Google Antigravity sessions compact early because four leaks compound across turns: verbose build and test output, full-file reads on large files, status-polling doomloops during waits, and raw megabyte log dumps when checking prior turns. Every extra turn re-sends the full accumulated context window; every oversized tool output stays in context for every turn after it.
 
-- **Core ACS:** Compresses noisy build, test, lint, and git sync output via [RTK](https://github.com/rtk-ai/rtk), bounds large file reads, paces task and subagent polling loops (allowing one initial check-in timer for direct subagents), and guards config files.
-- **ACS-Transcript:** Searches Antigravity JSONL logs in place, reports token, timing, and auto vs. manual compaction health, and exports readable Markdown snapshots.
+**Agy-Context-Saver** plugs all four leaks on Linux, macOS, and Windows (zero external npm dependencies) via two modules installed together: **Core ACS** (live guardrails + [RTK](https://github.com/rtk-ai/rtk)) and **ACS-Transcript** (bounded log search, telemetry, and zero-context Markdown exports).
 
-## What you type
+## What you get over native Antigravity
 
-Nothing new. Chat and run coding, test, and build prompts normally while Core ACS guards tool calls in the background. Ask for past work, such as "what command did I run before compaction?" or "export this conversation as Markdown", and the model runs `agy-context transcript` automatically. You can also run the 6 standalone query, health, and export commands directly in a terminal.
+Matched 5-workload ABBA benchmark (routine coding + four transcript tasks; 5 ACS vs. 5 plugin-isolated native runs on the same Antigravity reasoning model, `5/5` blind-oracle pass on both):
 
-## What your agent sees
+| Metric | Native Antigravity | With Agy-Context-Saver | Delta |
+| :--- | ---: | ---: | :--- |
+| Non-cache input tokens | `955,819` | `508,700` | **`-46.8%`** (`5/5` wins) |
+| Cache-read tokens (re-sent context) | `13,342,479` | `2,299,601` | **`-82.8%`** (`4/5` wins) |
+| Combined input + cache tokens | `14,298,298` | `2,808,301` | **`-80.4%` (`5.09x` fewer)** |
+| Output tokens | `161,420` | `123,222` | **`-23.7%`** |
+| Tool turns / stdout spillovers | `127` / `54` | `43` / `0` | **`-66.1%` turns, `0` spills** |
+| Agent duration | `955.9 s` | `644.6 s` | **`1.48x` faster** (`-32.6%`) |
 
-- **Core ACS:** `0` MCP tool schemas, always-loaded `rules/AGENTS.md` (`3.4 KB`), and 4 on-demand local `context-governance` wiki pages (`<= 5 KiB` each). Live tool calls receive RTK-compressed output and short corrective hints on oversized reads or polling loops.
-- **ACS-Transcript:** 6 on-demand transcript wiki pages plus bounded inline output (`<= 9.2 KB`) with step indices, matching line numbers, token and compaction summaries, and resume cursors. Exports return only the saved path (`0` exported bytes enter context).
+### Core ACS: live-session savings
+
+- **RTK shell compression (`rtk 1.1.0`):** Cuts verified output bytes **`-60.4%`** (`git status`), **`-95.3%`** (`git pull`), **`-96.0%`** (passing `cargo test`), and **`-68.3%`** (failing `cargo test`, keeping panic diffs and exit `101`); `rg`, `git diff`, `ls`, pipes, and `--json` stay lossless.
+- **No full-file dumps:** Caps direct reads at `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked; larger files use `<= 800`-line slices). On matched routine coding, targeted slicing cut delivered bytes **`-54.0%`** (`32.4 KB` vs. `70.3 KB`) and non-cache input **`-6.6%`** (`43.7k` vs. `46.8k`) net of Turn-1 prompt cost.
+- **No polling doomloops:** Stops status-check loops (which re-send the full context window on every wasted turn) using `0`-turn Pure Yield waits, `30 s -> 600 s` task-watchdog backoff, and one initial `>= 30 s` direct-subagent check-in timer before `180 s -> 450 s -> 600 s` repeat backoff.
+- **Low prompt overhead:** `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for `3,394 B` `rules/AGENTS.md` + skill metadata), plus 10 on-demand local wiki pages (`<= 5 KiB` each) cutting median lookup bytes **`-53.9%`** (8/8 live probe).
+
+### ACS-Transcript: post-compaction recall
+
+- **4 matched transcript workloads:** **`-81.9%`** combined input + cache (`5.54x` fewer tokens), **`-48.8%`** non-cache input, **`-84.2%`** cache reads, **`-71.5%`** turns, **`0` vs. `54`** spills, **`1.59x`** faster.
+- **214-step audit (Iteration 9 vs. native):** **`7.06x` faster** (`47 s` vs. `332 s`), **`-85%` turns** (`7` vs. `47`), **`-65%` output** (`131.3 KB` vs. `372.9 KB`), **`0` vs. `25`** spills, **`74.4k` peak context** (`74.4k` input / `268.2k` cache-read / `26.7k` output; `-63%` peak and `-82%` combined tokens vs. Iteration 1).
+
+![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
+
+*Scope: 5-workload ABBA runs ran headless (`N=1`/pair; routine-coding single-trial cache reads were `+19.1%` over `8` vs. `4` turns while cutting bytes `-54.0%` and input `-6.6%`). Iteration 9 is a single run (prior three-run median `78 s`, `191.5 KB`). Full data: [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/).*
+
+## What you type & what your agent sees
+
+**What you type:** Nothing new. Chat and run builds/tests normally while Core ACS guards tool calls. Ask for prior work ("what command did I run before compaction?", "export this conversation as Markdown") and the model runs `agy-context transcript`, or run the 6 standalone commands directly in a terminal.
+
+**What your agent sees:**
+
+- **Core ACS:** `rules/AGENTS.md` (`3.4 KB`), 4 on-demand Core ACS wiki pages, RTK-compressed runner output, and short corrective hints on oversized reads or polling loops.
+- **ACS-Transcript:** 6 on-demand transcript wiki pages and bounded inline output (`<= 9.2 KB`) with step/line pointers, token/compaction `health` telemetry, and resume cursors instead of raw JSONL; exports return only the saved path (`0` exported bytes in context).
 
 ## Quickstart
 
@@ -45,38 +73,23 @@ Full file audit: [What setup changes on your machine](https://paragon-ux.github.
 # Pause live hook (standalone transcript commands stay active)
 agy plugin disable agy-context-saver
 
-# Remove hooks, shims, and registration (add --restore-backups to restore prior hooks and MCP entries)
+# Remove hooks, shims, and registration (add --restore-backups to restore prior hooks/MCP entries)
 npx --package=agy-context-saver agy-context uninstall
 ```
 
-Other plugins' hooks, third-party MCP servers, and user-installed RTK stay untouched. Reload Antigravity after uninstalling.
-
-## Measured context savings
-
-- **Core ACS:** `0` idle MCP schemas (`3,394 B` rules, down from `5,661 B`), **`-53.9%`** median agent-wiki bytes loaded per lookup (8/8 live A/B probe), **`-60.4%` to `-96.0%`** output reduction on verified `rtk 1.1.0` `git status`, `git pull`, and `cargo test` runs (preserving failures and exit codes), plus `800`-line / `45 KiB` read caps and `0`-turn Pure Yield waits.
-- **ACS-Transcript** (single matched 214-step audit; earlier iteration three-run median `78 s`, `191.5 KB`):
-
-![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
-
-| Metric | Native Antigravity | With ACS-Transcript |
-| :--- | ---: | ---: |
-| Wall time | 332 s | 47 s (7.06x faster) |
-| Model turns | 47 | 7 (85% fewer) |
-| Delivered output | 372.9 KB | 131.3 KB (65% less, 25 -> 0 spills) |
-
-Delivered bytes are not token counts; results vary by task and model. Full metrics: [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/).
+Other plugins' hooks, third-party MCP servers, and pre-existing user RTK stay untouched. Reload Antigravity after uninstalling.
 
 ## Full Documentation
 
-- [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/): Consolidated Core ACS and ACS-Transcript measurements, ceilings, and methodology.
-- [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): Live session protection, RTK compression, file bounds, timers, and child access controls.
-- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): All 8 commands, chat vs. terminal modes, token/compaction telemetry, and Markdown exports.
-- [Installation and setup](https://paragon-ux.github.io/Agy-Context-Saver/installation/): Prerequisites, every file setup modifies, PATH setup, and rollback.
-- [Documentation index](https://paragon-ux.github.io/Agy-Context-Saver/): Architecture, RTK support matrix, complete CLI reference, publishing, and roadmap.
+- [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/): Paired token/cache tables, RTK 1.1.0 runs, ceilings, and methodology.
+- [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): Live protection, RTK routing, file bounds, timers, and child access controls.
+- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): All 8 commands, chat vs. terminal modes, token/compaction telemetry, and exports.
+- [Installation and setup](https://paragon-ux.github.io/Agy-Context-Saver/installation/): Prerequisites, every path setup modifies, PATH setup, and rollback.
+- [Documentation index](https://paragon-ux.github.io/Agy-Context-Saver/): Architecture, RTK support matrix, full CLI reference, publishing, and roadmap.
 
 ## Related projects
 
-Standalone Antigravity plugins that work alone or together: [Agy-Squad](https://github.com/paragon-ux/Agy-Squad) ([docs](https://paragon-ux.github.io/Agy-Squad/)) for `/swarm` multi-agent teams and [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator) ([docs](https://paragon-ux.github.io/Agy-Orchestrator/)) for `/orchestrate` model-aware delegation.
+Standalone plugins that work alone or together: [Agy-Squad](https://github.com/paragon-ux/Agy-Squad) ([docs](https://paragon-ux.github.io/Agy-Squad/)) for `/swarm` teams and [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator) ([docs](https://paragon-ux.github.io/Agy-Orchestrator/)) for `/orchestrate` delegation.
 
 ## License
 

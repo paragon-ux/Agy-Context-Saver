@@ -6,14 +6,14 @@ Core ACS (`agy-context` + hook + RTK) protects active Google Antigravity session
 
 ## Measured savings and enforced ceilings
 
-| Core ACS layer | Measured result or enforced ceiling |
+| Core ACS layer | Measured result or ceiling vs. native Antigravity |
 | :--- | :--- |
-| Idle prompt overhead | `0` MCP tool schemas; `3,394 B` `rules/AGENTS.md` (down from `5,661 B`) + `475 B` skill frontmatter |
-| On-demand agent wiki | **`-53.9%`** median wiki bytes loaded per lookup across 8/8 live scenarios (`31.1 KiB` split into 10 pages `<= 5 KiB`) |
-| Selective RTK compression (`rtk 1.1.0`) | **`-60.4%`** (`git status`), **`-95.3%`** (`git pull`), **`-96.0%`** (`cargo test` pass), **`-68.3%`** (`cargo test` fail, preserving panic diff and exit `101`); `rg` untouched |
-| File read & polling ceilings | Single reads capped at `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked); `0`-turn Pure Yield waits + `30 s -> 600 s` / `180 s -> 600 s` backoff |
+| Matched 5-workload suite (with ACS-Transcript) | **`-46.8%`** non-cache input, **`-82.8%`** cache reads, **`-80.4%`** combined (`5.09x` fewer), **`0` vs. `54`** spills |
+| Idle prompt & agent wiki | `0` MCP schemas (`3,394 B` rules, `+1,228` Turn-1 input tokens); **`-53.9%`** median lookup bytes across 10 pages (`<= 5 KiB`) |
+| RTK compression (`rtk 1.1.0`) | **`-60.4%`** (`git status`), **`-95.3%`** (`git pull`), **`-96.0%`** (`cargo test` pass), **`-68.3%`** (fail, keeping diff/exit `101`); `rg` untouched |
+| File bounds & polling prevention | `<= 800` lines / `<= 45 KiB` cap (`read_many_files` blocked; `-54.0%` bytes, `-6.6%` input on matched coding); `0`-turn Pure Yield + backoff |
 
-See [Context savings and benchmarks](../context-savings.md) for the full dataset, caveats, and open end-to-end benchmarks.
+See [Context savings and benchmarks](../context-savings.md) for per-workload tables, trade-offs, and methodology.
 
 ## What Core ACS protects during a session
 
