@@ -10,7 +10,7 @@ agy-context transcript query [<pattern>] [<id>] [--id <conv>] [--query <regex>] 
 
 | Alias | Default Mapping | Default Step Cap (Inline / Deep) |
 | --- | --- | --- |
-| `grep`, `search`, `find` | `query` with `--include-tools` enabled | `100` inline / `500` deep |
+| `grep`, `search`, `find` | `query` with `--include-tools` enabled (does not enable `--summary`) | `25` inline (`100` with `--summary`) / `500` with piped `--full` or `--full --out` |
 | `tools` | `query --roles assistant --field tool_args --include-tools` | `500` inline / `2,000` piped `--full` or `--out` |
 | `outline`, `summary` | `query --summary --include-tools` | `500` inline / `2,000` piped `--full` or `--out` |
 
@@ -42,8 +42,8 @@ agy-context transcript query [<pattern>] [<id>] [--id <conv>] [--query <regex>] 
 
 ## Limits and Gotchas
 
-* Inline output (including inline `--max-chars` and direct TTY `--full`) caps at `9,200` bytes; `--summary` defaults to `100` steps.
-* `--out <path>` alone raises the byte ceiling to `512 KB` while keeping `100` default steps unless `--full`, `--limit`, or `--start`/`--end` is passed; piped `--full` or `--full --out` raises defaults to `512 KB` and `500` steps.
+* Inline output (including inline `--max-chars` and direct TTY `--full`) caps at `9,200` bytes; plain `query` (`grep`, `search`, `find`) defaults to `25` steps and `--summary` defaults to `100` steps.
+* `--out <path>` alone raises the byte ceiling to `512 KB` while keeping the `25`-step (or `100`-step `--summary`) default unless `--full`, `--limit`, or `--start`/`--end` is passed; piped `--full` or `--full --out` raises defaults to `512 KB` and `500` steps.
 * `--summary` and `outline` keep lines compact and summarize large file-body tool args unless `--full-args` is also passed.
 * Pass `--` before patterns starting with `-` (for example `query -- "--steps" <id>`).
 * Combine related topic terms into one regex, check returned counts, cursors, duplicate `step_index` collapse notices, and out-of-range diagnostics before assuming completeness.

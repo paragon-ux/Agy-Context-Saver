@@ -278,12 +278,18 @@ try {
     assert.ok(!/[\u2013\u2014]/.test(rawText), `Invariant 9 (${label}): contains prose em/en dash`);
     const proseOnly = stripCodeFencesAndInlineSpans(rawText);
     assert.ok(!proseOnly.includes("$"), `Invariant 9 (${label}): contains raw '$' outside code spans/fences`);
-    let openFence = null, para = [];
+    let openFence = null, para = [], bullet = [];
     const flushPara = () => {
       if (!para.length) return;
       const b = utf8Len(para.join("\n"));
       assert.ok(b <= 600, `Invariant 9 (${label}): prose paragraph is ${b} B (> 600 B cap)`);
       para = [];
+    };
+    const flushBullet = () => {
+      if (!bullet.length) return;
+      const b = utf8Len(bullet.join("\n"));
+      assert.ok(b <= 600, `Invariant 9 (${label}): list item is ${b} B (> 600 B cap)`);
+      bullet = [];
     };
     for (const line of lines) {
       if (openFence) {
@@ -294,19 +300,41 @@ try {
       const openM = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       if (openM && (openM[1][0] !== "`" || !openM[2].includes("`"))) {
         flushPara();
+        flushBullet();
         openFence = { ch: openM[1][0], len: openM[1].length };
         continue;
       }
-      if (!line.trim() || /^#/.test(line) || /^\|/.test(line) || /^---/.test(line)) { flushPara(); continue; }
+      if (!line.trim() || /^#/.test(line) || /^\|/.test(line) || /^---/.test(line)) {
+        flushPara();
+        flushBullet();
+        continue;
+      }
       if (/^ {0,3}(?:[-*+]|\d+\.)\s+/.test(line)) {
         flushPara();
-        assert.ok(utf8Len(line) <= 600, `Invariant 9 (${label}): list item is ${utf8Len(line)} B (> 600 B cap)`);
+        flushBullet();
+        bullet.push(line);
+        continue;
+      }
+      if (bullet.length) {
+        bullet.push(line);
         continue;
       }
       para.push(line);
     }
     flushPara();
+    flushBullet();
   };
+
+  // Self-test wrapped list-item detection (> 600 B across continuation lines must throw)
+  assert.throws(
+    () => assertWikiPageHygiene(
+      path.join(refsRoot, "_synthetic-wrapped.md"),
+      `- ${"a".repeat(380)}\n  ${"b".repeat(380)}\n`,
+      { maxBytes: 5120, maxLines: 150 }
+    ),
+    /list item is \d+ B \(> 600 B cap\)/,
+    "Invariant 9: wrapped list item exceeding 600 B must be rejected"
+  );
 
   assertWikiPageHygiene(skillMdPath, skillMdRaw, { maxBytes: 3200, maxLines: 100 });
   const skillDirectTargets = new Set(extractRelLinks(skillMdPath, skillMdRaw));

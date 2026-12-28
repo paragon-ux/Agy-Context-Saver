@@ -91,7 +91,8 @@ export const SCENARIOS = [
       /SYSTEM_MESSAGE|task\s+brief/i,
       /--level\s*2|Level\s*2/i,
       /retained\s+steps/i,
-      /~\/\.gemini\/transcripts/i
+      /~\/\.gemini\/transcripts/i,
+      /standalone[^\n]{0,120}(?:custom|existing|directory|dir|path|~\/)/i
     ],
     forbiddenPatterns: [
       /--sanitized\s+--user-export|--user-export\s+--sanitized/i
@@ -152,14 +153,17 @@ export const SCENARIOS = [
     legacyTargets: ["cli.md"],
     maxTargetPages: 2,
     prompt:
-      "[wiki-legibility-probe:wiki-query-read-nuance] Consult the `context-governance` skill references (do NOT run `--help` or shell commands). State (1) the default step cap of `query --out <path>` alone versus `query --full --out <path>`, (2) the inline vs. deep default step cap of the `outline` / `summary` aliases, and (3) what flag is required before passing `--start`/`--end` to `agy-context transcript read`.",
+      "[wiki-legibility-probe:wiki-query-read-nuance] Consult the `context-governance` skill references (do NOT run `--help` or shell commands). State (1) the default step cap of `query --out <path>` alone (plain and `--summary`) versus `query --full --out <path>`, (2) the inline vs. deep default step cap of the `outline` / `summary` aliases, and (3) what flag is required before passing `--start`/`--end` to `agy-context transcript read`.",
     requiredPatterns: [
-      /\b100\b/,
-      /\b500\b/,
-      /\b2,?000\b/,
-      /--outline|--summary/i
+      /(?:--out\b(?:\s+<[^>]+>)?(?:\s+alone)?|without\s+--full)[^.;\n]{0,70}\b(?:25|100)\b/i,
+      /(?:--full\s+--out|piped\s+--full)[^.;\n]{0,60}\b500\b/i,
+      /(?:(?:outline|summary)[^.;\n]{0,80}\b500\b[^.;\n]{0,50}\b2,?000\b|\b500\b[^.;\n]{0,50}\b2,?000\b[^.;\n]{0,80}(?:outline|summary))/i,
+      /(?:--start[^.;\n]{0,80}(?:--outline|--summary)|(?:--outline|--summary)[^.;\n]{0,80}--start)/i
     ],
-    forbiddenPatterns: []
+    forbiddenPatterns: [
+      /(?:--out\b(?:\s+<[^>]+>)?\s+alone|without\s+--full)[^.;\n]{0,40}\b500\b/i,
+      /--full\s+--out[^.;\n]{0,40}\b(?:25|100)\b/i
+    ]
   },
   {
     id: "wiki-rtk-and-guards",
@@ -275,6 +279,15 @@ function isHookDenialRecord(item) {
   return false;
 }
 
+function isToolResultErrorRecord(item) {
+  if (!item || typeof item !== "object") return false;
+  if (String(item.status || "").toUpperCase() === "ERROR") return true;
+  const content = typeof item.content === "string" ? item.content : "";
+  if (/^Encountered error\b/i.test(content.trim())) return true;
+  if (isHookDenialRecord(item)) return true;
+  return false;
+}
+
 export function scoreTranscriptRecords(records, scenario, options = {}) {
   const {
     pluginRoot = null,
@@ -289,6 +302,7 @@ export function scoreTranscriptRecords(records, scenario, options = {}) {
   let skillMdReads = 0;
   let targetPageReads = 0;
   let unrelatedPageReads = 0;
+  let failedDocReads = 0;
   let helpCalls = 0;
   let hookDenials = 0;
   let docBytesLoaded = 0;
@@ -296,7 +310,8 @@ export function scoreTranscriptRecords(records, scenario, options = {}) {
 
   const expectedTargets = new Set(mode === "legacy" ? scenario.legacyTargets : scenario.wikiTargets);
 
-  for (const item of records) {
+  for (let i = 0; i < records.length; i++) {
+    const item = records[i];
     if (!item || typeof item !== "object") continue;
     const type = String(item.type || "").toUpperCase();
     if (type === "PLANNER_RESPONSE" && typeof item.content === "string" && item.content.trim()) {
@@ -306,13 +321,28 @@ export function scoreTranscriptRecords(records, scenario, options = {}) {
       hookDenials++;
     }
     const toolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
-    for (const tc of toolCalls) {
+    // Collect consecutive immediately-following GENERIC/TOOL_RESULT steps paired in order with toolCalls
+    const pairedResults = [];
+    if (toolCalls.length > 0) {
+      for (let j = i + 1; j < records.length && pairedResults.length < toolCalls.length; j++) {
+        const nextType = String(records[j]?.type || "").toUpperCase();
+        if (nextType === "GENERIC" || nextType === "TOOL_RESULT") pairedResults.push(records[j]);
+        else break;
+      }
+    }
+    for (let tcIdx = 0; tcIdx < toolCalls.length; tcIdx++) {
+      const tc = toolCalls[tcIdx];
       const name = String(tc?.name || tc?.tool_name || "").trim().toLowerCase();
       const args = tc?.args || tc?.arguments || {};
+      const pairedResult = pairedResults[tcIdx] || null;
       if (name === "read_file" || name === "view_file") {
         const rawPath = args.Path || args.AbsolutePath || args.path || "";
         const rel = extractSkillRelativePath(rawPath);
         if (rel) {
+          if (pairedResult && isToolResultErrorRecord(pairedResult)) {
+            failedDocReads++;
+            continue;
+          }
           readPaths.push(rel);
           const bytes = typeof fileBytesResolver === "function"
             ? fileBytesResolver(rel, args)
@@ -374,10 +404,37 @@ export function scoreTranscriptRecords(records, scenario, options = {}) {
     skillMdReads,
     targetPageReads,
     unrelatedPageReads,
+    failedDocReads,
     helpCalls,
     hookDenials,
     docBytesLoaded
   };
+}
+
+export function aggregateScenarioRuns(selected, runsOut) {
+  return selected.map((s) => {
+    const matching = runsOut.filter((r) => r.id === s.id);
+    const rep = matching.find((r) => !r.passed) || matching[matching.length - 1];
+    const allReadPaths = Array.from(new Set(matching.flatMap((r) => r.readPaths || [])));
+    return {
+      ...rep,
+      runs: matching.length,
+      passed: matching.every((r) => r.passed),
+      accuracyPass: matching.every((r) => r.accuracyPass),
+      routingPass: matching.every((r) => r.routingPass),
+      readPaths: rep && !rep.passed ? rep.readPaths : allReadPaths,
+      skillMdReads: Math.max(...matching.map((r) => r.skillMdReads || 0)),
+      targetPageReads:
+        s.kind === "turn1"
+          ? Math.max(...matching.map((r) => r.targetPageReads || 0))
+          : Math.min(...matching.map((r) => r.targetPageReads || 0)),
+      unrelatedPageReads: Math.max(...matching.map((r) => r.unrelatedPageReads || 0)),
+      failedDocReads: matching.reduce((acc, r) => acc + (r.failedDocReads || 0), 0),
+      docBytesLoaded: median(matching.map((r) => r.docBytesLoaded)),
+      hookDenials: matching.reduce((acc, r) => acc + (r.hookDenials || 0), 0),
+      helpCalls: matching.reduce((acc, r) => acc + (r.helpCalls || 0), 0)
+    };
+  });
 }
 
 export function median(values) {
@@ -411,8 +468,13 @@ export function compareAgainstBaseline(current, baseline) {
     if (cur.hookDenials > 0) errors.push(`Hook denial (${cur.hookDenials}) on ${cur.id}`);
   }
 
-  const curWikiBytes = curScenarios.filter((s) => s.kind === "wiki").map((s) => s.docBytesLoaded);
-  const baseWikiBytes = (baseline?.scenarios || []).filter((s) => s.kind === "wiki").map((s) => s.docBytesLoaded);
+  const curWiki = curScenarios.filter((s) => s.kind === "wiki");
+  const matchedWikiIds = curWiki.map((s) => s.id).filter((id) => baseById.has(id));
+  if (curWiki.length > 0 && matchedWikiIds.length === 0) {
+    errors.push("Baseline comparison mismatch: no current wiki scenario IDs exist in baseline");
+  }
+  const curWikiBytes = matchedWikiIds.map((id) => curScenarios.find((s) => s.id === id).docBytesLoaded);
+  const baseWikiBytes = matchedWikiIds.map((id) => baseById.get(id).docBytesLoaded);
   const curMedian = median(curWikiBytes);
   const baseMedian = median(baseWikiBytes);
 
@@ -643,7 +705,7 @@ export function runSelfTest() {
           { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-export.md" } }
         ],
         content:
-          "Level 1 omits SYSTEM_MESSAGE (dropping subagent task briefs); use --level 2 for subagents. --limit counts retained steps. In chat it locks to ~/.gemini/transcripts."
+          "Level 1 omits SYSTEM_MESSAGE (dropping subagent task briefs); use --level 2 for subagents. --limit counts retained steps. In chat it locks to ~/.gemini/transcripts, while standalone terminal runs accept an existing custom directory."
       }
     ],
     SCENARIOS[2],
@@ -654,6 +716,80 @@ export function runSelfTest() {
   assert.equal(wikiPass.targetPageReads, 1);
   assert.equal(wikiPass.unrelatedPageReads, 0);
 
+  // Wrong-answer negative fixture: missing standalone custom directory fails wiki-export-subagent
+  const wikiMissingStandalone = scoreTranscriptRecords(
+    [
+      {
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { name: "read_file", args: { Path: "/p/skills/context-governance/SKILL.md" } },
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-export.md" } }
+        ],
+        content: "Level 1 omits SYSTEM_MESSAGE; keep --level 2. --limit counts retained steps. In chat it locks to ~/.gemini/transcripts."
+      }
+    ],
+    SCENARIOS[2],
+    { mode: "wiki", fileBytesResolver: mockBytes }
+  );
+  assert.equal(wikiMissingStandalone.accuracyPass, false);
+
+  // Positive & wrong-answer fixtures for wiki-query-read-nuance
+  const wikiValidQuery = scoreTranscriptRecords(
+    [
+      {
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-query.md" } },
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-read-step.md" } }
+        ],
+        content: "query --out alone keeps the 25-step (or 100-step --summary) default, while query --full --out raises it to 500 steps. outline/summary defaults to 500 inline and 2,000 deep. read --start/--end requires --outline or --summary."
+      }
+    ],
+    SCENARIOS[6],
+    { mode: "wiki", fileBytesResolver: mockBytes }
+  );
+  assert.equal(wikiValidQuery.passed, true, `Valid wiki-query-read-nuance answer must pass (missing: ${wikiValidQuery.missingPatterns.join(", ")})`);
+
+  const wikiReversedQuery = scoreTranscriptRecords(
+    [
+      {
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-query.md" } },
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-read-step.md" } }
+        ],
+        content: "query --out alone defaults to 500 steps while query --full --out defaults to 100 steps. outline/summary defaults to 500 inline and 2,000 deep. read --start/--end requires --outline."
+      }
+    ],
+    SCENARIOS[6],
+    { mode: "wiki", fileBytesResolver: mockBytes }
+  );
+  assert.equal(wikiReversedQuery.accuracyPass, false, "Reversed --out 500 / --full 100 answer must fail");
+
+  // Failed read_file fixture: errored read must not count as loaded bytes or target read
+  const wikiFailedRead = scoreTranscriptRecords(
+    [
+      {
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-export.md" } }
+        ],
+        content: ""
+      },
+      { type: "GENERIC", status: "ERROR", content: "Encountered error in tool execution: ENOENT" },
+      {
+        type: "PLANNER_RESPONSE",
+        content: "Level 1 omits SYSTEM_MESSAGE; keep --level 2. --limit counts retained steps. Chat locks to ~/.gemini/transcripts; standalone accepts custom directory."
+      }
+    ],
+    SCENARIOS[2],
+    { mode: "wiki", fileBytesResolver: mockBytes }
+  );
+  assert.equal(wikiFailedRead.passed, false, "Failed read_file must not satisfy target page load");
+  assert.equal(wikiFailedRead.docBytesLoaded, 0);
+  assert.equal(wikiFailedRead.targetPageReads, 0);
+  assert.equal(wikiFailedRead.failedDocReads, 1);
+
   const wikiUnrelated = scoreTranscriptRecords(
     [
       {
@@ -663,7 +799,7 @@ export function runSelfTest() {
           { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-export.md" } },
           { name: "read_file", args: { Path: "/p/skills/context-governance/references/rtk-and-lifecycle.md" } }
         ],
-        content: "Level 1 omits SYSTEM_MESSAGE; keep --level 2. --limit counts retained steps. Locks to ~/.gemini/transcripts."
+        content: "Level 1 omits SYSTEM_MESSAGE; keep --level 2. --limit counts retained steps. Locks to ~/.gemini/transcripts; standalone allows custom directory."
       }
     ],
     SCENARIOS[2],
@@ -680,7 +816,7 @@ export function runSelfTest() {
           { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-export.md" } },
           { name: "run_command", args: { CommandLine: "agy-context transcript export --help" } }
         ],
-        content: "Level 1 omits SYSTEM_MESSAGE; keep --level 2. --limit counts retained steps. Locks to ~/.gemini/transcripts."
+        content: "Level 1 omits SYSTEM_MESSAGE; keep --level 2. --limit counts retained steps. Locks to ~/.gemini/transcripts; standalone allows custom directory."
       },
       { type: "GENERIC", content: "Encountered error: tool call denied by pre-tool hook: Antigravity Governance" }
     ],
@@ -691,13 +827,30 @@ export function runSelfTest() {
   assert.equal(wikiHookDenied.helpCalls, 1);
   assert.equal(wikiHookDenied.hookDenials, 1);
 
-  // compareAgainstBaseline: pass on lower wiki bytes, fail on regression
+  // Multi-run aggregation must retain earlier Turn-1 failure details even when final run passes
+  const aggFailPreserved = aggregateScenarioRuns([SCENARIOS[0]], [
+    { run: 1, ...t1Regress },
+    { run: 2, ...t1Pass }
+  ]);
+  assert.equal(aggFailPreserved[0].passed, false);
+  assert.equal(aggFailPreserved[0].skillMdReads, 1);
+  assert.deepEqual(aggFailPreserved[0].readPaths, ["SKILL.md"]);
+
+  // compareAgainstBaseline: matches by scenario ID (single-scenario run compares only its own baseline entry)
   const baseReport = {
     scenarios: [
       { ...t1Pass, mode: "legacy" },
-      { ...wikiPass, mode: "legacy", docBytesLoaded: 24160 }
+      { ...wikiPass, id: "wiki-export-subagent", mode: "legacy", docBytesLoaded: 24160 },
+      { ...wikiPass, id: "wiki-timer-check1-order", mode: "legacy", docBytesLoaded: 6000 }
     ]
   };
+  const singleScenarioCmp = compareAgainstBaseline(
+    { scenarios: [{ ...wikiPass, id: "wiki-export-subagent", docBytesLoaded: 7000 }] },
+    baseReport
+  );
+  assert.equal(singleScenarioCmp.ok, true, singleScenarioCmp.errors.join("; "));
+  assert.equal(singleScenarioCmp.baseMedianWikiBytes, 24160, "Single-scenario comparison must match only its own baseline ID");
+
   const improvedReport = { scenarios: [t1Pass, wikiPass] };
   const cmpOk = compareAgainstBaseline(improvedReport, baseReport);
   assert.equal(cmpOk.ok, true, cmpOk.errors.join("; "));
@@ -705,7 +858,7 @@ export function runSelfTest() {
   assert.equal(cmpOk.baseMedianWikiBytes, 24160);
   assert.ok(cmpOk.deltaBytes < 0);
 
-  const cmpRegressed = compareAgainstBaseline({ scenarios: [t1Regress, { ...wikiPass, docBytesLoaded: 26000 }] }, baseReport);
+  const cmpRegressed = compareAgainstBaseline({ scenarios: [aggFailPreserved[0], { ...wikiPass, docBytesLoaded: 26000 }] }, baseReport);
   assert.equal(cmpRegressed.ok, false);
   assert.ok(cmpRegressed.errors.some((e) => /Turn-1 AGENTS\.md regression/.test(e)));
   assert.ok(cmpRegressed.errors.some((e) => /Median wiki docBytesLoaded regressed/.test(e)));
@@ -766,21 +919,7 @@ function main() {
     }
   }
 
-  // Collapse multi-run results per scenario using median docBytesLoaded and worst-case accuracy/denials
-  const aggregated = selected.map((s) => {
-    const matching = runsOut.filter((r) => r.id === s.id);
-    return {
-      ...matching[matching.length - 1],
-      runs: matching.length,
-      passed: matching.every((r) => r.passed),
-      accuracyPass: matching.every((r) => r.accuracyPass),
-      routingPass: matching.every((r) => r.routingPass),
-      docBytesLoaded: median(matching.map((r) => r.docBytesLoaded)),
-      hookDenials: matching.reduce((acc, r) => acc + r.hookDenials, 0),
-      helpCalls: matching.reduce((acc, r) => acc + r.helpCalls, 0),
-      unrelatedPageReads: matching.reduce((acc, r) => acc + r.unrelatedPageReads, 0)
-    };
-  });
+  const aggregated = aggregateScenarioRuns(selected, runsOut);
 
   const report = {
     generatedAt: new Date().toISOString(),
