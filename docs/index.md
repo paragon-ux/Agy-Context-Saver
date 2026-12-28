@@ -8,9 +8,7 @@ Agy-Context-Saver keeps Google Antigravity sessions focused and fast on Linux, m
 
 ![Agy-Context-Saver and RTK execution topology](assets/architecture-overview.svg)
 
-## Start here
-
-Choose the guide that matches what you need:
+## Full Documentation
 
 **Module guides**
 
