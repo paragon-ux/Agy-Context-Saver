@@ -67,7 +67,7 @@ try {
   mintAnalyze('[.[] | select(.step_index == 4)]');
   mintAnalyze(".");
   mintAnalyze('"x" * 9500');
-  const helpSpecs = [["transcript", "--help"], ["transcript", "read", "--help"], ["transcript", "query", "--help"], ["transcript", "step", "--help"], ["transcript", "analyze", "--help"], ["transcript", "list", "--help"]];
+  const helpSpecs = [["transcript", "--help"], ["transcript", "read", "--help"], ["transcript", "query", "--help"], ["transcript", "step", "--help"], ["transcript", "analyze", "--help"], ["transcript", "health", "--help"], ["transcript", "list", "--help"]];
   const [readDef, qDef, qSumDef, stepSingle, stepBatch, expDef, stepDeep, stepJsonCli, stepOutCli, stepStartId, badReadStart, anSmall, anOver, anScalarOver, listFloodCli, ...helpRes] = await Promise.all([
     core.readTranscript({ conversationId: convId, lastTurns: 5 }),
     core.queryTranscript({ conversationId: convId, query: "big1_" }),

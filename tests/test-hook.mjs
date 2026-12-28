@@ -932,32 +932,72 @@ console.log("\n--- Group E: Task Polling Backoff, Watchdog & Benchmark Mutation 
   assert.match(subAnyDeny.reason, /TimerCondition="<subagentConvId>"/, "Direct subagent TimerCondition='any' denial must instruct binding <subagentConvId>, not swarm_wait");
   assert.equal(/swarm_wait/i.test(subAnyDeny.reason), false, "Direct subagent TimerCondition='any' denial must not misroute to swarm_wait guidance");
   const subMicroDeny = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 20, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
-  assert.equal(subMicroDeny.decision, "deny", "Direct subagent watchdog < 30s must be hard-denied");
-  assert.match(subMicroDeny.reason, /DurationSeconds >= 180/);
+  assert.equal(subMicroDeny.decision, "deny", "Direct subagent Check #1 timer < 30s must be hard-denied");
+  assert.match(subMicroDeny.reason, /DurationSeconds >= 30/);
 
-  const subAClamp1 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
-  assert.equal(subAClamp1.decision, "allow", "Conditioned 60s direct subagent watchdog must auto-clamp");
-  assert.equal(subAClamp1.overwrite?.DurationSeconds, 180, "1st direct subagent watchdog must auto-clamp to 180s");
+  const subACheck1 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
+  assert.equal(subACheck1.decision, "allow", "Conditioned 60s Check #1 direct subagent timer must pass");
+  assert.equal(subACheck1.overwrite, undefined, "Check #1 direct subagent timer >= 30s must not be clamped");
 
-  const subAClamp2 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
-  assert.equal(subAClamp2.decision, "allow", "2nd direct subagent watchdog must auto-clamp");
-  assert.equal(subAClamp2.overwrite?.DurationSeconds, 450, "2nd direct subagent watchdog must auto-clamp to 450s");
+  const subAMicro2 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 20, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
+  assert.equal(subAMicro2.decision, "deny", "Check #2 direct subagent timer < 30s must be hard-denied");
+  assert.match(subAMicro2.reason, /DurationSeconds >= 180/);
+
+  const subAClamp2 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
+  assert.equal(subAClamp2.decision, "allow", "Check #2 60s direct subagent watchdog must auto-clamp");
+  assert.equal(subAClamp2.overwrite?.DurationSeconds, 180, "Check #2 direct subagent watchdog must auto-clamp to 180s");
 
   const subAClamp3 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 300, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
-  assert.equal(subAClamp3.decision, "allow", "3rd direct subagent watchdog must auto-clamp");
-  assert.equal(subAClamp3.overwrite?.DurationSeconds, 600, "3rd direct subagent watchdog must auto-clamp to 600s");
+  assert.equal(subAClamp3.decision, "allow", "Check #3 direct subagent watchdog must auto-clamp");
+  assert.equal(subAClamp3.overwrite?.DurationSeconds, 450, "Check #3 direct subagent watchdog must auto-clamp to 450s");
 
-  const subAExact4 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 600, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
-  assert.equal(subAExact4.decision, "allow");
-  assert.equal(subAExact4.overwrite, undefined, "600s direct subagent watchdog at cap must allow without overwrite");
+  const subAClamp4 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 500, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
+  assert.equal(subAClamp4.decision, "allow", "Check #4 direct subagent watchdog must auto-clamp");
+  assert.equal(subAClamp4.overwrite?.DurationSeconds, 600, "Check #4 direct subagent watchdog must auto-clamp to 600s");
 
-  const subBFresh = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if direct subagent stalled", TimerCondition: subB } } });
-  assert.equal(subBFresh.decision, "allow", "Fresh subB must start at 180s without bleed from subA");
-  assert.equal(subBFresh.overwrite, undefined, "Fresh subB 180s watchdog must not be clamped");
+  const subAExact5 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 600, Prompt: "Check if subagent stalled", TimerCondition: subA } } });
+  assert.equal(subAExact5.decision, "allow");
+  assert.equal(subAExact5.overwrite, undefined, "600s direct subagent watchdog at cap must allow without overwrite");
 
-  const subCUuidRoute = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if reviewer is still running", TimerCondition: subC } } });
-  assert.equal(subCUuidRoute.decision, "allow");
-  assert.equal(subCUuidRoute.overwrite?.DurationSeconds, 180, "Bare UUID TimerCondition must route to direct-subagent 180s floor even if prompt says 'still running'");
+  const subBFresh = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if direct subagent stalled", TimerCondition: subB } } });
+  assert.equal(subBFresh.decision, "allow", "Fresh subB must allow Check #1 60s without bleed from subA");
+  assert.equal(subBFresh.overwrite, undefined, "Fresh subB Check #1 60s timer must not be clamped");
+
+  const subCUuidMicro = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 20, Prompt: "Check if reviewer is still running", TimerCondition: subC } } });
+  assert.equal(subCUuidMicro.decision, "deny", "Bare UUID TimerCondition < 30s must deny as subagent_schedule rather than task_schedule clamping 20s->30s");
+  assert.match(subCUuidMicro.reason, /DurationSeconds >= 30/);
+  const subCUuidCheck1 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if reviewer is still running", TimerCondition: subC } } });
+  assert.equal(subCUuidCheck1.decision, "allow");
+  assert.equal(subCUuidCheck1.overwrite, undefined, "Bare UUID TimerCondition Check #1 60s must pass unclamped");
+  const subCUuidCheck2 = runHook({ conversationId: convSub, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if reviewer is still running", TimerCondition: subC } } });
+  assert.equal(subCUuidCheck2.decision, "allow");
+  assert.equal(subCUuidCheck2.overwrite?.DurationSeconds, 180, "Bare UUID TimerCondition Check #2 must clamp to direct-subagent 180s floor rather than task_schedule 75s");
+
+  // Strict non-self UUID validation on isolated conversations (stays below 5-strike breaker)
+  const convUuid = "11111111-2222-4333-8444-555555555555";
+  for (const badCond of ["worker-1", "check-1", convUuid, convUuid.toUpperCase()]) {
+    const res = runHook({ conversationId: convUuid, toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: badCond } } });
+    assert.equal(res.decision, "deny", `Direct subagent TimerCondition='${badCond}' must be denied`);
+    assert.match(res.reason, /TimerCondition="<subagentConvId>"/, `Denial for '${badCond}' must emit non-looping placeholder`);
+    assert.match(res.reason, /Check #1/, `Unkeyed invalid subagent denial must stay at Check #1`);
+    assert.match(res.reason, /DurationSeconds >= 30/);
+    assert.equal(res.reason.includes(badCond), false, `Denial must not echo invalid TimerCondition '${badCond}'`);
+    assert.equal(/swarm_wait/i.test(res.reason), false);
+  }
+  const convUuidState = JSON.parse(fs.readFileSync(path.join(stateDir, `agy-session-${convUuid}.json`), "utf-8"));
+  assert.equal(Object.keys(convUuidState.taskBackoff || {}).length, 0, "Invalid direct-subagent TimerConditions must not write entries into session.taskBackoff");
+
+  const convUuidPrompt = "22222222-3333-4444-8555-666666666666";
+  const promptUuid = "33333333-4444-4555-8666-777777777777";
+  const badPromptUuidRes = runHook({
+    conversationId: convUuidPrompt,
+    toolCall: { name: "schedule", args: { DurationSeconds: 60, Prompt: `Check if subagent ${promptUuid} stalled`, TimerCondition: "worker-1" } }
+  });
+  assert.equal(badPromptUuidRes.decision, "deny");
+  assert.match(badPromptUuidRes.reason, /TimerCondition="<subagentConvId>"/);
+  assert.equal(badPromptUuidRes.reason.includes(promptUuid), false, "Denial must not mine or echo unrelated UUID from Prompt");
+  const convUuidPromptState = JSON.parse(fs.readFileSync(path.join(stateDir, `agy-session-${convUuidPrompt}.json`), "utf-8"));
+  assert.equal(Object.keys(convUuidPromptState.taskBackoff || {}).length, 0);
 
   assert.equal(runHook({ conversationId: convId, toolCall: { name: "schedule", args: { DurationSeconds: 10, Prompt: "Remind me about coffee" } } }).decision, "allow");
 

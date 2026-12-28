@@ -42,7 +42,7 @@ Core ACS layers a lightweight pre-tool hook alongside RTK (1.1.0 or newer) on to
 - Compresses noisy test, build, lint, container, and `git` output through RTK while leaving inspection tools like `rg`, `git diff`, and `ls` lossless.
 - Keeps large workspace file reads bounded to explicit line slices while letting normal files (up to 800 lines and 45 KiB) pass directly.
 - Blocks accidental edits to protected hook, state, conversation database, and configuration files, and enforces **Guarded Native** read-only SQLite access so verified sessions can inspect database-only diagnostics while writes, bulk copies, non-read-only opens, and restricted child sessions stay blocked.
-- Stops background-task polling loops with exponential backoff so agents wait for completion notifications instead of spinning.
+- Stops background-task polling loops with exponential backoff so agents wait for completion notifications instead of spinning, while allowing Check #1 expected-completion timers (`>= 30s`, bound to a target subagent UUID) ahead of `180s -> 450s -> 600s` repeat backoff.
 - Lets parent sessions limit which transcripts child subagents and `/swarm` workers can read.
 
 ![Default Antigravity session vs. Antigravity with Agy-Context-Saver](docs/assets/default-vs-context-saver.svg)
@@ -58,7 +58,7 @@ Google Antigravity saves conversation history as raw JSON Lines files on disk wi
 | Command | What it does |
 | :--- | :--- |
 | `list` | Finds recent sessions by text or ID prefix and traces child subagent or `/swarm` teams. |
-| `health` | Summarizes turn counts, errors, silent shell failures, and background tasks. |
+| `health` | Summarizes turn counts, active and cumulative token usage, last model, elapsed and idle timing, auto vs. manual compactions, errors, silent shell failures, and background tasks. |
 | `query` | Searches conversation text and tool calls, pointing to exact matching lines. |
 | `step` | Pulls full pre-compaction commands, individual tool calls (`494#7`), outputs, or targeted line slices. |
 | `analyze` | Runs bounded local `jq` filters for structured counts and cross-step joins. |

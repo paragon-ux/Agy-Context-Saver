@@ -13,13 +13,7 @@ import {
   cleanGovernanceArg,
   normalizeTaskKeyFromId,
   extractTaskBackoffKey,
-  hasValidTaskTimerCondition,
-  hasValidSubagentTimerCondition,
-  isTaskPollSchedule,
-  isRemoteCiPollSchedule,
-  extractRemoteCiBackoffKey,
-  isSwarmPollSchedule,
-  isSubagentPollSchedule,
+  classifyScheduleCall,
   stepBackoffState
 } from "../../lib/backoff.mjs";
 import {
@@ -115,7 +109,7 @@ function runScheduleBackoff(convId, ctx, { kind, key, duration, hasValidCond, br
   const { result } = updateSessionState(convId, (session, now) => {
     pruneTaskBackoff(session, convId, now, ctx);
     const bucket = key ? getOrCreateTaskBucket(session, key, now) : null;
-    const stateRef = bucket || session;
+    const stateRef = bucket || (kind === "subagent_schedule" ? { pollCount: 0, lastPollTime: 0 } : session);
     const prevLevel = stateRef.pollCount || 0;
     const step = stepBackoffState(kind, stateRef, { durationSec: duration, hasValidCond, nowMs: now, hasValidTs: true });
     if (!step.allowed) {
@@ -193,18 +187,18 @@ export function handleTaskOrSchedule(ctx) {
   }
 
   if (toolName === "schedule") {
-    const duration = Number(args.DurationSeconds || args.durationSeconds || args.duration || 0);
+    const sched = classifyScheduleCall(args, convId);
     const rawCond = cleanGovernanceArg(args.TimerCondition || args.timerCondition);
 
-    if (isRemoteCiPollSchedule(args)) {
+    if (sched?.kind === "remote_ci_schedule") {
       runScheduleBackoff(convId, ctx, {
-        kind: "remote_ci_schedule", key: extractRemoteCiBackoffKey(args), duration, hasValidCond: true,
+        kind: "remote_ci_schedule", key: sched.key, duration: sched.durationSec, hasValidCond: sched.hasValidCond,
         breakerReason: (n, s) => `[CIRCUIT BREAKER ACTIVATED] Autonomous loop suspended: remote CI polling timer denied ${n} times. Retry 'schedule' with DurationSeconds >= ${s.requiredSec}, or confirm with the user to proceed.`,
-        denyReason: (n, s) => `Antigravity Execution Governance: Remote CI schedule timer duration too short (${duration}s < 15s minimum; ${n} denial${n > 1 ? "s" : ""}). Retry 'schedule' with DurationSeconds >= ${s.requiredSec} (no local task-X TimerCondition is required for remote CI checks).`
+        denyReason: (n, s) => `Antigravity Execution Governance: Remote CI schedule timer duration too short (${sched.durationSec}s < 15s minimum; ${n} denial${n > 1 ? "s" : ""}). Retry 'schedule' with DurationSeconds >= ${s.requiredSec} (no local task-X TimerCondition is required for remote CI checks).`
       });
     }
 
-    if (isSwarmPollSchedule(args)) {
+    if (sched?.kind === "swarm_poll") {
       const { result } = updateSessionState(convId, (session, now) => ({
         updatePollTime: false,
         result: recordDenialOrBreaker(
@@ -216,25 +210,27 @@ export function handleTaskOrSchedule(ctx) {
       respond(result);
     }
 
-    if (isSubagentPollSchedule(args)) {
-      const subKey = extractTaskBackoffKey("schedule", args);
-      const hasValidCond = hasValidSubagentTimerCondition(args);
-      const condHint = rawCond && hasValidCond ? rawCond : (subKey || "<subagentConvId>");
+    if (sched?.kind === "subagent_schedule") {
+      const condHint = sched.hasValidCond ? sched.key : "<subagentConvId>";
+      const isMissingOrWildcard = !rawCond || /^(?:any|never)$/i.test(rawCond);
+      const subFailLead = (lvl) => !sched.hasValidCond
+        ? (isMissingOrWildcard
+            ? "Unconditioned subagent polling timers are prohibited."
+            : "Invalid direct subagent TimerCondition: pass the target subagent's conversation UUID (not a non-UUID alias or your own conversation ID).")
+        : `Direct subagent ${lvl === 0 ? "expected-completion timer" : "stall watchdog"} duration too short (${sched.durationSec}s < 30s minimum).`;
       runScheduleBackoff(convId, ctx, {
-        kind: "subagent_schedule", key: subKey, duration, hasValidCond,
-        breakerReason: (n, s) => `[CIRCUIT BREAKER ACTIVATED] Autonomous loop suspended: direct subagent schedule polling denied ${n} times. Retry 'schedule' with DurationSeconds >= ${s.requiredSec} and TimerCondition="${condHint}", or confirm with the user to proceed.`,
-        denyReason: (n, s) => `Antigravity Execution Governance: ${!hasValidCond ? "Unconditioned subagent polling timers are prohibited." : `Direct subagent stall watchdog duration too short (${duration}s < 30s minimum).`} (${n} denial${n > 1 ? "s" : ""}). Prefer Pure Yield (end turn; no 'schedule' timer; subagents notify automatically on completion), or if opting into a stall watchdog retry 'schedule' with DurationSeconds >= ${s.requiredSec} and TimerCondition="${condHint}".`
+        kind: "subagent_schedule", key: sched.key, duration: sched.durationSec, hasValidCond: sched.hasValidCond,
+        breakerReason: (n, s, lvl) => `[CIRCUIT BREAKER ACTIVATED] Autonomous loop suspended: direct subagent schedule polling denied ${n} times (Check #${lvl + 1}${sched.key ? ` for '${sched.key}'` : ""}). Retry 'schedule' with DurationSeconds >= ${s.requiredSec} and TimerCondition="${condHint}", or confirm with the user to proceed.`,
+        denyReason: (n, s, lvl) => `Antigravity Execution Governance: ${subFailLead(lvl)} (Check #${lvl + 1}${sched.key ? ` for '${sched.key}'` : ""}, ${n} denial${n > 1 ? "s" : ""}). Prefer Pure Yield (end turn; no 'schedule' timer; subagents notify automatically on completion), or retry 'schedule' with DurationSeconds >= ${s.requiredSec} and TimerCondition="${condHint}".`
       });
     }
 
-    if (isTaskPollSchedule(args)) {
-      const taskKey = extractTaskBackoffKey("schedule", args);
-      const hasValidCond = hasValidTaskTimerCondition(args);
-      const condHint = hasValidCond ? rawCond : (convId && convId !== "global" ? `${convId}/${taskKey || "task-X"}` : (taskKey || "task-X"));
+    if (sched?.kind === "task_schedule") {
+      const condHint = sched.hasValidCond ? rawCond : (convId && convId !== "global" ? `${convId}/${sched.key || "task-X"}` : (sched.key || "task-X"));
       runScheduleBackoff(convId, ctx, {
-        kind: "task_schedule", key: taskKey, duration, hasValidCond,
+        kind: "task_schedule", key: sched.key, duration: sched.durationSec, hasValidCond: sched.hasValidCond,
         breakerReason: (n, s) => `[CIRCUIT BREAKER ACTIVATED] Autonomous loop suspended: schedule polling timer denied ${n} times. Retry 'schedule' with DurationSeconds >= ${s.requiredSec} and TimerCondition="${condHint}", or confirm with the user to proceed.`,
-        denyReason: (n, s, lvl) => `Antigravity Execution Governance: ${!hasValidCond ? "Unconditioned task polling timers are prohibited because they do not auto-cancel when the task finishes." : `Task watchdog timer duration too short (${duration}s < 15s minimum).`} (Level ${lvl}${taskKey ? ` for '${taskKey}'` : ""}, ${n} denial${n > 1 ? "s" : ""}). Prefer Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>), or if opting into a stall watchdog retry 'schedule' with DurationSeconds >= ${s.requiredSec} and TimerCondition="${condHint}".`
+        denyReason: (n, s, lvl) => `Antigravity Execution Governance: ${!sched.hasValidCond ? "Unconditioned task polling timers are prohibited because they do not auto-cancel when the task finishes." : `Task watchdog timer duration too short (${sched.durationSec}s < 15s minimum).`} (Level ${lvl}${sched.key ? ` for '${sched.key}'` : ""}, ${n} denial${n > 1 ? "s" : ""}). Prefer Pure Yield (end turn; no 'schedule'/status card; await <SYSTEM_MESSAGE>), or if opting into a stall watchdog retry 'schedule' with DurationSeconds >= ${s.requiredSec} and TimerCondition="${condHint}".`
       });
     }
   }
