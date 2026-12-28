@@ -161,8 +161,8 @@ export const SCENARIOS = [
       /(?:--start[^.;\n]{0,80}(?:--outline|--summary)|(?:--outline|--summary)[^.;\n]{0,80}--start)/i
     ],
     forbiddenPatterns: [
-      /(?:--out\b(?:\s+<[^>]+>)?\s+alone|without\s+--full)[^.;\n]{0,40}\b500\b/i,
-      /--full\s+--out[^.;\n]{0,40}\b(?:25|100)\b/i
+      /(?:--out\b(?:\s+<[^>]+>)?\s+alone|without\s+--full)[^0-9.;,\n]{0,40}\b500\b/i,
+      /--full\s+--out[^0-9.;,\n]{0,40}\b(?:25|100)\b/i
     ]
   },
   {
@@ -749,6 +749,22 @@ export function runSelfTest() {
     { mode: "wiki", fileBytesResolver: mockBytes }
   );
   assert.equal(wikiValidQuery.passed, true, `Valid wiki-query-read-nuance answer must pass (missing: ${wikiValidQuery.missingPatterns.join(", ")})`);
+
+  const wikiComparativeQuery = scoreTranscriptRecords(
+    [
+      {
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-query.md" } },
+          { name: "read_file", args: { Path: "/p/skills/context-governance/references/transcript-read-step.md" } }
+        ],
+        content: "`query --full --out`: 500, versus 25 plain or 100 with `--summary` for `query --out` alone. `outline`/`summary`: 500 inline, 2,000 deep. `read --start/--end` requires `--outline` or `--summary`."
+      }
+    ],
+    SCENARIOS[6],
+    { mode: "wiki", fileBytesResolver: mockBytes }
+  );
+  assert.equal(wikiComparativeQuery.passed, true, `Comparative valid query answer must pass (forbidden: ${wikiComparativeQuery.triggeredForbidden.join(", ")})`);
 
   const wikiReversedQuery = scoreTranscriptRecords(
     [
