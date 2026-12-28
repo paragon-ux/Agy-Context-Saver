@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `agy-context transcript health` parses every non-empty JSONL line up to `MAX_HEALTH_LINES` (100,000 lines) to report additive single-session token, model, and timing telemetry (`totalInputTokens`, `totalOutputTokens`, `totalCacheReadTokens`, `tokenStepCount`, `lastContextTokens`, `peakContextTokens`, `lastModel`, `elapsedSec`, and `idleSec`, omitted when absent), sparse `compactions[]` events classifying each `CHECKPOINT` as `auto` vs. `manual` `/compact` with timestamps and before/after context token transitions, live EOF partial-line tolerance without false `corruptLines` counts, a `- Compactions:` summary bullet and neutral compaction note in Markdown (suppressing `"✓ Context footprint is well-managed."` once compacted while keeping JSON `status` unchanged), cohort token rollups in `totals`, and unified `| Ctx | Idle |` columns in cohort Markdown tables.
+- `agy-context transcript query`, `read`, `analyze`, and `export --user-export` classify `CHECKPOINT` records identically as `auto` vs. `manual` `/compact`, rendering `[auto-compact]` or `[manual /compact]` badges in Markdown and emitting `compactionKind: "auto" | "manual"` in `query --json`, `read --json`, and `analyze` records (`ANALYZE_RECORD_KEYS`).
+- Core ACS allows Check #1 expected-completion direct-subagent `schedule` timers (`DurationSeconds >= 30`, bound to a strict non-self subagent conversation UUID) unclamped with zero polling violations in both the `PreToolUse` hook and `agy-context transcript health`, while preserving `180s -> 450s -> 600s` exponential backoff on Check #2 and later checks and keeping `/swarm` one-shot timers blocked.
+
+### Changed
+
+- Uniform canonical cohort `agy-context transcript health --json` responses (`--parent` and multi-`--id` when every session resolves to canonical `transcript.jsonl` under the same brain root) hoist the shared root to top-level `brainDir` and omit per-session `sessions[i].filePath` so 25-child populated-token cohorts stay within the 9,200-byte inline stdout target (`totalBytes` stays on every child row, and mixed brain roots, `transcript_full.jsonl` fallbacks, and intra-session symlinks retain per-session `filePath`).
+- Direct-subagent `schedule` timers now require a strict non-self UUID in `TimerCondition`; non-UUID aliases (such as `"worker-1"`) and caller self-UUIDs are denied with a non-looping `TimerCondition="<subagentConvId>"` hint and do not write invalid keys into session backoff state.
+
 ## [2.3.1] - 2026-12-21
 
 ### Changed

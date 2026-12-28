@@ -22,6 +22,7 @@ import {
   isSubagentPollSchedule,
   isRemoteCiPollSchedule,
   extractRemoteCiBackoffKey,
+  classifyScheduleCall,
   listTranscriptConversations,
   exportSanitizedTranscript,
   exportReadableTranscriptToDir,
@@ -421,9 +422,9 @@ try {
     assert.equal(getRequiredBackoffSeconds(1), 30);
     assert.equal(getRequiredBackoffSeconds(2), 75);
     assert.equal(getRequiredBackoffSeconds(3), 188);
-    assert.equal(getRequiredSubagentBackoffSeconds(0), 180);
-    assert.equal(getRequiredSubagentBackoffSeconds(1), 450);
-    assert.equal(getRequiredSubagentBackoffSeconds(2), 600);
+    assert.equal(getRequiredSubagentBackoffSeconds(0), 30);
+    assert.equal(getRequiredSubagentBackoffSeconds(1), 180);
+    assert.equal(getRequiredSubagentBackoffSeconds(2), 450);
     assert.equal(getRequiredSubagentBackoffSeconds(3), 600);
     assert.equal(extractTaskBackoffKey("manage_task", { TaskId: "conv-1/task-150" }), "task-150");
     assert.equal(extractTaskBackoffKey("schedule", { TimerCondition: "conv-1/task-150", Prompt: "Check status" }), "task-150");
@@ -431,9 +432,20 @@ try {
     assert.equal(hasValidTaskTimerCondition({ TimerCondition: "conv-1/task-1" }), true);
     assert.equal(hasValidTaskTimerCondition({ TimerCondition: "never" }), false);
     assert.equal(hasValidSubagentTimerCondition({ TimerCondition: "7657a17a-258b-4f47-a860-4cf3072800f6" }), true);
+    assert.equal(hasValidSubagentTimerCondition({ TimerCondition: "7657a17a-258b-4f47-a860-4cf3072800f6" }, "global"), true);
     assert.equal(hasValidSubagentTimerCondition({ TimerCondition: "conv-1/task-1" }), false);
+    assert.equal(hasValidSubagentTimerCondition({ TimerCondition: "worker-1" }), false);
+    assert.equal(hasValidSubagentTimerCondition({ TimerCondition: "7657a17a-258b-4f47-a860-4cf3072800f6" }, "7657a17a-258b-4f47-a860-4cf3072800f6"), false);
+    assert.equal(hasValidSubagentTimerCondition({ TimerCondition: "7657A17A-258B-4F47-A860-4CF3072800F6" }, "7657a17a-258b-4f47-a860-4cf3072800f6"), false);
     assert.equal(isSwarmPollSchedule({ Prompt: "Check swarm status", TimerCondition: "7657a17a-258b-4f47-a860-4cf3072800f6" }), true);
     assert.equal(isSubagentPollSchedule({ Prompt: "Check if subagent stalled", TimerCondition: "7657a17a-258b-4f47-a860-4cf3072800f6" }), true);
+    assert.deepEqual(classifyScheduleCall({ DurationSeconds: 30, Prompt: "Check GitHub Actions CI job status" }, "conv-1"), { kind: "remote_ci_schedule", key: "remote-ci", hasValidCond: true, durationSec: 30 });
+    assert.deepEqual(classifyScheduleCall({ DurationSeconds: 60, Prompt: "Check swarm status", TimerCondition: "7657a17a-258b-4f47-a860-4cf3072800f6" }, "conv-1"), { kind: "swarm_poll", key: null, hasValidCond: false, durationSec: 60 });
+    assert.deepEqual(classifyScheduleCall({ DurationSeconds: 60, Prompt: "Check subagent 88888888-258b-4f47-a860-4cf3072800f6", TimerCondition: "worker-1" }, "conv-1"), { kind: "subagent_schedule", key: null, hasValidCond: false, durationSec: 60 });
+    assert.deepEqual(classifyScheduleCall({ DurationSeconds: 60, Prompt: "Check subagent", TimerCondition: "7657a17a-258b-4f47-a860-4cf3072800f6" }, "7657a17a-258b-4f47-a860-4cf3072800f6"), { kind: "subagent_schedule", key: null, hasValidCond: false, durationSec: 60 });
+    assert.deepEqual(classifyScheduleCall({ DurationSeconds: 60, Prompt: "Check GitHub Actions CI job status", TimerCondition: "7657A17A-258B-4F47-A860-4CF3072800F6" }, "conv-1"), { kind: "subagent_schedule", key: "7657a17a-258b-4f47-a860-4cf3072800f6", hasValidCond: true, durationSec: 60 });
+    assert.deepEqual(classifyScheduleCall({ DurationSeconds: 45, Prompt: "Check status of task-1", TimerCondition: "conv-1/task-1" }, "conv-1"), { kind: "task_schedule", key: "task-1", hasValidCond: true, durationSec: 45 });
+    assert.equal(classifyScheduleCall({ DurationSeconds: 10, Prompt: "Remind me about coffee" }, "conv-1"), null);
 
     const pollConv = "conv-polling-health";
     const pollLogs = path.join(brainDir, pollConv, ".system_generated", "logs");
@@ -457,12 +469,13 @@ try {
     assert.equal(health.metrics.pollingViolations, 2);
     assert.match(health.status, /WARNING/);
 
-    // Per-task isolation, watchdog wakeup inspections, and conditioned direct-subagent (>=180s) watchdogs
+    // Per-task isolation, watchdog wakeup inspections, Check #1 (>=30s) -> 180s -> 450s direct-subagent timers, and routing parity
     const healthyWatchdogConv = "conv-healthy-watchdogs";
     const healthyWatchdogLogs = path.join(brainDir, healthyWatchdogConv, ".system_generated", "logs");
     fs.mkdirSync(healthyWatchdogLogs, { recursive: true });
     const subA = "7657a17a-258b-4f47-a860-4cf3072800f6";
     const subB = "88888888-258b-4f47-a860-4cf3072800f6";
+    const subC = "99999999-258b-4f47-a860-4cf3072800f6";
     const healthySteps = [
       { step_index: 1, type: "USER_INPUT", content: "Run tasks", created_at: new Date(baseMs).toISOString() },
       { step_index: 2, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 45, Prompt: "Check status of task-1", TimerCondition: `${healthyWatchdogConv}/task-1` } }], created_at: new Date(baseMs + 1000).toISOString() },
@@ -471,31 +484,45 @@ try {
       // Fresh task-2 immediately starts at Level 0 (45s allowed without inheriting task-1 Level 3!)
       { step_index: 5, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 45, Prompt: "Check status of task-2", TimerCondition: `${healthyWatchdogConv}/task-2` } }], created_at: new Date(baseMs + 48000).toISOString() },
       { step_index: 6, type: "PLANNER_RESPONSE", tool_calls: [{ name: "manage_task", args: { Action: "status", TaskId: "task-3" } }], created_at: new Date(baseMs + 49000).toISOString() },
-      // Direct subagent stall watchdogs (180s -> 450s on subA, fresh 180s on subB)
-      { step_index: 7, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 50000).toISOString() },
-      { step_index: 8, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 450, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 230000).toISOString() },
-      { step_index: 9, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if direct subagent stalled", TimerCondition: subB } }], created_at: new Date(baseMs + 231000).toISOString() }
+      // Direct subagent timers: Check #1 (60s) -> Check #2 (180s) -> Check #3 (450s) on subA, fresh Check #1 (60s) on subB
+      { step_index: 7, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 50000).toISOString() },
+      { step_index: 8, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 110000).toISOString() },
+      { step_index: 9, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 450, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 290000).toISOString() },
+      { step_index: 10, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if direct subagent stalled", TimerCondition: subB } }], created_at: new Date(baseMs + 291000).toISOString() },
+      // Overlapping routing checks: remote CI overlapping task text (30s, no TimerCondition) + remote CI text paired with subagent UUID
+      { step_index: 11, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 30, Prompt: "Check GitHub Actions CI job status" } }], created_at: new Date(baseMs + 292000).toISOString() },
+      { step_index: 12, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check GitHub Actions CI job status", TimerCondition: subC } }], created_at: new Date(baseMs + 293000).toISOString() }
     ];
     fs.writeFileSync(path.join(healthyWatchdogLogs, "transcript.jsonl"), healthySteps.map((s) => JSON.stringify(s)).join("\n") + "\n");
     const healthyWatchdogRes = await checkContextHealth({ conversationId: healthyWatchdogConv });
-    assert.equal(healthyWatchdogRes.metrics.pollingViolations, 0, "Per-task watchdogs and >=180s conditioned direct-subagent watchdogs must have 0 violations");
-    assert.equal(healthyWatchdogRes.metrics.legalChecks, 8);
+    assert.equal(healthyWatchdogRes.metrics.pollingViolations, 0, "Per-task watchdogs, Check #1 >=30s + Check #2+ direct-subagent watchdogs, and remote CI checks must have 0 violations");
+    assert.equal(healthyWatchdogRes.metrics.legalChecks, 11);
     assert.equal(healthyWatchdogRes.status, "HEALTHY");
 
-    // Violation parity: unconditioned task poll, <180s subagent poll, unconditioned subagent poll, and /swarm poll with UUID
-    const badWatchdogConv = "conv-bad-watchdogs";
+    // Violation parity: unconditioned task poll, Check #1 <30s, Check #2 <180s, unconditioned/non-UUID/self-UUID subagent polls, and /swarm poll with UUID
+    const badWatchdogConv = "44444444-5555-4666-8777-888888888888";
     const badWatchdogLogs = path.join(brainDir, badWatchdogConv, ".system_generated", "logs");
     fs.mkdirSync(badWatchdogLogs, { recursive: true });
     const badSteps = [
       { step_index: 1, type: "USER_INPUT", content: "Poll", created_at: new Date(baseMs).toISOString() },
       { step_index: 2, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 45, Prompt: "Check status of task-1" } }], created_at: new Date(baseMs + 1000).toISOString() },
-      { step_index: 3, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 2000).toISOString() },
-      { step_index: 4, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if subagent stalled" } }], created_at: new Date(baseMs + 3000).toISOString() },
-      { step_index: 5, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if swarm worker stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 4000).toISOString() }
+      // Check #1 <30s -> violation (does not advance subA)
+      { step_index: 3, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 20, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 2000).toISOString() },
+      // Check #1 60s -> legal (advances subA to Check #2)
+      { step_index: 4, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 3000).toISOString() },
+      // Check #2 60s (<180s) -> violation
+      { step_index: 5, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 4000).toISOString() },
+      // Unconditioned, non-UUID, and self-UUID subagent polls -> 3 violations
+      { step_index: 6, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if subagent stalled" } }], created_at: new Date(baseMs + 5000).toISOString() },
+      { step_index: 7, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: "worker-1" } }], created_at: new Date(baseMs + 6000).toISOString() },
+      { step_index: 8, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 60, Prompt: "Check if subagent stalled", TimerCondition: badWatchdogConv } }], created_at: new Date(baseMs + 7000).toISOString() },
+      // /swarm poll with UUID -> violation
+      { step_index: 9, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 180, Prompt: "Check if swarm worker stalled", TimerCondition: subA } }], created_at: new Date(baseMs + 8000).toISOString() }
     ];
     fs.writeFileSync(path.join(badWatchdogLogs, "transcript.jsonl"), badSteps.map((s) => JSON.stringify(s)).join("\n") + "\n");
     const badWatchdogRes = await checkContextHealth({ conversationId: badWatchdogConv });
-    assert.equal(badWatchdogRes.metrics.pollingViolations, 4, "Unconditioned task/subagent polls, <180s subagent polls, and /swarm polls must all count as violations");
+    assert.equal(badWatchdogRes.metrics.legalChecks, 1);
+    assert.equal(badWatchdogRes.metrics.pollingViolations, 7, "Unconditioned task/subagent polls, <30s Check #1, <180s Check #2, non-UUID/self-UUID subagent polls, and /swarm polls must all count as violations");
     assert.match(badWatchdogRes.status, /CRITICAL/);
 
     // Auto-clamp state sync: a conditioned 60s Level-2 task watchdog flags the under-sized attempt (1 violation)
@@ -3821,10 +3848,17 @@ try {
           };
           const entries = Array.from({ length: steps }, (_, step_index) => ({
             step_index, created_at: new Date(1700000000000 + step_index * 1000).toISOString(),
-            ...(step_index === 0 ? first : {
-              type: step_index % 10 === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+            ...(step_index === 0 ? first : (step_index % 10 === 0 ? {
+              type: "USER_INPUT",
               content: "Synthetic project audit and verification details. ".repeat(12 + i % 4)
-            })
+            } : {
+              type: "PLANNER_RESPONSE",
+              model: "gemini-4-hydrogen-tiered-high",
+              input_tokens: 25000,
+              output_tokens: 5000,
+              cache_read_tokens: 99500,
+              content: "Synthetic project audit and verification details. ".repeat(12 + i % 4)
+            }))
           }));
           const content = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
           fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -3849,12 +3883,23 @@ try {
         for (const [sub, expected] of [["list", { total, parentFilter, includeLineage, conversations }], ["health", health]]) {
           const result = runCli(["transcript", sub, "--parent", parentId, "--json"], cohortEnv);
           assert.equal(result.status, 0, result.stderr);
-          const previous = JSON.stringify(expected, null, 2) + "\n";
+          const parsedCli = JSON.parse(result.stdout);
+          let expectedNorm = expected;
+          if (sub === "health") {
+            assert.ok(typeof parsedCli.brainDir === "string" && parsedCli.brainDir.length > 0, "Uniform cohort health JSON must hoist top-level brainDir");
+            assert.equal(parsedCli.sessions.every((s) => !("filePath" in s)), true, "Uniform cohort health JSON must omit per-session filePath");
+            expectedNorm = structuredClone(expected);
+            for (let si = 0; si < parsedCli.sessions.length; si++) {
+              assert.ok(Math.abs(parsedCli.sessions[si].metrics.idleSec - expectedNorm.sessions[si].metrics.idleSec) <= 2, "Sequential cohort idleSec must stay within +-2s");
+              expectedNorm.sessions[si].metrics.idleSec = parsedCli.sessions[si].metrics.idleSec;
+            }
+          }
+          const previous = JSON.stringify(expectedNorm, null, 2) + "\n";
           assert.ok(Buffer.byteLength(previous) >= 10240, "The pretty output must exceed the inline threshold");
-          assert.deepEqual(JSON.parse(result.stdout), JSON.parse(previous));
-          const compact = JSON.stringify(expected);
+          assert.deepEqual(parsedCli, JSON.parse(previous));
+          const compact = JSON.stringify(expectedNorm);
           assert.equal(result.stdout.trimEnd(), compact);
-          assert.ok(Buffer.byteLength(result.stdout) < 10240, `${sub} must fit inline`);
+          assert.ok(Buffer.byteLength(result.stdout) <= (sub === "health" ? 9200 : 10239), `${sub} must fit inline`);
           console.log(`✓ 25-child ${sub} JSON: ${Buffer.byteLength(previous)} B pretty, ${Buffer.byteLength(result.stdout)} B compact`);
         }
       } finally {
@@ -7367,20 +7412,95 @@ try {
               recs.push({ step_index: 1, type: "CHECKPOINT", status: "DONE", content: "cp1" }, { step_index: 2, type: "CHECKPOINT", status: "DONE", content: "cp2" });
               for (let e = 0; e < 10; e++) recs.push({ step_index: 3 + e, type: "GENERIC", status: "ERROR", content: `err${e}` });
             }
+            recs.push({
+              step_index: recs.length,
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              model: "gemini-4-hydrogen-tiered-high",
+              input_tokens: 25000,
+              output_tokens: 5000,
+              cache_read_tokens: 99500,
+              created_at: new Date(Date.now() - 12000).toISOString(),
+              content: "done"
+            });
             writeSessionLogs(cid, recs, undefined, s22CohortBrain);
           }
           const scaleHealthJson = runCli(["transcript", "health", "--parent", s22CohortParent, "--json"], s22CohortEnv);
           assert.equal(scaleHealthJson.status, 0, scaleHealthJson.stderr);
           const scaleHealthBytes = Buffer.byteLength(scaleHealthJson.stdout, "utf8");
-          assert.ok(scaleHealthBytes < 10240, `25-child cohort health JSON must stay < 10,240 B inline (got ${scaleHealthBytes} B)`);
+          assert.ok(scaleHealthBytes <= 9200, `25-child populated-token cohort health JSON must stay <= 9,200 B inline (got ${scaleHealthBytes} B)`);
           const shj = JSON.parse(scaleHealthJson.stdout);
+          assert.equal(shj.brainDir, realOrNull(s22CohortBrain) || s22CohortBrain);
+          assert.equal(shj.sessions.every((s) => !("filePath" in s)), true);
           assert.equal(shj.totals.errorCount, 50);
           assert.equal(shj.totals.checkpointCount, 10);
+          assert.equal(shj.totals.totalInputTokens, 25 * 25000);
+          assert.equal(shj.totals.totalOutputTokens, 25 * 5000);
+          assert.equal(shj.totals.totalCacheReadTokens, 25 * 99500);
+          assert.equal(shj.totals.tokenStepCount, 25);
+          assert.equal(shj.totals.maxLastContextTokens, 124500);
+          assert.equal(shj.totals.maxPeakContextTokens, 124500);
+          assert.equal("elapsedSec" in shj.totals || "peakContextTokens" in shj.totals, false);
           const errSession = shj.sessions.find((s) => s.metrics.errorCount === 10);
-          assert.ok(errSession && !("errorSteps" in errSession.metrics) && !("checkpointSteps" in errSession.metrics));
+          assert.ok(errSession && !("errorSteps" in errSession.metrics) && !("checkpointSteps" in errSession.metrics) && !("compactions" in errSession.metrics));
+          for (const leaked of ["totalInputTokens", "totalOutputTokens", "totalCacheReadTokens", "tokenStepCount", "peakContextTokens", "elapsedSec"]) {
+            assert.equal(leaked in errSession.metrics, false, `Cohort child metrics must not leak ${leaked}`);
+          }
+          assert.equal(typeof errSession.metrics.totalBytes, "number");
+          assert.equal(errSession.metrics.lastContextTokens, 124500);
+          assert.equal(errSession.metrics.lastModel, "gemini-4-hydrogen-tiered-high");
+          assert.equal(typeof errSession.metrics.idleSec, "number");
           const scaleHealthMd = runCli(["transcript", "health", "--parent", s22CohortParent], s22CohortEnv);
           assert.equal(scaleHealthMd.status, 0, scaleHealthMd.stderr);
-          assert.match(scaleHealthMd.stdout, /\| Session \| Status \| Steps \| User \| Asst \| Tools \| Errors \| Violations \| Size \(KB\) \|/);
+          assert.match(scaleHealthMd.stdout, /\| Session \| Status \| Steps \| User \| Asst \| Tools \| Errors \| Violations \| Size \(KB\) \| Ctx \| Idle \|/);
+          assert.match(scaleHealthMd.stdout, /Tokens=625\.0k in\/2\.49M cache\/125\.0k out, MaxCtx=124\.5k/);
+
+          // Tokenless/timeless cohort: '-' in Ctx/Idle cells and omitted token rollups in totals
+          const tlId1 = "61111111-1111-4111-8111-000000000001";
+          const tlId2 = "61111111-1111-4111-8111-000000000002";
+          writeSessionLogs(tlId1, [{ step_index: 0, type: "USER_INPUT", content: "hi" }], undefined, s22CohortBrain);
+          writeSessionLogs(tlId2, [{ step_index: 0, type: "USER_INPUT", content: "yo" }], undefined, s22CohortBrain);
+          const tlJson = JSON.parse(runCli(["transcript", "health", "--id", `${tlId1},${tlId2}`, "--json"], s22CohortEnv).stdout);
+          assert.equal("totalInputTokens" in tlJson.totals || "maxLastContextTokens" in tlJson.totals, false);
+          const tlMd = runCli(["transcript", "health", "--id", `${tlId1},${tlId2}`], s22CohortEnv).stdout;
+          assert.match(tlMd, /\| `61111111-1111-4111-8111-000000000001` \| HEALTHY \| 1 \| 1 \| 0 \| 0 \| 0 \| 0 \| [\d.]+ \| - \| - \|/);
+
+          // brainDir fallback matrix: (a) mixed brain roots, (b) transcript_full.jsonl-only, (c) intra-session symlink
+          const mixHome = fs.mkdtempSync(path.join(os.tmpdir(), "acs-mixroot-"));
+          try {
+            const rootA = path.join(mixHome, ".gemini", "antigravity", "brain");
+            const rootB = path.join(mixHome, ".gemini", "antigravity-cli", "brain");
+            const mixIdA = "62222222-2222-4222-8222-000000000001";
+            const mixIdB = "62222222-2222-4222-8222-000000000002";
+            const fullOnlyId = "62222222-2222-4222-8222-000000000003";
+            const symId = "62222222-2222-4222-8222-000000000004";
+            writeSessionLogs(mixIdA, [{ step_index: 0, type: "USER_INPUT", content: "rootA" }], undefined, rootA);
+            writeSessionLogs(mixIdB, [{ step_index: 0, type: "USER_INPUT", content: "rootB" }], undefined, rootB);
+            const fullOnlyDir = path.join(rootA, fullOnlyId, ".system_generated", "logs");
+            fs.mkdirSync(fullOnlyDir, { recursive: true });
+            fs.writeFileSync(path.join(fullOnlyDir, "transcript_full.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "fullOnly" }) + "\n");
+            const symDir = path.join(rootA, symId, ".system_generated", "logs");
+            fs.mkdirSync(symDir, { recursive: true });
+            fs.writeFileSync(path.join(symDir, "transcript_full.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "symFull" }) + "\n");
+            let symCreated = false;
+            try { fs.symlinkSync(path.join(symDir, "transcript_full.jsonl"), path.join(symDir, "transcript.jsonl")); symCreated = true; } catch {}
+
+            const mixEnv = { ...testEnv, AGY_TEST_PROFILE_DIR: mixHome };
+            delete mixEnv.AGY_BRAIN_DIR;
+            for (const [label, pair] of [
+              ["mixed-root", `${mixIdA},${mixIdB}`],
+              ["full-fallback", `${mixIdA},${fullOnlyId}`],
+              ...(symCreated ? [["intra-symlink", `${mixIdA},${symId}`]] : [])
+            ]) {
+              const fbRes = runCli(["transcript", "health", "--id", pair, "--json"], mixEnv);
+              assert.equal(fbRes.status, 0, `${label}: ${fbRes.stderr}`);
+              const fbJson = JSON.parse(fbRes.stdout);
+              assert.equal("brainDir" in fbJson, false, `${label}: must omit top-level brainDir`);
+              assert.equal(fbJson.sessions.every((s) => typeof s.filePath === "string" && s.filePath.length > 0), true, `${label}: must retain per-session filePath`);
+            }
+          } finally {
+            fs.rmSync(mixHome, { recursive: true, force: true });
+          }
           // D-10: verify --parent surfaces non-zero caveats in both Markdown and JSON
           writeSessionLogs(s22BadLine0, ["{corrupt_line_0_not_json"], null, s22CohortBrain);
           const parentListMd = runCli(["transcript", "list", "--parent", s22CohortParent, "--lineage"], s22CohortEnv);
@@ -7658,6 +7778,309 @@ try {
       fs.rmSync(path.join(brainDir, s23DenyChild), { recursive: true, force: true });
     }
     console.log("✓ Section 23 (POSIX --, step N#C / --call continuation, [hook-rewritten], structured exit_code, list --id-prefix governance) verified");
+  }
+
+  // ==========================================================================
+  // 24. Token/Timing Telemetry, Live EOF/Cap Bounds, & Read-Side Compaction Annotations
+  // ==========================================================================
+  console.log("\n--- 24. Token/Timing Telemetry, Live EOF/Cap Bounds, & Read-Side Compaction Annotations ---");
+  {
+    const writeRawLog = (cid, rawText, fileName = "transcript.jsonl") => {
+      const dir = path.join(brainDir, cid, ".system_generated", "logs");
+      fs.mkdirSync(dir, { recursive: true });
+      const fp = path.join(dir, fileName);
+      fs.writeFileSync(fp, rawText, "utf-8");
+      return fp;
+    };
+    const cleanupIds = [];
+    const regId = (cid) => { cleanupIds.push(cid); return cid; };
+
+    try {
+      // 24.1 Single-session token, model, timing telemetry + edge cases
+      const tokConv = regId("70000001-1111-4111-8111-000000000001");
+      const overlongModel = `gemini-4-neon-xhigh\n  ${"x".repeat(150)}`;
+      const t0 = Date.now() - 94000;
+      const tokRecs = [
+        { step_index: 0, type: "USER_INPUT", content: "Start", created_at: new Date(t0).toISOString() },
+        // Tool-less Gemini PLANNER_RESPONSE (disjoint input + cache)
+        { step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-neon-xhigh", input_tokens: 10000, cache_read_tokens: 100000, output_tokens: 1500, created_at: new Date(t0 + 10000).toISOString(), content: "step 1" },
+        // Tool-less Claude PLANNER_RESPONSE (disjoint input + cache)
+        { step_index: 2, type: "PLANNER_RESPONSE", model: "claude-sonnet-5-5-medium", input_tokens: 5000, cache_read_tokens: 120000, output_tokens: 1200, created_at: new Date(t0 + 20000).toISOString(), content: "step 2" },
+        // Output-only & aborted zero-token responses must NOT reset lastContextTokens down to 0
+        { step_index: 3, type: "PLANNER_RESPONSE", output_tokens: 300, created_at: new Date(t0 + 30000).toISOString(), content: "output only" },
+        { step_index: 4, type: "PLANNER_RESPONSE", input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, created_at: new Date(t0 + 40000).toISOString(), content: "aborted" },
+        // Malformed string/negative tokens + numeric created_at=1 + malformed tool_calls=[null] + overlong/multiline model
+        { step_index: 5, type: "PLANNER_RESPONSE", model: overlongModel, input_tokens: "100", output_tokens: -5, cache_read_tokens: null, created_at: 1, tool_calls: [null], content: "bad fields" },
+        // SUBAGENT_RESPONSE tokens must be excluded from parent totals
+        { step_index: 6, type: "SUBAGENT_RESPONSE", model: "sub-model", input_tokens: 99999, cache_read_tokens: 99999, output_tokens: 99999, created_at: new Date(t0 + 94000).toISOString(), content: "sub reply" }
+      ];
+      writeRawLog(tokConv, tokRecs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const tokH = await checkContextHealth({ conversationId: tokConv });
+      assert.equal(tokH.metrics.tokenStepCount, 4);
+      assert.equal(tokH.metrics.totalInputTokens, 15000);
+      assert.equal(tokH.metrics.totalCacheReadTokens, 220000);
+      assert.equal(tokH.metrics.totalOutputTokens, 3000);
+      assert.equal(tokH.metrics.lastContextTokens, 125000);
+      assert.equal(tokH.metrics.peakContextTokens, 125000);
+      assert.equal(tokH.metrics.lastModel.length, 128);
+      assert.equal(/\r|\n/.test(tokH.metrics.lastModel), false);
+      assert.equal(tokH.metrics.elapsedSec, 94);
+      assert.ok(tokH.metrics.idleSec >= 0 && tokH.metrics.idleSec <= 5);
+      assert.equal("compactions" in tokH.metrics, false, "Non-compacted session must omit compactions[]");
+      assert.match(tokH.reportText, /- Context Occupancy: 125,000 tokens \(peak 125,000\)/);
+      assert.match(tokH.reportText, /- Cumulative Tokens \(4 steps\): 15,000 input, 220,000 cache read, 3,000 output/);
+      assert.match(tokH.reportText, /- Last Model: gemini-4-neon-xhigh /);
+      assert.match(tokH.reportText, /- Timing: 1m34s elapsed, \d+s idle/);
+      assert.match(tokH.reportText, /✓ Context footprint is well-managed\./);
+
+      // Tokenless/timeless single-session omits optional JSON keys and Markdown lines (never renders '-')
+      const bareConv = regId("70000001-1111-4111-8111-000000000002");
+      writeRawLog(bareConv, JSON.stringify({ step_index: 0, type: "PLANNER_RESPONSE", model: "tokenless-model", content: "hi" }) + "\n");
+      const bareH = await checkContextHealth({ conversationId: bareConv });
+      assert.equal(bareH.metrics.lastModel, "tokenless-model");
+      for (const k of ["totalInputTokens", "lastContextTokens", "elapsedSec", "idleSec", "compactions"]) {
+        assert.equal(k in bareH.metrics, false, `Bare session must omit ${k}`);
+      }
+      assert.equal(bareH.reportText.includes("- Context Occupancy:") || bareH.reportText.includes("- Timing:"), false);
+
+      // 24.2 Live EOF partial line, terminated corrupt lines + whitespace, consecutive corrupt lines, and _maxLines cap
+      const eofConv = regId("70000001-1111-4111-8111-000000000003");
+      const validLine = JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "ok" });
+      writeRawLog(eofConv, `${validLine}\n{"step_index":1,"type":"PLANNER_RES`);
+      const eofH = await checkContextHealth({ conversationId: eofConv });
+      assert.equal(eofH.metrics.corruptLines, 0, "Unterminated partial EOF line must not count as corrupt");
+      assert.equal(eofH.metrics.totalSteps, 1);
+      assert.equal(eofH.metrics.totalBytes, validLine.length);
+
+      const badTermConv = regId("70000001-1111-4111-8111-000000000004");
+      writeRawLog(badTermConv, `${validLine}\n{bad1}\n{bad2}\n   `);
+      const badTermH = await checkContextHealth({ conversationId: badTermConv });
+      assert.equal(badTermH.metrics.corruptLines, 2, "Newline-terminated corrupt lines followed by trailing whitespace must be counted");
+
+      const capConv = regId("70000001-1111-4111-8111-000000000005");
+      writeRawLog(capConv, [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "0" }),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: "1" }),
+        JSON.stringify({ step_index: 2, type: "USER_INPUT", content: "2" }),
+        JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", content: "3" }),
+        "{bad-step-5}",
+        JSON.stringify({ step_index: 5, type: "PLANNER_RESPONSE", content: "6" })
+      ].join("\n") + "\n");
+      const capH = await checkContextHealth({ conversationId: capConv, _maxLines: 5 });
+      assert.equal(capH.metrics.totalSteps, 5, "_maxLines: 5 must stop at 5 steps, not 6");
+      assert.equal(capH.metrics.corruptLines, 1, "Corrupt line at step 5 before cap must be flushed as corrupt");
+
+      // 24.3 Read-side compaction annotations across health, query, read, --user-export, and analyze
+      const compConv = regId("70000001-1111-4111-8111-000000000010");
+      const compRecs = [
+        { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-12-27T01:00:00Z", content: "<USER_REQUEST>\nStart task\n</USER_REQUEST>" },
+        { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-xhigh", input_tokens: 10000, cache_read_tokens: 500000, output_tokens: 2000, created_at: "2026-12-27T01:01:00Z", content: "Working" },
+        { step_index: 2, type: "GENERIC", status: "DONE", created_at: "2026-12-27T01:02:00Z", content: "Created file." },
+        // Step 3: mid-turn auto compaction carrying summarizer tokens (must NOT pollute PLANNER_RESPONSE totals/occupancy)
+        { step_index: 3, type: "CHECKPOINT", status: "DONE", input_tokens: 39998, cache_read_tokens: 510495, output_tokens: 7331, created_at: "2026-12-27T01:03:00.123Z", content: "# Resuming from a compaction\nAuto mid-turn body FULL_AUTO_TAIL_MARKER" },
+        { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-xhigh", input_tokens: 10000, cache_read_tokens: 20000, output_tokens: 1000, created_at: "2026-12-27T01:04:00Z", content: "Resumed" },
+        // Step 5-6: turn-boundary auto compaction after normal USER_INPUT
+        { step_index: 5, type: "USER_INPUT", status: "DONE", created_at: "2026-12-27T01:05:00Z", content: "<USER_REQUEST>\nContinue step 2\n</USER_REQUEST>" },
+        { step_index: 6, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:06:00Z", content: "# Resuming from a compaction\nAuto turn-boundary" },
+        { step_index: 7, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-xhigh", input_tokens: 5000, cache_read_tokens: 15000, output_tokens: 500, created_at: "2026-12-27T01:07:00Z", content: "Continued" },
+        // Step 8-9: manual /compact wrapped in <USER_REQUEST>
+        { step_index: 8, type: "USER_INPUT", status: "DONE", created_at: "2026-12-27T01:08:00Z", content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>" },
+        { step_index: 9, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:09:00Z", content: "# Resuming from a compaction\nManual compact body FULL_MANUAL_TAIL_MARKER" },
+        // Step 10: back-to-back CHECKPOINT (Step 9 stays without afterTokens; Step 10 has no beforeTokens)
+        { step_index: 10, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:09:30Z", content: "# Resuming from a compaction\nBack-to-back auto" },
+        { step_index: 11, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-xhigh", input_tokens: 4000, cache_read_tokens: 12000, output_tokens: 400, created_at: "2026-12-27T01:10:00Z", content: "After b2b" },
+        // Step 12-13: manual /compact with focus args + <ADDITIONAL_METADATA> wrapper
+        { step_index: 12, type: "USER_INPUT", status: "DONE", created_at: "2026-12-27T01:11:00Z", content: "<ADDITIONAL_METADATA>\nActive file: foo.mjs\n</ADDITIONAL_METADATA>\n<USER_REQUEST>\n/compact keep error context\n</USER_REQUEST>" },
+        { step_index: 13, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:12:00Z", content: "# Resuming from a compaction\nManual with metadata" },
+        { step_index: 14, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-xhigh", input_tokens: 3000, cache_read_tokens: 10000, output_tokens: 300, created_at: "2026-12-27T01:13:00Z", content: "After meta" },
+        // False-positive guards: /compaction, prose mentioning /compact, and /compact inside <ADDITIONAL_METADATA> only -> all auto
+        { step_index: 15, type: "USER_INPUT", status: "DONE", created_at: "2026-12-27T01:14:00Z", content: "<USER_REQUEST>\n/compaction status\n</USER_REQUEST>" },
+        { step_index: 16, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:15:00Z", content: "# Resuming from a compaction\nFP1" },
+        { step_index: 17, type: "USER_INPUT", status: "DONE", created_at: "2026-12-27T01:16:00Z", content: "<USER_REQUEST>\nPlease run /compact later\n</USER_REQUEST>" },
+        { step_index: 18, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:17:00Z", content: "# Resuming from a compaction\nFP2" },
+        { step_index: 19, type: "USER_INPUT", status: "DONE", created_at: "2026-12-27T01:18:00Z", content: "<ADDITIONAL_METADATA>\n/compact\n</ADDITIONAL_METADATA>\n<USER_REQUEST>\nFix bug\n</USER_REQUEST>" },
+        { step_index: 20, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:19:00Z", content: "# Resuming from a compaction\nFP3" },
+        // Tail checkpoint after a planner turn with no subsequent PLANNER_RESPONSE yet
+        { step_index: 21, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-xhigh", input_tokens: 6000, cache_read_tokens: 24000, output_tokens: 600, created_at: "2026-12-27T01:20:00Z", content: "Pre-tail" },
+        { step_index: 22, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-27T01:21:00Z", content: "# Resuming from a compaction\nTail auto" }
+      ];
+      // Compact version truncates Step 3 and Step 9 content to exercise mode="auto" & read --offset hydration
+      const compCompactRecs = compRecs.map((r) => (r.step_index === 3 || r.step_index === 9
+        ? { ...r, content: "# Resuming from a compaction", truncated_fields: ["content"] }
+        : r));
+      writeRawLog(compConv, compCompactRecs.map((r) => JSON.stringify(r)).join("\n") + "\n", "transcript.jsonl");
+      writeRawLog(compConv, compRecs.map((r) => JSON.stringify(r)).join("\n") + "\n", "transcript_full.jsonl");
+
+      const compH = await checkContextHealth({ conversationId: compConv });
+      assert.equal(compH.status, "HEALTHY");
+      assert.equal(compH.metrics.checkpointCount, 9);
+      assert.deepEqual(compH.metrics.checkpointSteps, [3, 6, 9, 10, 13, 16, 18, 20, 22]);
+      // Verify exact token totals exclude Step 3 CHECKPOINT summarizer tokens
+      assert.equal(compH.metrics.totalInputTokens, 10000 + 10000 + 5000 + 4000 + 3000 + 6000);
+      assert.equal(compH.metrics.totalCacheReadTokens, 500000 + 20000 + 15000 + 12000 + 10000 + 24000);
+      assert.equal(compH.metrics.totalOutputTokens, 2000 + 1000 + 500 + 400 + 300 + 600);
+      const expectedKinds = [
+        [3, "auto", "2026-12-27T01:03:00Z", 510000, 30000],
+        [6, "auto", "2026-12-27T01:06:00Z", 30000, 20000],
+        [9, "manual", "2026-12-27T01:09:00Z", 20000, undefined],
+        [10, "auto", "2026-12-27T01:09:30Z", undefined, 16000],
+        [13, "manual", "2026-12-27T01:12:00Z", 16000, 13000],
+        [16, "auto", "2026-12-27T01:15:00Z", 13000, undefined],
+        [18, "auto", "2026-12-27T01:17:00Z", undefined, undefined],
+        [20, "auto", "2026-12-27T01:19:00Z", undefined, 30000],
+        [22, "auto", "2026-12-27T01:21:00Z", 30000, undefined]
+      ];
+      assert.equal(compH.metrics.compactions.length, expectedKinds.length);
+      for (const [idx, [st, k, at, bef, aft]] of expectedKinds.entries()) {
+        const c = compH.metrics.compactions[idx];
+        assert.equal(c.step, st);
+        assert.equal(c.kind, k);
+        assert.equal(c.at, at);
+        assert.equal(c.beforeTokens, bef);
+        assert.equal(c.afterTokens, aft);
+      }
+      assert.match(compH.reportText, /- Compactions: 9 \(7 auto, 2 manual \/compact; last: Step 22 auto, from 30\.0k tokens\)/);
+      assert.match(compH.reportText, /ℹ️ Note: Session has experienced compaction \(9 checkpoints: 7 auto, 2 manual \/compact\)\./);
+      assert.equal(compH.reportText.includes("✓ Context footprint is well-managed."), false);
+
+      // Single-auto-only compacted child (userTurns === 0) & compacted session with pollingViolations > 0: omit zero count & suppress well-managed
+      const autoOnlyConv = regId("70000001-1111-4111-8111-000000000011");
+      writeRawLog(autoOnlyConv, [
+        { step_index: 0, type: "CHECKPOINT", created_at: "2026-12-27T02:00:00Z", content: "# Resuming from a compaction" }
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const autoOnlyH = await checkContextHealth({ conversationId: autoOnlyConv });
+      assert.equal(autoOnlyH.status, "HEALTHY");
+      assert.match(autoOnlyH.reportText, /- Compactions: 1 \(1 auto; last: Step 0 auto\)/);
+      assert.match(autoOnlyH.reportText, /ℹ️ Note: Session has experienced compaction \(1 checkpoint: 1 auto\)\./);
+      assert.equal(autoOnlyH.reportText.includes("0 manual"), false, "Zero counts must be omitted from breakdown");
+      assert.equal(autoOnlyH.reportText.includes("✓ Context footprint is well-managed."), false);
+
+      const compPollConv = regId("70000001-1111-4111-8111-000000000012");
+      writeRawLog(compPollConv, [
+        { step_index: 0, type: "USER_INPUT", content: "hi" },
+        { step_index: 1, type: "CHECKPOINT", content: "cp" },
+        { step_index: 2, type: "PLANNER_RESPONSE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 10, Prompt: "Check swarm status" } }] }
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const compPollH = await checkContextHealth({ conversationId: compPollConv });
+      assert.match(compPollH.reportText, /⚠️ Recommendation:/);
+      assert.match(compPollH.reportText, /ℹ️ Note: Session has experienced compaction \(1 checkpoint: 1 auto\)\./);
+      assert.equal(compPollH.reportText.includes("✓ Context footprint is well-managed."), false);
+
+      // query --roles checkpoint --summary, plain literal (PERF-12 skip), range-bounded (--start 9 --end 9), and mode=auto truncated hydration
+      const qCpSum = await queryTranscript({ conversationId: compConv, roles: ["checkpoint"], summaryOnly: true });
+      assert.equal(qCpSum.items.length, 9);
+      assert.equal(qCpSum.items.find((x) => x.step_index === 3).compactionKind, "auto");
+      assert.equal(qCpSum.items.find((x) => x.step_index === 9).compactionKind, "manual");
+      assert.equal(qCpSum.items.find((x) => x.step_index === 13).compactionKind, "manual");
+      assert.match(qCpSum.text, /\*\*\[Step 3 \| CHECKPOINT\]\*\* \[auto-compact\]/);
+      assert.match(qCpSum.text, /\*\*\[Step 9 \| CHECKPOINT\]\*\* \[manual \/compact\]/);
+      assert.equal(qCpSum.items.find((x) => x.step_index === 9).summary.startsWith("[manual"), false, "summary text must stay unmodified");
+
+      const qLit = await queryTranscript({ conversationId: compConv, query: "FULL_MANUAL_TAIL_MARKER", summaryOnly: true });
+      assert.equal(qLit.matchedCount, 1);
+      assert.equal(qLit.items[0].step_index, 9);
+      assert.equal(qLit.items[0].compactionKind, "manual", "PERF-12 literal + mode=auto hydration must preserve manual compactionKind");
+      assert.match(qLit.text, /\*\*\[Step 9 \| CHECKPOINT\]\*\* \[manual \/compact\]/);
+
+      const qRange = await queryTranscript({ conversationId: compConv, startStep: 9, endStep: 9, roles: ["all"] });
+      assert.equal(qRange.items.length, 1);
+      assert.equal(qRange.items[0].compactionKind, "manual", "Range starting directly on CHECKPOINT must classify preceding /compact as manual");
+      assert.equal("_compactionKind" in qRange.items[0], false, "Non-summary query JSON must not leak _compactionKind");
+      assert.match(qRange.text, /### \[Step 9 \| CHECKPOINT\] \[manual \/compact\]/);
+
+      // readTranscript: --offset starting directly on truncated Step 9 CHECKPOINT (hydrating from full) + --last-turns + no undefined property on non-CHECKPOINT
+      const rPage = await readTranscript({ conversationId: compConv, offset: 9, limit: 2 });
+      assert.equal(rPage.steps[0].step_index, 9);
+      assert.equal(rPage.steps[0].compactionKind, "manual");
+      assert.equal("_compactionKind" in rPage.steps[0], false);
+      assert.match(rPage.text, /### \[Step 9 \| CHECKPOINT\] \[manual \/compact\]/);
+      assert.ok(rPage.steps[0].content.includes("FULL_MANUAL_TAIL_MARKER"), "Paged read must hydrate truncated CHECKPOINT while preserving compactionKind");
+      const rTail = await readTranscript({ conversationId: compConv, lastTurns: 2 });
+      const nonCpStep = rTail.steps.find((s) => s.type !== "CHECKPOINT");
+      assert.ok(nonCpStep && !("compactionKind" in nonCpStep) && !("_compactionKind" in nonCpStep), "Non-CHECKPOINT read steps must omit compactionKind");
+      assert.equal(rTail.steps.find((s) => s.step_index === 22).compactionKind, "auto");
+
+      // --user-export Level 2, Level 3, --start/--end starting on Step 9, and multi-chunk boundary
+      const expDir = fs.mkdtempSync(path.join(os.tmpdir(), "acs-comp-exp-"));
+      try {
+        const l2 = await exportReadableTranscriptToDir({ conversationIds: [compConv], outDir: expDir, level: 2 });
+        const l2Txt = fs.readFileSync(l2.files[0].outputPath, "utf-8");
+        assert.match(l2Txt, /### \[Step 3 \| CHECKPOINT\] \[auto-compact\]/);
+        assert.match(l2Txt, /### \[Step 9 \| CHECKPOINT\] \[manual \/compact\]/);
+        assert.match(l2Txt, /### \[Step 13 \| CHECKPOINT\] \[manual \/compact\]/);
+        const l3Range = await exportReadableTranscriptToDir({ conversationIds: [compConv], outDir: expDir, level: 3, startStep: 9, endStep: 9 });
+        const l3Txt = fs.readFileSync(l3Range.files[0].outputPath, "utf-8");
+        assert.match(l3Txt, /### \[Step 9 \| CHECKPOINT\] \[manual \/compact\]/);
+
+        // Multi-chunk logs/chunks/ boundary: /compact at end of chunk 0, CHECKPOINT at start of chunk 1
+        const chunkConv = regId("70000001-1111-4111-8111-000000000013");
+        const chunkDir = path.join(brainDir, chunkConv, ".system_generated", "logs", "chunks", "transcript_full");
+        fs.mkdirSync(chunkDir, { recursive: true });
+        fs.writeFileSync(path.join(chunkDir, "00000000.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>" }) + "\n");
+        fs.writeFileSync(path.join(chunkDir, "00000001.jsonl"), JSON.stringify({ step_index: 1, type: "CHECKPOINT", content: "# Resuming from a compaction\nCross-chunk" }) + "\n");
+        const chunkExp = await exportReadableTranscriptToDir({ conversationIds: [chunkConv], outDir: expDir, level: 2 });
+        assert.match(fs.readFileSync(chunkExp.files[0].outputPath, "utf-8"), /### \[Step 1 \| CHECKPOINT\] \[manual \/compact\]/);
+      } finally {
+        fs.rmSync(expDir, { recursive: true, force: true });
+      }
+
+      // analyzeTranscript 1-to-1 parity on clean compConv (when trusted jq 1.7/1.8 is installed)
+      const { analyzeTranscript } = await import("../lib/transcript-core.mjs");
+      const exprComp = '[.[] | select(.type=="CHECKPOINT") | {step_index, compactionKind}]';
+      const origCaller = process.env.ANTIGRAVITY_CONVERSATION_ID;
+      process.env.ANTIGRAVITY_CONVERSATION_ID = compConv;
+      try {
+        assert.equal(recordTranscriptHookGrant({ callerConvId: compConv, subcommand: "analyze", targetConvId: compConv, mode: "open", requestDigest: computeAnalyzeRequestDigest(exprComp) }), true);
+        const anComp = analyzeTranscript({ conversationId: compConv, expression: exprComp });
+        if (!anComp.isError || (anComp.errorCode !== "JQ_MISSING" && anComp.errorCode !== "JQ_UNSUPPORTED")) {
+          assert.equal(anComp.isError, undefined, anComp.error);
+          assert.deepEqual(JSON.parse(anComp.json).results[0], expectedKinds.map(([step_index, compactionKind]) => ({ step_index, compactionKind })));
+        }
+      } finally {
+        if (origCaller === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+        else process.env.ANTIGRAVITY_CONVERSATION_ID = origCaller;
+      }
+
+      // 24.4 Isolated compaction edge cases: blank-line adjacency, corrupt line reset, unindexed CHECKPOINT, and >50 checkpoints
+      const edgeConv = regId("70000001-1111-4111-8111-000000000014");
+      writeRawLog(edgeConv, [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "/compact" }),
+        "   ",
+        JSON.stringify({ step_index: 1, type: "CHECKPOINT", content: "after blank" }),
+        JSON.stringify({ step_index: 2, type: "USER_INPUT", content: "/compact" }),
+        "{corrupt-line}",
+        JSON.stringify({ step_index: 3, type: "CHECKPOINT", content: "after corrupt" })
+      ].join("\n") + "\n");
+      const edgeH = await checkContextHealth({ conversationId: edgeConv });
+      assert.equal(edgeH.metrics.compactions[0].kind, "manual", "Blank line between /compact and CHECKPOINT must preserve manual adjacency");
+      assert.equal(edgeH.metrics.compactions[1].kind, "auto", "Corrupt line between /compact and CHECKPOINT must reset to auto");
+
+      const unidxCompConv = regId("70000001-1111-4111-8111-000000000015");
+      writeRawLog(unidxCompConv, JSON.stringify({ type: "CHECKPOINT", content: "unindexed" }) + "\n");
+      const unidxCompH = await checkContextHealth({ conversationId: unidxCompConv });
+      assert.equal("step" in unidxCompH.metrics.compactions[0], false);
+      assert.equal(unidxCompH.metrics.compactions[0].kind, "auto");
+      assert.match(unidxCompH.reportText, /- Compactions: 1 \(1 auto\)/);
+
+      const over50Conv = regId("70000001-1111-4111-8111-000000000016");
+      const over50Lines = [];
+      for (let k = 0; k < 50; k++) {
+        over50Lines.push(JSON.stringify({ step_index: k * 2, type: "CHECKPOINT", content: `cp${k}` }));
+      }
+      over50Lines.push(JSON.stringify({ step_index: 100, type: "PLANNER_RESPONSE", input_tokens: 40000, cache_read_tokens: 60000, output_tokens: 500, content: "pre51" }));
+      over50Lines.push(JSON.stringify({ step_index: 101, type: "USER_INPUT", content: "/compact" }));
+      over50Lines.push(JSON.stringify({ step_index: 102, type: "CHECKPOINT", content: "cp51" }));
+      over50Lines.push(JSON.stringify({ step_index: 103, type: "PLANNER_RESPONSE", input_tokens: 10000, cache_read_tokens: 10000, output_tokens: 500, content: "post51" }));
+      writeRawLog(over50Conv, over50Lines.join("\n") + "\n");
+      const over50H = await checkContextHealth({ conversationId: over50Conv });
+      assert.equal(over50H.metrics.checkpointCount, 51);
+      assert.equal(over50H.metrics.compactions.length, 50);
+      assert.match(over50H.reportText, /- Compactions: 51 \(50 auto, 1 manual \/compact; last: Step 102 manual \/compact, 100\.0k -> 20\.0k tokens\)/);
+      assert.match(over50H.reportText, /ℹ️ Note: Session has experienced compaction \(51 checkpoints: 50 auto, 1 manual \/compact\)\./);
+    } finally {
+      for (const cid of cleanupIds) fs.rmSync(path.join(brainDir, cid), { recursive: true, force: true });
+    }
+    console.log("✓ Section 24 (Token/timing telemetry, live EOF/cap bounds, and read-side compaction annotations) verified");
   }
 } finally {
   fs.rmSync(tempHome, { recursive: true, force: true });

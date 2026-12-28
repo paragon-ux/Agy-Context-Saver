@@ -72,7 +72,7 @@ Transcript Commands:
   transcript query [pat] [id]  Search turns and tool calls (grep, search, find, tools)
   transcript step <N|N..M>     Retrieve full-log fields/slices (--field, --head <N>, --tail <N>)
   transcript analyze <id>      Filter, project, count, or join one authorized transcript
-  transcript health [id]       Audit turns, range, checkpoints, errors/masked/tasks, RTK, polling (stats)
+  transcript health [id]       Audit turns, tokens, timing, compactions, errors, RTK, polling (stats)
   transcript list [pat]        Discover/search sessions (--top-level, --query, --lineage; alias: ls)
   transcript export [id]       Export sanitized index (--sanitized) or readable .md (--user-export)
   transcript access            Manage child transcript access policy (alias: policy)
@@ -127,8 +127,10 @@ const SUBCOMMAND_HELP = {
       "  analyze <id>         Local jq counts/joins (--jq/--jq64; array >9.2 KB clamps to .[K:], no pipes)",
       "                       keys: fileOrdinal,step_index,type,status,created_at,model,exit_code,",
       "                       input_tokens,output_tokens,cache_read_tokens,content,tool_calls,",
-      "                       truncated_fields,upstreamTruncated,hookRewritten,detectedError,maskedError",
-      "  health [id]          Turns, range, checkpoints, errors/masked/tasks, size, RTK, polling (stats, info)",
+      "                       truncated_fields,upstreamTruncated,hookRewritten,detectedError,maskedError,",
+      "                       compactionKind",
+      "  health [id]          Turns, tokens, timing, compactions (auto/manual), errors/masked/tasks, RTK,",
+      "                       polling, and uniform cohort brainDir hoisting (aliases: stats, info)",
       "  list [pat]           Search/list sessions (--id-prefix, --top-level, --query, --lineage)",
       "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
@@ -179,7 +181,7 @@ const SUBCOMMAND_HELP = {
       "agy-context transcript query --id <uuid> --roles error --summary",
       'agy-context transcript tools "run_command" --id <uuid> --field tool_args:CommandLine'
     ],
-    footer: "Note: --roles error matches ERROR status, nonzero exits, failed background tasks (detectedError:\n  true), and masked exit-0 shell failures ([MASKED-ERROR], maskedError: true); omit\n  --include-thinking. Use --id <uuid> for a session or --query <uuid> to search UUID text."
+    footer: "Note: --roles error matches ERROR status, nonzero exits, failed background tasks (detectedError:\n  true), and masked exit-0 shell failures ([MASKED-ERROR], maskedError: true); CHECKPOINT steps\n  annotate [auto-compact]/[manual /compact] (compactionKind). Omit --include-thinking; use --id\n  <uuid> for a session or --query <uuid> to search UUID text."
   },
   step: {
     title: "transcript step",
@@ -214,9 +216,10 @@ const SUBCOMMAND_HELP = {
       "  Scalars/single huge items/>64 KiB reject; no pipes, redirects, --out, or \\(...) (use +/tostring).",
       "  Perf: jq recompiles regexes per call; filter records before split(\"\\n\")[] | test(...), or use query.",
       "  Records: fileOrdinal (0-based), step_index (nullable/dup), status, type (USER_INPUT|PLANNER_RESPONSE|",
-      "    GENERIC|SYSTEM_MESSAGE); optional (source, created_at, model, input_tokens, output_tokens,",
-      "    cache_read_tokens, exit_code, content, tool_calls, truncated_fields, upstreamTruncated,",
-      "    hookRewritten, detectedError, maskedError) may be absent/null (guard // [] or // \"\" or ?).",
+      "    GENERIC|SYSTEM_MESSAGE|CHECKPOINT); optional (source, created_at, model, input_tokens,",
+      "    output_tokens, cache_read_tokens, exit_code, content, tool_calls, truncated_fields,",
+      "    upstreamTruncated, hookRewritten, detectedError, maskedError, compactionKind) may be absent/null",
+      "    (guard // [] or // \"\" or ?).",
       "  JSON: {source, records, incompleteTrailingRecordOmitted, results[, clamped, shownItems, totalItems,",
       "    next]}; append '| .[K:]' to continue clamped array results."
     ],
@@ -233,14 +236,14 @@ const SUBCOMMAND_HELP = {
       "  --id <uuid[,uuid...]>  One or more conversation UUIDs (positional, comma-separated, or repeatable)",
       "  --parent <uuid>        Audit health across all child sessions belonging to a parent UUID",
       "  --file <path>          Explicit transcript .jsonl path inside Antigravity brain roots",
-      "  --json                 Emit structured JSON health metrics"
+      "  --json                 Emit structured JSON (tokens, model, timing, auto/manual compactions)"
     ],
     examples: [
       "agy-context transcript health",
       "agy-context transcript stats --parent current --json",
       "agy-context transcript info --id <uuid1>,<uuid2> --json"
     ],
-    footer: "For large cohorts, pipe --json to jq to select fields, filter sessions, or slice the sessions array."
+    footer: "Single-session JSON adds token, model, timing, and compactions[] fields; uniform canonical cohorts\nhoist top-level brainDir and project lastContextTokens, idleSec, and lastModel per child. For large\ncohorts, poll active workers via --id <u1>,<u2> --json or pipe --parent --json to jq."
   },
   list: {
     title: "transcript list (alias: ls)",

@@ -33,7 +33,7 @@ Agy-Context-Saver (v2.3.0) keeps Google Antigravity sessions focused and fast on
 | Command | What it does |
 | :--- | :--- |
 | `list` | Finds recent sessions across all Antigravity folders and traces child worker teams. |
-| `health` | Reports turn counts, step ranges, errors, silent shell failures, and background tasks. |
+| `health` | Reports turn counts, step ranges, active and cumulative token usage, last model, elapsed and idle timing, auto vs. manual compactions, errors, silent shell failures, and background tasks. |
 | `query` | Searches dialogue and tool calls, returning exact matching line numbers. |
 | `step` | Extracts full pre-compaction commands, tool outputs, or targeted line slices. |
 | `analyze` | Runs bounded local `jq` filters for structured counts and cross-step joins. |
