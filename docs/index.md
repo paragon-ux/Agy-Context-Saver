@@ -2,7 +2,7 @@
 
 Agy-Context-Saver keeps Google Antigravity sessions focused and fast on Linux, macOS, and Windows (Node.js 22+, zero external npm dependencies). One install ships two modules backed by a shared local agent reference wiki:
 
-- **Core ACS (`agy-context` + hook + RTK):** Live-session protection that compresses noisy terminal output through RTK (1.1.0+), bounds large workspace file reads, guards protected state and config files, and paces background-task and subagent timers (allowing one initial check-in timer for direct subagents before repeat backoff).
+- **Core ACS (`agy-context` + hook + RTK):** Live-session protection with `0` idle MCP schemas (`3,394 B` rules), `-53.9%` median agent-wiki lookup bytes, `-60.4%` to `-96.0%` output reductions on verified `rtk 1.1.0` `git` and `cargo test` commands, bounded workspace reads (`<= 800` lines / `<= 45 KiB`), and background-task/subagent timer pacing.
 - **ACS-Transcript (`agy-context transcript`):** A local CLI for searching, auditing, and exporting Antigravity conversation logs in place, with token, model, timing, and automatic vs. manual compaction telemetry. In a matched 214-step audit, it ran 7.06x faster (47 s vs. 332 s) with 85% fewer turns (7 vs. 47) and 65% less delivered output (131.3 KB vs. 372.9 KB) than reading raw logs.
 
 Disabling the plugin pauses Core ACS's hook while the 6 zero-dependency transcript commands (`read`, `list`, `health`, `query`, `step`, `export`) keep working standalone in any terminal. In-session `analyze` and child `access` enforcement require the active Core ACS hook.
@@ -18,6 +18,7 @@ Disabling the plugin pauses Core ACS's hook while the 6 zero-dependency transcri
 
 Start with the module guide that matches your focus, or open setup and project references directly:
 
+- **[Context savings and benchmarks](context-savings.md):** Consolidated Core ACS and ACS-Transcript measurements, verified `rtk 1.1.0` command reductions, deterministic ceilings, and methodology.
 - **[Core ACS](core-acs/index.md):** Live-session protection, RTK compression, file bounds, task and subagent timers, child access controls, and links to [Lifecycle governance](governance.md), [Architecture and internals](architecture.md), [RTK support matrix](RTK-SUPPORT-MATRIX.md), and [Installer hardening](INSTALLER-HARDENING.md).
 - **[ACS-Transcript](transcript/index.md):** All 8 commands, chat vs. terminal modes, token and compaction telemetry, Markdown exports, and links to [ACS-Transcript vs. native Antigravity](transcript-cli.md) and [CLI and hook reference](tools.md).
 - **[Installation and setup](installation.md):** Prerequisites, `npx` and local setup, every file setup changes on your machine, status checks, and rollback.

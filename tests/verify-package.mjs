@@ -42,6 +42,7 @@ const REQUIRED = [
   "skills/context-governance/references/transcript-query.md",
   "skills/context-governance/references/transcript-read-step.md",
   "docs/architecture.md",
+  "docs/context-savings.md",
   "docs/core-acs/index.md",
   "docs/governance.md",
   "docs/index.md",

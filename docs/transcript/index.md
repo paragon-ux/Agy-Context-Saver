@@ -56,6 +56,7 @@ ACS-Transcript stays independent of Antigravity's internal SQLite schema by read
 
 ## Go deeper
 
+- [Context savings and benchmarks](../context-savings.md): Consolidated Core ACS and ACS-Transcript measurements, ceilings, and methodology.
 - [ACS-Transcript vs. native Antigravity](../transcript-cli.md): Nine-iteration benchmark, output budgets, and design invariants.
 - [CLI and hook reference](../tools.md): Every subcommand flag, JSON schema field, filter option, and exit behavior.
 - [Core ACS guide](../core-acs/index.md): Live session protection, RTK compression, timers, and Guarded Native boundaries.

@@ -15,6 +15,7 @@ reviews/**
 nav = [
   { "Overview" = "index.md" },
   { "Installation & Setup" = "installation.md" },
+  { "Context Savings & Benchmarks" = "context-savings.md" },
   { "Core ACS" = [
     "core-acs/index.md",
     { "Lifecycle Governance" = "governance.md" },

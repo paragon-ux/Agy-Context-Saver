@@ -4,6 +4,17 @@ Core ACS (`agy-context` + hook + RTK) protects active Google Antigravity session
 
 ![Default Antigravity session vs. Antigravity with Agy-Context-Saver](../assets/default-vs-context-saver.svg)
 
+## Measured savings and enforced ceilings
+
+| Core ACS layer | Measured result or enforced ceiling |
+| :--- | :--- |
+| Idle prompt overhead | `0` MCP tool schemas; `3,394 B` `rules/AGENTS.md` (down from `5,661 B`) + `475 B` skill frontmatter |
+| On-demand agent wiki | **`-53.9%`** median wiki bytes loaded per lookup across 8/8 live scenarios (`31.1 KiB` split into 10 pages `<= 5 KiB`) |
+| Selective RTK compression (`rtk 1.1.0`) | **`-60.4%`** (`git status`), **`-95.3%`** (`git pull`), **`-96.0%`** (`cargo test` pass), **`-68.3%`** (`cargo test` fail, preserving panic diff and exit `101`); `rg` untouched |
+| File read & polling ceilings | Single reads capped at `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked); `0`-turn Pure Yield waits + `30 s -> 600 s` / `180 s -> 600 s` backoff |
+
+See [Context savings and benchmarks](../context-savings.md) for the full dataset, caveats, and open end-to-end benchmarks.
+
 ## What Core ACS protects during a session
 
 ### Selective RTK command compression
@@ -50,6 +61,7 @@ Core ACS enforces **Guarded Native** access for those cases: verified unrestrict
 
 ## Go deeper
 
+- [Context savings and benchmarks](../context-savings.md): Consolidated Core ACS and ACS-Transcript measurements, ceilings, and methodology.
 - [Lifecycle governance and transcript access control](../governance.md): Backoff curves, file bounds, access modes, and Guarded Native SQLite rules.
 - [Architecture and internals](../architecture.md): Hook dispatch topology, RTK Pre-Gate routing, capability grants, and streaming bounds.
 - [RTK support matrix](../RTK-SUPPORT-MATRIX.md): Supported platforms, RTK configuration, and command rewrite coverage.
