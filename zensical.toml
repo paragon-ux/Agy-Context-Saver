@@ -15,15 +15,17 @@ reviews/**
 nav = [
   { "Overview" = "index.md" },
   { "Installation & Setup" = "installation.md" },
-  { "ACS-Transcript" = [
-    { "Transcript CLI vs. Native" = "transcript-cli.md" },
-    { "CLI & Hook Reference" = "tools.md" },
-  ] },
   { "Core ACS" = [
+    "core-acs/index.md",
     { "Lifecycle Governance" = "governance.md" },
     { "Architecture & Internals" = "architecture.md" },
     { "RTK Support Matrix" = "RTK-SUPPORT-MATRIX.md" },
     { "Installer Hardening" = "INSTALLER-HARDENING.md" },
+  ] },
+  { "ACS-Transcript" = [
+    "transcript/index.md",
+    { "Transcript CLI vs. Native" = "transcript-cli.md" },
+    { "CLI & Hook Reference" = "tools.md" },
   ] },
   { "Project" = [
     { "Product Roadmap" = "roadmap.md" },
