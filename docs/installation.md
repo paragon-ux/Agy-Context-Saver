@@ -112,7 +112,7 @@ Running `agy-context setup` makes seven scoped changes on your machine:
 4. **Legacy MCP cleanup:** Removes legacy `agy-context-saver*` keys from `~/.gemini/antigravity/mcp_config.json` (writing a `0600` `mcp_config.json.agy-context-saver.bak` backup when modified) and removes stale `~/.gemini/antigravity/mcp/agy-context-saver*` schema caches while preserving all third-party MCP servers.
 5. **CLI shims:** Installs `agy-context` and `agy-context-saver` shims into `~/.gemini/antigravity/bin/` (plus a managed `rtk` shim when a local plugin-bundled `rtk` binary is provisioned and no compatible `rtk` is on `PATH`), and cleans up any legacy managed Windows `node.cmd` wrapper (restoring `node.cmd.bak` if present).
 6. **RTK binary and warning suppression:** Reuses an existing `rtk >= 1.1.0` binary on `PATH` or downloads a SHA-256-verified binary into `bin/`, and sets `suppress_hook_warning = true` in RTK's `config.toml` without changing global Git settings.
-7. **Runtime state directory:** Stores hook backoff timers, deduplication markers, and transcript access policies in `~/.local/state/agy-context-saver` (POSIX) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
+7. **Runtime state directory:** Stores hook backoff timers, deduplication markers, and transcript access policies in `$XDG_STATE_HOME/agy-context-saver` (POSIX, defaulting to `~/.local/state/agy-context-saver`) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
 
 ### What uninstall leaves untouched
 
@@ -120,7 +120,7 @@ Running `agy-context uninstall` removes the plugin link, global hook entry, CLI 
 
 - Foreign entries in `~/.gemini/config/hooks.json`, `~/.gemini/config/config.json`, and `~/.gemini/antigravity/mcp_config.json`.
 - Any pre-existing user-installed `rtk` binary and RTK's `config.toml`.
-- Namespaced `.bak` backup files (unless you run `agy-context uninstall --restore-backups` or `agy-context restore-backups`).
+- Namespaced `.bak` backup files, which remain untouched even after `agy-context uninstall --restore-backups` or `agy-context restore-backups` restores their entries.
 - Exported Markdown files in `~/.gemini/transcripts/`.
 - Manual `PATH` lines you added to `~/.bashrc`, `~/.zshrc`, or Windows Environment variables.
 
