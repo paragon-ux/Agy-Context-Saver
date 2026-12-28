@@ -182,7 +182,187 @@ try {
   const idxBoth = agents.indexOf("**Both sources:**"), idxDisc = agents.indexOf("**Discover (parallel):**"), idxDb = agents.indexOf("**DB-only fallback:**");
   assert.ok(idxBoth > 0 && idxBoth < idxDisc && idxDisc < idxDb && agents.includes("ACS first;") && agents.includes("stop once answered") && agents.includes("literal URI") && agents.includes("<=4 KB") && agents.includes("no skill load"));
 
-  console.log(`✓ All 8 Transcript CLI architecture invariants verified in ${Date.now() - t0}ms`);
+  // 9. Skill reference wiki legibility, graph integrity, frontmatter lock, & live probe self-test
+  const skillRoot = path.join(rootDir, "skills", "context-governance");
+  const skillMdPath = path.join(skillRoot, "SKILL.md");
+  const refsRoot = path.join(skillRoot, "references");
+  assert.ok(fs.lstatSync(skillMdPath).isFile(), "Invariant 9: SKILL.md must be a regular non-symlink file");
+  const skillMdRaw = fs.readFileSync(skillMdPath, "utf8").replace(/\r\n/g, "\n");
+  assert.ok(utf8Len(skillMdRaw) <= 3200, `Invariant 9: SKILL.md exceeds 3,200 B (${utf8Len(skillMdRaw)} B)`);
+  const fmMatch = skillMdRaw.match(/^---\n([\s\S]*?)\n---/);
+  assert.ok(fmMatch, "Invariant 9: SKILL.md missing YAML frontmatter");
+  const descMatch = fmMatch[1].match(/^description:\s*>-?\n((?:[ \t]+.*\n?)+)/m);
+  assert.ok(descMatch, "Invariant 9: SKILL.md missing folded description");
+  const foldedDesc = descMatch[1].split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
+  assert.ok(utf8Len(foldedDesc) <= 500, `Invariant 9: SKILL.md folded description exceeds 500 B (${utf8Len(foldedDesc)} B)`);
+  assert.ok(!/[^\x09\x0a\x0d\x20-\x7e]/.test(foldedDesc), "Invariant 9: SKILL.md frontmatter description must stay plain ASCII");
+  assert.match(foldedDesc, /Do NOT load for routine/i, "Invariant 9: SKILL.md description must exclude routine AGENTS.md tasks");
+
+  const refFiles = [];
+  const walkRefs = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      const lst = fs.lstatSync(full);
+      assert.ok(!lst.isSymbolicLink(), `Invariant 9: symlink forbidden in references/: ${full}`);
+      if (lst.isDirectory()) walkRefs(full);
+      else {
+        assert.ok(lst.isFile() && ent.name.endsWith(".md"), `Invariant 9: non-Markdown file in references/: ${full}`);
+        refFiles.push(full);
+      }
+    }
+  };
+  walkRefs(refsRoot);
+  assert.ok(refFiles.length >= 1, "Invariant 9: expected wiki reference pages under skills/context-governance/references/");
+
+  const stripCodeFencesAndInlineSpans = (src) => {
+    const outLines = [];
+    let openFence = null;
+    for (const line of src.split("\n")) {
+      if (openFence) {
+        const closeM = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (closeM && closeM[1][0] === openFence.ch && closeM[1].length >= openFence.len) openFence = null;
+        continue;
+      }
+      const openM = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openM && (openM[1][0] !== "`" || !openM[2].includes("`"))) {
+        openFence = { ch: openM[1][0], len: openM[1].length };
+        continue;
+      }
+      // Strip multi-backtick inline spans cleanly without regex backtracking
+      let cleaned = "";
+      for (let i = 0; i < line.length; ) {
+        if (line[i] === "`") {
+          let endRun = i;
+          while (endRun < line.length && line[endRun] === "`") endRun++;
+          const runLen = endRun - i;
+          let closeIdx = -1;
+          for (let j = endRun; j < line.length; ) {
+            if (line[j] === "`") {
+              let k = j;
+              while (k < line.length && line[k] === "`") k++;
+              if (k - j === runLen) { closeIdx = k; break; }
+              j = k;
+            } else j++;
+          }
+          if (closeIdx !== -1) { i = closeIdx; continue; }
+        }
+        cleaned += line[i++];
+      }
+      outLines.push(cleaned);
+    }
+    return outLines.join("\n");
+  };
+
+  const extractRelLinks = (fileAbs, src) => {
+    const stripped = stripCodeFencesAndInlineSpans(src);
+    const resolved = [];
+    const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
+    let m;
+    while ((m = linkRe.exec(stripped)) !== null) {
+      const rawTarget = m[1].trim().split(/\s+/)[0];
+      if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+      assert.ok(!rawTarget.includes("#"), `Invariant 9 (${path.basename(fileAbs)}): fragment anchor forbidden in relative wiki link: ${rawTarget}`);
+      const targetAbs = path.resolve(path.dirname(fileAbs), rawTarget);
+      assert.ok(targetAbs.startsWith(skillRoot + path.sep), `Invariant 9 (${path.basename(fileAbs)}): link escapes skill dir: ${rawTarget}`);
+      assert.ok(fs.existsSync(targetAbs) && fs.lstatSync(targetAbs).isFile(), `Invariant 9 (${path.basename(fileAbs)}): broken or symlink wiki link: ${rawTarget}`);
+      resolved.push(targetAbs);
+    }
+    return resolved;
+  };
+
+  const assertWikiPageHygiene = (fileAbs, rawText, { maxBytes, maxLines }) => {
+    const label = path.relative(skillRoot, fileAbs);
+    assert.ok(utf8Len(rawText) <= maxBytes, `Invariant 9 (${label}): ${utf8Len(rawText)} B exceeds ${maxBytes} B cap`);
+    const lines = rawText.split("\n");
+    assert.ok(lines.length <= maxLines, `Invariant 9 (${label}): ${lines.length} lines exceeds ${maxLines}-line cap`);
+    assert.ok(!/[\u2013\u2014]/.test(rawText), `Invariant 9 (${label}): contains prose em/en dash`);
+    const proseOnly = stripCodeFencesAndInlineSpans(rawText);
+    assert.ok(!proseOnly.includes("$"), `Invariant 9 (${label}): contains raw '$' outside code spans/fences`);
+    let openFence = null, para = [], bullet = [];
+    const flushPara = () => {
+      if (!para.length) return;
+      const b = utf8Len(para.join("\n"));
+      assert.ok(b <= 600, `Invariant 9 (${label}): prose paragraph is ${b} B (> 600 B cap)`);
+      para = [];
+    };
+    const flushBullet = () => {
+      if (!bullet.length) return;
+      const b = utf8Len(bullet.join("\n"));
+      assert.ok(b <= 600, `Invariant 9 (${label}): list item is ${b} B (> 600 B cap)`);
+      bullet = [];
+    };
+    for (const line of lines) {
+      if (openFence) {
+        const closeM = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (closeM && closeM[1][0] === openFence.ch && closeM[1].length >= openFence.len) openFence = null;
+        continue;
+      }
+      const openM = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openM && (openM[1][0] !== "`" || !openM[2].includes("`"))) {
+        flushPara();
+        flushBullet();
+        openFence = { ch: openM[1][0], len: openM[1].length };
+        continue;
+      }
+      if (!line.trim() || /^#/.test(line) || /^\|/.test(line) || /^---/.test(line)) {
+        flushPara();
+        flushBullet();
+        continue;
+      }
+      if (/^ {0,3}(?:[-*+]|\d+\.)\s+/.test(line)) {
+        flushPara();
+        flushBullet();
+        bullet.push(line);
+        continue;
+      }
+      if (bullet.length) {
+        bullet.push(line);
+        continue;
+      }
+      para.push(line);
+    }
+    flushPara();
+    flushBullet();
+  };
+
+  // Self-test wrapped list-item detection (> 600 B across continuation lines must throw)
+  assert.throws(
+    () => assertWikiPageHygiene(
+      path.join(refsRoot, "_synthetic-wrapped.md"),
+      `- ${"a".repeat(380)}\n  ${"b".repeat(380)}\n`,
+      { maxBytes: 5120, maxLines: 150 }
+    ),
+    /list item is \d+ B \(> 600 B cap\)/,
+    "Invariant 9: wrapped list item exceeding 600 B must be rejected"
+  );
+
+  assertWikiPageHygiene(skillMdPath, skillMdRaw, { maxBytes: 3200, maxLines: 100 });
+  const skillDirectTargets = new Set(extractRelLinks(skillMdPath, skillMdRaw));
+  const combinedWikiTextParts = [skillMdRaw];
+  for (const refAbs of refFiles) {
+    const text = fs.readFileSync(refAbs, "utf8").replace(/\r\n/g, "\n");
+    assertWikiPageHygiene(refAbs, text, { maxBytes: 5120, maxLines: 150 });
+    assert.ok(skillDirectTargets.has(refAbs), `Invariant 9: orphan or >1-hop wiki page not linked from SKILL.md: ${path.relative(skillRoot, refAbs)}`);
+    const backLinks = new Set(extractRelLinks(refAbs, text));
+    assert.ok(backLinks.has(skillMdPath), `Invariant 9: wiki page missing back-link to ../SKILL.md: ${path.relative(skillRoot, refAbs)}`);
+    combinedWikiTextParts.push(text);
+  }
+
+  const fullWikiCorpus = combinedWikiTextParts.join("\n");
+  for (const token of [
+    "transcript list", "transcript health", "transcript read", "transcript query",
+    "transcript step", "transcript analyze", "transcript export", "transcript access",
+    "agy-context status", "agy-context setup", "agy-context uninstall", "agy-context restore-backups",
+    "--user-export", "--sanitized", "[agy-transcript-access:", "AGY_RTK_MODE",
+    "AGY_DISABLE_BENCHMARK_GUARD", "TimerCondition", "Pure Yield", "--jq64", "mode=ro", "compaction"
+  ]) {
+    assert.ok(fullWikiCorpus.includes(token), `Invariant 9: wiki missing required coverage token '${token}'`);
+  }
+
+  const probeMod = await import("./live-wiki-legibility-probe.mjs");
+  assert.equal(probeMod.runSelfTest().ok, true, "Invariant 9: live-wiki-legibility-probe self-test failed");
+
+  console.log(`✓ All 9 Transcript CLI & skill-wiki architecture invariants verified in ${Date.now() - t0}ms`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

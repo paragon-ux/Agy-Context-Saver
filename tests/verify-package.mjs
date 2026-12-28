@@ -31,8 +31,16 @@ const REQUIRED = [
   "scripts/state-dir.mjs",
   "rules/AGENTS.md",
   "skills/context-governance/SKILL.md",
-  "skills/context-governance/references/cli.md",
-  "skills/context-governance/references/guardrails.md",
+  "skills/context-governance/references/access-policy.md",
+  "skills/context-governance/references/file-and-config-guards.md",
+  "skills/context-governance/references/rtk-and-lifecycle.md",
+  "skills/context-governance/references/tasks-and-timers.md",
+  "skills/context-governance/references/transcript-analyze-db.md",
+  "skills/context-governance/references/transcript-cli-rules.md",
+  "skills/context-governance/references/transcript-discover.md",
+  "skills/context-governance/references/transcript-export.md",
+  "skills/context-governance/references/transcript-query.md",
+  "skills/context-governance/references/transcript-read-step.md",
   "docs/architecture.md",
   "docs/governance.md",
   "docs/index.md",
@@ -54,7 +62,9 @@ const REQUIRED = [
 
 const RETIRED_DENYLIST = [
   "mcp_config.json",
-  "mcp/index.js"
+  "mcp/index.js",
+  "skills/context-governance/references/cli.md",
+  "skills/context-governance/references/guardrails.md"
 ];
 
 function validate(packages) {
@@ -123,7 +133,9 @@ function selfTest() {
     "other/private.txt",
     "../outside.txt",
     "mcp_config.json",
-    "mcp/index.js"
+    "mcp/index.js",
+    "skills/context-governance/references/cli.md",
+    "skills/context-governance/references/guardrails.md"
   ];
   for (const bad of badCases) {
     assert.throws(() => validate(fixture([bad])),
