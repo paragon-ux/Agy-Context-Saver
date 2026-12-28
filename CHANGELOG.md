@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reorganized the bundled `context-governance` skill references into 10 compact, cross-linked topic pages under `skills/context-governance/references/` (each under 5 KiB with an automated offline legibility check and an opt-in live legibility probe) so agents load only the page they need per lookup while keeping `rules/AGENTS.md` unchanged.
 - Uniform canonical cohort `agy-context transcript health --json` responses (`--parent` and multi-`--id` when every session resolves to canonical `transcript.jsonl` under the same brain root) hoist the shared root to top-level `brainDir` and omit per-session `sessions[i].filePath` so 25-child populated-token cohorts stay within the 9,200-byte inline stdout target (`totalBytes` stays on every child row, and mixed brain roots, `transcript_full.jsonl` fallbacks, and intra-session symlinks retain per-session `filePath`).
 - Direct-subagent `schedule` timers now require a strict non-self UUID in `TimerCondition`; non-UUID aliases (such as `"worker-1"`) and caller self-UUIDs are denied with a non-looping `TimerCondition="<subagentConvId>"` hint and do not write invalid keys into session backoff state.
 

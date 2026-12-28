@@ -109,7 +109,7 @@ Each normalized record exposes `fileOrdinal`, `step_index`, raw `type` (`USER_IN
 
 Output stays inside a 9,200-byte validated JSON budget. If a top-level array exceeds 9,200 bytes (up to 64 KiB raw `jq` stdout), `analyze` auto-clamps to the longest fitting prefix and returns valid JSON with `clamped: true`, `shownItems`, `totalItems`, and `next: ".[K:]"` so you can resume with `| .[K:]`. Scalars, non-array objects, and single oversized items up to 64 KiB fail closed with exact byte counts, while raw outputs over 64 KiB fail closed reporting that they exceed 65,536 bytes.
 
-Use `analyze` for structured counts and joins, and use `query "<pattern>" --summary` for regex text discovery. Because `/usr/bin/jq` recompiles regular expressions on every `test()`, `match()`, or `scan()` invocation, running `split("\n")[] | select(test(...))` across thousands of lines stalls `jq`; pre-filter whole records (or filter to a specific `step_index`) before splitting `.content`, or use `query`, which compiles ACS's bounded Thompson NFA once. See [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze) and `skills/context-governance/references/cli.md` for full flags and error classes.
+Use `analyze` for structured counts and joins, and use `query "<pattern>" --summary` for regex text discovery. Because `/usr/bin/jq` recompiles regular expressions on every `test()`, `match()`, or `scan()` invocation, running `split("\n")[] | select(test(...))` across thousands of lines stalls `jq`; pre-filter whole records (or filter to a specific `step_index`) before splitting `.content`, or use `query`, which compiles ACS's bounded Thompson NFA once. See [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze) and `skills/context-governance/references/transcript-analyze-db.md` for full flags and error classes.
 
 ```bash
 # Count records and find error steps (including detected non-zero exits and masked exit-0 shell failures) in one call
@@ -281,7 +281,7 @@ This series measures one matched 214-step forensic audit with the same model, co
 
 ## Architecture Invariants and Module Boundary
 
-The Transcript CLI enforces eight design invariants across every subcommand (verified by `tests/test-transcript-architecture.mjs`):
+The Transcript CLI enforces eight design invariants across every subcommand (verified alongside a ninth offline skill-wiki legibility invariant by `tests/test-transcript-architecture.mjs`):
 
 1. **Universal `9,200`-byte inline ceiling:** `read`, `query`, `query --summary`, `step` (single and batch, Markdown and JSON), `analyze`, and `export --sanitized` stay at or below `9,200` UTF-8 bytes by default so stdout stays beneath Antigravity's `~10 KiB` spillover cutoff. Inline `--max-chars` and direct TTY `--full` also cap at `9,200` bytes; piped `--full` and `--out <path>` (with optional `--max-chars`) expand up to `512 KB`.
 2. **Zero bare `--full` advertising:** CLI help and generated clamp or truncation footers direct callers to inline cursors (`--line-start`, `--step`, `--start`/`--end`, `--offset`), `--out <path>`, or piped `--full | rg/head/tail` rather than bare `--full`.

@@ -11,32 +11,19 @@ description: >-
 
 # Context Governance (`Agy-Context-Saver` + `RTK`)
 
-Follow always-loaded `rules/AGENTS.md` for routine reads, batched edits, Pure Yield, and transcript queries. Use this skill for the on-demand workflows below; see linked references for full flags and examples.
+Follow always-loaded `rules/AGENTS.md` for routine reads, batched edits, Pure Yield, and standard transcript queries. Open any `references/*.md` wiki page directly with `read_file` (resolve paths relative to this `SKILL.md` directory; every page is `<= 5 KiB`).
 
-## Quick Reference (On-Demand Workflows)
+## Quick Dispatch & Reference Wiki
 
-| Workflow | Command / Rule |
-| --- | --- |
-| **Sanitized handoff (`--sanitized`)** | Agent-safe redacted index (no `force_ask`, subagent-safe, workspace `--out` ok): `agy-context transcript export [--id <u1,u2> \| --parent <id>] --sanitized [--full \| --out <path>] [--json]` |
-| **Readable archive (`--user-export`)** | User-requested only (top-level `force_ask`, `~/.gemini/transcripts` `0700`, `<id>[-N].md`, child-denied): `agy-context transcript export [<id> \| --parent <id>] --user-export [dir] [--level 1\|2\|3] [--include-thinking] [--redact] [--redact-paths]` |
-| **Transcript `access`** | `agy-context transcript access [status\|off\|on\|reset\|self-only] [--mode open\|allowlist\|self-only\|deny] [--allow <id,@roster*>] [--deny <...>] [--ttl <sec>]`; or first-line launch directive `[agy-transcript-access: deny\|self-only\|allow]` |
-| **Opt-in watchdogs & remote CI** | Default local tasks use Pure Yield (no `schedule`). For unattended `/goal` or hang-prone jobs, bind `TimerCondition="<convId>/task-X"` (`45-60s` quick/hang-risk, `120-180s` test suites/builds, `300-600s` E2E/Docker; hard floor `30s -> 75s -> 188s -> 469s -> 600s`). Direct subagents: `TimerCondition="<subagentConvId>"` (strict non-self UUID; Check #1 expected-completion `>= 30s` unclamped, Check #2+ `180s -> 450s -> 600s`). Remote CI (`gh pr checks`/`gh run list`): `schedule >= 30s` (no `--watch`). |
-| **RTK & config flags** | `AGY_RTK_MODE=pregate\|off` (default `pregate`; explicit `rtk <cmd>` always works; precision tools & `--json`/`--porcelain` pass through). `AGY_DISABLE_BENCHMARK_GUARD=1` opts top-level sessions out of `benchmarks/`/`evaluation/` `force_ask`. |
-| **Setup / status / lifecycle** | `agy-context status [--json]`, `agy-context setup [--check] [--allow-degraded]`, `agy-context uninstall [--restore-backups]`, `agy-context restore-backups` (only run `uninstall`/`restore-backups` when explicitly asked) |
-
-## Choosing a `--user-export` Detail Level
-
-Pick `--level` from the user's request (add `--include-thinking` when reasoning is requested):
-
-| User request | Flag | Contents |
+| Workflow | Primary Command / Rule | Wiki Page |
 | --- | --- | --- |
-| "Export just our conversation" | `--level 1` | Dialogue only (`USER_INPUT` with XML boilerplate stripped, assistant prose, subagent responses); no tool calls or tool results |
-| "Export this session" / handoff | `--level 2` *(default)* | Dialogue plus cleaned system messages, checkpoints, error steps, and compact tool activity (`name` plus summary or safe metadata hint) |
-| "Export everything, including tool results" | `--level 3` | Full raw transcript with structured JSON tool blocks, fenced tool outputs, and intact `USER_INPUT` XML wrappers |
-
-Pass `--redact` and `--redact-paths` before sharing externally (best-effort; review output). Level 1 omits `SYSTEM_MESSAGE` (dropping subagent task briefs); keep default Level 2 for subagents.
-
-## Detailed References (Read Only If Needed)
-
-- **Hook limits, read and edit examples, watchdogs, RTK, and config protection:** Read [guardrails.md](references/guardrails.md)
-- **Full `agy-context` CLI Flag Reference & 5-Tier Access Precedence:** Read [cli.md](references/cli.md)
+| **CLI rules & anti-truncation** | Unchained `agy-context transcript`; `9,200 B` inline / `512 KB` piped `--full` or `--out`; read-only stdin filters | [transcript-cli-rules.md](references/transcript-cli-rules.md) |
+| **Discover & health telemetry** | `agy-context transcript list [<pat>] [--top-level]` and `health [<id> \| --parent <uuid\|current>] [--json]` | [transcript-discover.md](references/transcript-discover.md) |
+| **Search, errors & outlines** | `agy-context transcript query [<pat>] [--roles error] [--summary] [--last-turns 1]` (`tools`/`outline`/`summary`) | [transcript-query.md](references/transcript-query.md) |
+| **Read turns & extract steps** | `agy-context transcript read [--last-turns N]` and `step <N\|N#C> --field content\|tool_calls\|tool_args:<Key>` | [transcript-read-step.md](references/transcript-read-step.md) |
+| **Structured `jq` & DB fallback** | `agy-context transcript analyze <id> --jq '<expr>'` (or `--jq64`); read-only SQLite URI (`mode=ro`, `<= 4 KB`) | [transcript-analyze-db.md](references/transcript-analyze-db.md) |
+| **Sanitized & user export** | `agy-context transcript export <id> --sanitized` or `--user-export [dir] [--level 1\|2\|3] [--redact] [--redact-paths]` | [transcript-export.md](references/transcript-export.md) |
+| **Transcript access policies** | `agy-context transcript access [status\|off\|on\|reset\|self-only]`; line-1 `[agy-transcript-access: deny\|self-only\|allow]` | [access-policy.md](references/access-policy.md) |
+| **Tasks, watchdogs & timers** | Pure Yield default; `schedule` with `TimerCondition="<convId>/task-X"` or strict subagent UUID; remote CI `>= 30s` | [tasks-and-timers.md](references/tasks-and-timers.md) |
+| **RTK, tests & lifecycle CLI** | `AGY_RTK_MODE=pregate\|off`; `10s` sync window (`AGY_MAX_WAIT_MS`); `agy-context status\|setup\|uninstall\|restore-backups` | [rtk-and-lifecycle.md](references/rtk-and-lifecycle.md) |
+| **File, spillover & config guards** | `read_file` `<= 800L / 45 KiB`; spillovers/`COMPLETED` logs; brain subdirs; `config.json` & `AGY_DISABLE_BENCHMARK_GUARD=1` | [file-and-config-guards.md](references/file-and-config-guards.md) |
