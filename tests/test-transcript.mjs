@@ -8041,7 +8041,7 @@ try {
         else process.env.ANTIGRAVITY_CONVERSATION_ID = origCaller;
       }
 
-      // 24.4 Isolated compaction edge cases: blank-line adjacency, corrupt line reset, unindexed CHECKPOINT, and >50 checkpoints
+      // 24.4 Isolated compaction edge cases: blank-line & SYSTEM_MESSAGE adjacency, corrupt/planner reset, unindexed CHECKPOINT, and >50 checkpoints
       const edgeConv = regId("70000001-1111-4111-8111-000000000014");
       writeRawLog(edgeConv, [
         JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "/compact" }),
@@ -8054,6 +8054,49 @@ try {
       const edgeH = await checkContextHealth({ conversationId: edgeConv });
       assert.equal(edgeH.metrics.compactions[0].kind, "manual", "Blank line between /compact and CHECKPOINT must preserve manual adjacency");
       assert.equal(edgeH.metrics.compactions[1].kind, "auto", "Corrupt line between /compact and CHECKPOINT must reset to auto");
+
+      // Intervening host SYSTEM_MESSAGE between /compact USER_INPUT and CHECKPOINT (e.g. agy CLI server-restart notice) must stay manual,
+      // while PLANNER_RESPONSE -> SYSTEM_MESSAGE -> CHECKPOINT must reset to auto across all 5 surfaces
+      const sysAdjConv = regId("70000001-1111-4111-8111-000000000017");
+      const sysAdjRecs = [
+        { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>" },
+        { step_index: 1, type: "SYSTEM_MESSAGE", status: "DONE", content: "[Notice] All your subagents and background tasks have been stopped due to server restart." },
+        { step_index: 2, type: "CHECKPOINT", status: "DONE", content: "# Resuming from a compaction\nCLI manual compact" },
+        { step_index: 3, type: "USER_INPUT", status: "DONE", content: "/compact" },
+        { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", content: "No compaction happened" },
+        { step_index: 5, type: "SYSTEM_MESSAGE", status: "DONE", content: "[Notice] unrelated system message" },
+        { step_index: 6, type: "CHECKPOINT", status: "DONE", content: "# Resuming from a compaction\nLater auto compact" }
+      ];
+      writeRawLog(sysAdjConv, sysAdjRecs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const sysAdjH = await checkContextHealth({ conversationId: sysAdjConv });
+      assert.deepEqual(sysAdjH.metrics.compactions.map((c) => [c.step, c.kind]), [[2, "manual"], [6, "auto"]]);
+      const sysAdjQ = await queryTranscript({ conversationId: sysAdjConv, roles: ["checkpoint"], summaryOnly: true });
+      assert.deepEqual(sysAdjQ.items.map((x) => [x.step_index, x.compactionKind]), [[2, "manual"], [6, "auto"]]);
+      const sysAdjR = await readTranscript({ conversationId: sysAdjConv, offset: 2, limit: 1 });
+      assert.equal(sysAdjR.steps[0].compactionKind, "manual");
+      const sysAdjExpDir = fs.mkdtempSync(path.join(os.tmpdir(), "acs-sysadj-exp-"));
+      try {
+        const sysAdjExp = await exportReadableTranscriptToDir({ conversationIds: [sysAdjConv], outDir: sysAdjExpDir, level: 2 });
+        const sysAdjTxt = fs.readFileSync(sysAdjExp.files[0].outputPath, "utf-8");
+        assert.match(sysAdjTxt, /### \[Step 2 \| CHECKPOINT\] \[manual \/compact\]/);
+        assert.match(sysAdjTxt, /### \[Step 6 \| CHECKPOINT\] \[auto-compact\]/);
+      } finally {
+        fs.rmSync(sysAdjExpDir, { recursive: true, force: true });
+      }
+      const sysAdjExpr = '[.[] | select(.type=="CHECKPOINT") | {step_index, compactionKind}]';
+      const prevCallerSys = process.env.ANTIGRAVITY_CONVERSATION_ID;
+      process.env.ANTIGRAVITY_CONVERSATION_ID = sysAdjConv;
+      try {
+        assert.equal(recordTranscriptHookGrant({ callerConvId: sysAdjConv, subcommand: "analyze", targetConvId: sysAdjConv, mode: "open", requestDigest: computeAnalyzeRequestDigest(sysAdjExpr) }), true);
+        const sysAdjAn = analyzeTranscript({ conversationId: sysAdjConv, expression: sysAdjExpr });
+        if (!sysAdjAn.isError || (sysAdjAn.errorCode !== "JQ_MISSING" && sysAdjAn.errorCode !== "JQ_UNSUPPORTED")) {
+          assert.equal(sysAdjAn.isError, undefined, sysAdjAn.error);
+          assert.deepEqual(JSON.parse(sysAdjAn.json).results[0], [{ step_index: 2, compactionKind: "manual" }, { step_index: 6, compactionKind: "auto" }]);
+        }
+      } finally {
+        if (prevCallerSys === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+        else process.env.ANTIGRAVITY_CONVERSATION_ID = prevCallerSys;
+      }
 
       const unidxCompConv = regId("70000001-1111-4111-8111-000000000015");
       writeRawLog(unidxCompConv, JSON.stringify({ type: "CHECKPOINT", content: "unindexed" }) + "\n");
