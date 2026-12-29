@@ -14,13 +14,13 @@
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql"><img src="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql/badge.svg" alt="CodeQL"></a>
 </p>
 
-Long Google Antigravity sessions hit compaction early because four context leaks compound across turns: verbose build and test output, full-file dumps on large files, status-polling doomloops during background waits, and raw megabyte log reads when checking prior turns. Every extra turn re-sends the accumulated context window from cache.
+Long Google Antigravity sessions hit compaction early when four context leaks compound across turns: verbose build and test output, full-file dumps, status-polling doomloops, and raw log reads. **Agy-Context-Saver** plugs all four. In early results across 4 matched transcript workloads, it cut combined input and cache tokens by **81.9%** (48.8% less non-cache input, 84.2% fewer cache reads) and ran **1.59x faster** end-to-end. On a 214-step forensic audit, its tool phase finished **7.06x faster** before final report write (47 s vs. 332 s).
 
-**Agy-Context-Saver** plugs all four leaks on Linux, macOS, and Windows with zero external npm dependencies, installing two modules together. **Core ACS** combines live-session guardrails with [RTK](https://github.com/rtk-ai/rtk). **ACS-Transcript** is a high-speed local transcript engine for log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context.
+One install ships two modules. **Core ACS** combines live-session guardrails with [RTK](https://github.com/rtk-ai/rtk). **ACS-Transcript** is a local transcript engine for log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context.
 
 ## Quickstart
 
-Requires Node.js 22+ and Google Antigravity Desktop 2.0+ or `agy` CLI (maintainer tests on `agy` 1.6.1). Setup reuses RTK 1.1.0+ or downloads a SHA-256-verified binary. Run `agy-context setup` (not `agy plugin install` alone) to register the global hook, CLI shims, and RTK, then reload Antigravity after setup or uninstall.
+Requires Node.js 22+ and Google Antigravity Desktop 2.0+ or `agy` CLI on Linux, macOS, and Windows (zero external npm dependencies; maintainer tests on `agy` 1.6.1). Setup reuses RTK 1.1.0+ or downloads a SHA-256-verified binary. Run `agy-context setup` (not `agy plugin install` alone) to register the global hook, CLI shims, and RTK, then reload Antigravity after setup or uninstall.
 
 ```bash
 npx --package=agy-context-saver agy-context setup
