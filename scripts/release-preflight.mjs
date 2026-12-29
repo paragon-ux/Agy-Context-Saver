@@ -84,6 +84,11 @@ export function runReleasePreflight() {
     if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(pkg.version ?? '')) {
       errors.push(`package.json version is not a valid semver release version: ${JSON.stringify(pkg.version)}.`);
     }
+    if (typeof pkg.description !== 'string' || !pkg.description.trim()) {
+      errors.push('package.json must define a non-empty "description".');
+    } else if (pkg.description.length > 255) {
+      errors.push(`package.json "description" exceeds npm's 255-character limit (${pkg.description.length} chars).`);
+    }
 
     const pluginText = readText('plugin.json');
     if (pluginText) {
@@ -112,6 +117,11 @@ export function runReleasePreflight() {
         const authorName = typeof pluginManifest.author === 'string' ? pluginManifest.author : pluginManifest.author?.name;
         if (typeof authorName !== 'string' || !authorName.trim()) {
           errors.push('plugin.json must define "author" for Marketplace readiness.');
+        } else if (typeof pluginManifest.author === 'object' && !pluginManifest.author?.url) {
+          warnings.push('plugin.json "author" object omits "url".');
+        }
+        if (typeof pluginManifest.description === 'string' && pluginManifest.description.length > 160) {
+          warnings.push(`plugin.json "description" exceeds Marketplace 160-character guideline (${pluginManifest.description.length} chars).`);
         }
         if (typeof pluginManifest.logo !== 'string' || !pluginManifest.logo.trim()) {
           errors.push('plugin.json must define "logo".');

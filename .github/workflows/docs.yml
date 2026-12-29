@@ -6,12 +6,14 @@ on:
       - main
     paths:
       - "docs/**"
+      - "overrides/**"
       - "zensical.toml"
       - "README.md"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "docs/**"
+      - "overrides/**"
       - "zensical.toml"
       - "README.md"
       - ".github/workflows/docs.yml"
@@ -42,7 +44,7 @@ jobs:
         run: pip install "zensical==0.0.74"
 
       - name: Build documentation
-        run: zensical build
+        run: zensical build --clean --strict
 
       - name: Check GitHub Pages status
         id: pages

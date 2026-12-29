@@ -1,8 +1,12 @@
 {
   "name": "agy-context-saver",
-  "version": "2.3.1",
-  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall. Standalone, and compatible with Agy-Squad and Agy-Orchestrator.",
+  "version": "2.4.0",
+  "description": "Google Antigravity plugin: save tokens and stop context leaks with a session hook (RTK shell compression, file-read caps, polling backoff) and local CLI transcript recall after compaction. Works standalone or with Agy-Squad and Agy-Orchestrator.",
   "main": "lib/transcript-core.mjs",
+  "exports": {
+    ".": "./lib/transcript-core.mjs",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "agy-context": "bin/agy-context.mjs",
     "agy-context-saver": "bin/agy-context.mjs"
@@ -16,11 +20,12 @@
     "preflight": "node scripts/release-preflight.mjs",
     "verify:package": "node tests/verify-package.mjs --self-test && npm pack --dry-run --json | node tests/verify-package.mjs -",
     "check:syntax": "node scripts/check-syntax.mjs",
-    "test": "node scripts/check-syntax.mjs && node tests/test-hook.mjs && node tests/test-transcript.mjs && node tests/test-transcript-architecture.mjs && node tests/test-rtk-integration.mjs && node tests/test-output-governance.mjs && node tests/test-e2e-probes.mjs && node tests/test-performance-probes.mjs && node tests/test-installed-verification.mjs && node tests/test-lifecycle-rollback.mjs && node tests/test-check-only-readonly.mjs && node tests/test-malformed-config-preservation.mjs && node tests/test-rtk-ledger-fresh-install.mjs && node tests/verify-package.mjs --self-test"
+    "test": "node scripts/check-syntax.mjs && node tests/test-hook.mjs && node tests/test-transcript.mjs && node tests/test-transcript-architecture.mjs && node tests/test-rtk-integration.mjs && node tests/test-output-governance.mjs && node tests/test-e2e-probes.mjs && node tests/test-performance-probes.mjs && node tests/test-installed-verification.mjs && node tests/test-lifecycle-rollback.mjs && node tests/test-check-only-readonly.mjs && node tests/test-malformed-config-preservation.mjs && node tests/test-rtk-ledger-fresh-install.mjs && node tests/verify-package.mjs --self-test",
+    "docs": "zensical serve"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/paragon-ux/Agy-Context-Saver.git"
+    "url": "git+https://github.com/paragon-ux/Agy-Context-Saver.git"
   },
   "homepage": "https://paragon-ux.github.io/Agy-Context-Saver/",
   "bugs": {
@@ -34,11 +39,16 @@
   },
   "keywords": [
     "antigravity",
-    "cli",
-    "rtk",
-    "gemini",
+    "google-antigravity",
+    "antigravity-plugin",
+    "agy-plugin",
+    "antigravity-ide",
+    "token-optimization",
     "context-window",
+    "context-management",
     "lifecycle-hooks",
+    "rtk",
+    "transcript-search",
     "agentic-coding"
   ],
   "files": [
@@ -49,8 +59,10 @@
     "!docs/plans",
     "!docs/reviews/**",
     "!docs/reviews",
+    "!docs/assets/social-preview.png",
     "lib",
     "scripts",
+    "!scripts/release-preflight.mjs",
     "rules",
     "skills",
     "hooks.json",

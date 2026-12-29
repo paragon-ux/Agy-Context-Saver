@@ -329,7 +329,7 @@ try {
       });
       assert.notEqual(cleanStatus.status, 0);
       assert.match(cleanStatus.stdout, /Overall Status:\s*NOT INSTALLED/);
-      assert.match(cleanStatus.stdout, /Next step:\s*run 'npx --package=agy-context-saver agy-context setup'/);
+      assert.match(cleanStatus.stdout, /Next step:\s*run 'npx --package=agy-context-saver@latest agy-context setup'/);
 
       const cleanStatusJson = spawnSync(process.execPath, [installScriptPath, "--status", "--json"], {
         env: emptyPathEnv,
@@ -378,7 +378,7 @@ try {
 
       // UX-ACS-003: PATH warning + copy-paste export snippet + npx fallback emitted when uxBinDir is absent from PATH
       assert.match(setupOffPath.stdout, /\[NEXT STEP\] CLI bin directory is not on your PATH/);
-      assert.match(setupOffPath.stdout, /npx --package=agy-context-saver agy-context status/);
+      assert.match(setupOffPath.stdout, /npx --package=agy-context-saver@latest agy-context status/);
       if (process.platform === "win32") {
         assert.match(setupOffPath.stdout, /\$env:Path/);
         assert.match(setupOffPath.stdout, /CreateSubKey\("Environment"\)/);
@@ -461,7 +461,7 @@ try {
       });
       assert.notEqual(partialStatus.status, 0);
       assert.match(partialStatus.stdout, /Overall Status:\s*PARTIAL INSTALLATION/);
-      assert.match(partialStatus.stdout, /Next step:\s*run 'npx --package=agy-context-saver agy-context setup'/);
+      assert.match(partialStatus.stdout, /Next step:\s*run 'npx --package=agy-context-saver@latest agy-context setup'/);
 
       // UX-ACS-001 + PT-SCRIPT-002: Uninstall removes managed rtk shim cleanly and emits Antigravity reload notice
       const uninstallManaged = spawnSync(process.execPath, [installScriptPath, "--uninstall"], {
@@ -622,7 +622,7 @@ try {
       assert.match(winPathLines, /RegistryValueKind\]::ExpandString/);
       assert.match(winPathLines, /-notcontains/);
       assert.equal(winPathLines.includes('SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable'), false, "Unsafe REG_SZ flattening snippet must not be emitted (DOC-001)");
-      assert.match(winPathLines, /npx --package=agy-context-saver agy-context status/);
+      assert.match(winPathLines, /npx --package=agy-context-saver@latest agy-context status/);
 
       if (process.platform === "win32") {
         // Verify the pure PowerShell PATH normalization logic handles $null, trailing ';', REG_EXPAND_SZ vars, and idempotent re-run

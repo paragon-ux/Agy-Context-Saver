@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-context-saver",
   "displayName": "Agy-Context-Saver",
-  "version": "2.3.1",
-  "description": "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall. Standalone, and compatible with Agy-Squad and Agy-Orchestrator.",
+  "version": "2.4.0",
+  "description": "Save tokens and stop context leaks in Google Antigravity: RTK shell compression, file-read caps, polling backoff, and local transcript recall after compaction.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "paragon-ux",
@@ -13,17 +13,18 @@
   "repository": "https://github.com/paragon-ux/Agy-Context-Saver",
   "license": "MIT",
   "keywords": [
-    "antigravity",
-    "cli",
-    "rtk",
-    "gemini",
+    "token-optimization",
     "context-window",
+    "context-management",
     "lifecycle-hooks",
+    "rtk",
+    "transcript-search",
+    "agent-governance",
     "agentic-coding"
   ],
   "suggestedPrompts": [
-    "Run agy-context transcript health to audit turns, errors, masked failures, background tasks, and polling",
-    "Search earlier or pre-compaction steps for tool errors and exact line ranges using agy-context transcript query and step",
-    "Inspect recent conversation turns cleanly without raw JSON bloat using agy-context transcript read"
+    "Search my earlier or pre-compaction turns in this session for tool errors and exact file edits",
+    "Audit this session's turns, errors, masked failures, and token or compaction stats with agy-context transcript health",
+    "Export this conversation as a sanitized Markdown report to disk without dumping raw logs into chat"
   ]
 }

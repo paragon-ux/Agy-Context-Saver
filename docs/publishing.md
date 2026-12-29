@@ -17,8 +17,10 @@ The `"files"` list in `package.json` defines the published npm package contents:
   "!docs/plans",
   "!docs/reviews/**",
   "!docs/reviews",
+  "!docs/assets/social-preview.png",
   "lib",
   "scripts",
+  "!scripts/release-preflight.mjs",
   "rules",
   "skills",
   "hooks.json",
@@ -33,8 +35,10 @@ The `"files"` list in `package.json` defines the published npm package contents:
 
 Excluded from the npm tarball:
 - `docs/plans/` and `docs/reviews/` (internal maintainer architecture ledgers and review records)
+- `docs/assets/social-preview.png` (web OpenGraph social card served by GitHub Pages)
+- `scripts/release-preflight.mjs` (maintainer release preflight check)
 - `tests/` (unit, integration, and lifecycle test suites)
-- `zensical.toml` (docs site generator configuration)
+- `zensical.toml` and `overrides/` (docs site generator configuration and HTML templates)
 - Local `.gitignore`d binaries (such as `bin/rtk`), temporary files, and scratch directories
 
 ---

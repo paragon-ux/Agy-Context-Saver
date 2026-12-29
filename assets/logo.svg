@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="acs-logo-title acs-logo-desc">
+  <title id="acs-logo-title">Agy-Context-Saver</title>
+  <desc id="acs-logo-desc">Double-walled indigo-violet shield crest enclosing a central pulse ring and four context boundary synapse nodes.</desc>
   <defs>
     <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#4F46E5" />
@@ -6,46 +8,53 @@
       <stop offset="100%" stop-color="#2563EB" />
     </linearGradient>
     <linearGradient id="coreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8" />
-      <stop offset="100%" stop-color="#818CF8" />
+      <stop offset="0%" class="core-start" />
+      <stop offset="100%" class="core-end" />
     </linearGradient>
-    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#4F46E5" flood-opacity="0.35" />
-    </filter>
   </defs>
+  <style>
+    .core-start { stop-color: #0284C7; }
+    .core-end { stop-color: #4F46E5; }
+    .node-v { stroke: #0284C7; fill: #0284C7; }
+    .node-h { stroke: #4F46E5; fill: #4F46E5; }
+    @media (prefers-color-scheme: dark) {
+      .core-start { stop-color: #38BDF8; }
+      .core-end { stop-color: #818CF8; }
+      .node-v { stroke: #38BDF8; fill: #38BDF8; }
+      .node-h { stroke: #818CF8; fill: #818CF8; }
+    }
+  </style>
 
   <!-- Outer Shield Outline -->
-  <path d="M 64 15 C 85 26 101 30 105 32 C 105 64 94 96 64 113 C 34 96 23 64 23 32 C 27 30 43 26 64 15 Z"
-        fill="none" 
-        stroke="url(#shieldGrad)" 
-        stroke-width="5" 
-        stroke-linejoin="round"
-        filter="url(#glow)" />
-
-  <!-- Inner Protective Plate -->
-  <path d="M 64 24 C 81 33 92 36 96 38 C 96 65 86 90 64 104 C 42 90 32 65 32 38 C 36 36 47 33 64 24 Z"
-        fill="url(#shieldGrad)" 
-        fill-opacity="0.12" 
-        stroke="url(#coreGrad)" 
-        stroke-width="2.5" 
+  <path d="M 64 16 C 85 27 101 31 105 33 C 105 64 94 95 64 112 C 34 95 23 64 23 33 C 27 31 43 27 64 16 Z"
+        fill="none"
+        stroke="url(#shieldGrad)"
+        stroke-width="5"
         stroke-linejoin="round" />
 
-  <!-- Dynamic Energy Node / Context Saver Symbol -->
+  <!-- Inner Protective Plate -->
+  <path d="M 64 25 C 81 34 92 37 96 39 C 96 65 86 89 64 103 C 42 89 32 65 32 39 C 36 37 47 34 64 25 Z"
+        fill="url(#shieldGrad)"
+        fill-opacity="0.12"
+        stroke="url(#coreGrad)"
+        stroke-width="2.5"
+        stroke-linejoin="round" />
+
   <!-- Central Pulse Ring -->
   <circle cx="64" cy="62" r="14" fill="none" stroke="url(#coreGrad)" stroke-width="3" stroke-dasharray="4 3" />
-  
+
   <!-- Central Shield Core Dot -->
   <circle cx="64" cy="62" r="6" fill="url(#coreGrad)" />
 
-  <!-- Synapse Rings (Context Boundary Links) -->
-  <line x1="64" y1="36" x2="64" y2="48" stroke="#38BDF8" stroke-width="3" stroke-linecap="round" />
-  <line x1="64" y1="76" x2="64" y2="88" stroke="#38BDF8" stroke-width="3" stroke-linecap="round" />
-  <line x1="42" y1="62" x2="50" y2="62" stroke="#818CF8" stroke-width="3" stroke-linecap="round" />
-  <line x1="78" y1="62" x2="86" y2="62" stroke="#818CF8" stroke-width="3" stroke-linecap="round" />
+  <!-- Context Boundary Links -->
+  <line x1="64" y1="36" x2="64" y2="48" class="node-v" stroke-width="3" stroke-linecap="round" />
+  <line x1="64" y1="76" x2="64" y2="88" class="node-v" stroke-width="3" stroke-linecap="round" />
+  <line x1="42" y1="62" x2="50" y2="62" class="node-h" stroke-width="3" stroke-linecap="round" />
+  <line x1="78" y1="62" x2="86" y2="62" class="node-h" stroke-width="3" stroke-linecap="round" />
 
   <!-- Node Dots -->
-  <circle cx="64" cy="34" r="3.5" fill="#38BDF8" />
-  <circle cx="64" cy="90" r="3.5" fill="#38BDF8" />
-  <circle cx="40" cy="62" r="3.5" fill="#818CF8" />
-  <circle cx="88" cy="62" r="3.5" fill="#818CF8" />
+  <circle cx="64" cy="34" r="3.5" class="node-v" stroke="none" />
+  <circle cx="64" cy="90" r="3.5" class="node-v" stroke="none" />
+  <circle cx="40" cy="62" r="3.5" class="node-h" stroke="none" />
+  <circle cx="88" cy="62" r="3.5" class="node-h" stroke="none" />
 </svg>

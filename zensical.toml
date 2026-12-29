@@ -1,9 +1,12 @@
 [project]
 site_url = "https://paragon-ux.github.io/Agy-Context-Saver/"
 site_name = "Agy-Context-Saver Documentation"
-site_description = "Core ACS (PreToolUse hook + RTK compression) guards live Antigravity sessions; ACS-Transcript audits logs 7.06x faster with post-compaction recall. Standalone, and compatible with Agy-Squad and Agy-Orchestrator."
+site_description = "Save tokens and stop context leaks in Google Antigravity: RTK shell compression, file-read caps, polling backoff, and local transcript recall after compaction."
 site_author = "paragon-ux"
 copyright = "Copyright &copy; 2026 paragon-ux. Released under the MIT License."
+extra_css = [
+  "stylesheets/extra.css",
+]
 
 repo_url = "https://github.com/paragon-ux/Agy-Context-Saver"
 repo_name = "paragon-ux/Agy-Context-Saver"
@@ -36,6 +39,9 @@ nav = [
 
 [project.theme]
 language = "en"
+custom_dir = "overrides"
+logo = "assets/logo.svg"
+favicon = "assets/logo.svg"
 features = [
   "announce.dismiss",
   "content.code.annotate",
@@ -75,6 +81,10 @@ toggle.name = "Switch to system preference"
 [[project.extra.social]]
 icon = "fontawesome/brands/github"
 link = "https://github.com/paragon-ux/Agy-Context-Saver"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/npm"
+link = "https://www.npmjs.com/package/agy-context-saver"
 
 [project.markdown_extensions]
 abbr = {}

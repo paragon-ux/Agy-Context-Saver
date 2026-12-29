@@ -26,7 +26,6 @@ const REQUIRED = [
   "scripts/hook/task-guard.mjs",
   "scripts/install-register.mjs",
   "scripts/provision-rtk.mjs",
-  "scripts/release-preflight.mjs",
   "scripts/rtk-run.mjs",
   "scripts/state-dir.mjs",
   "rules/AGENTS.md",
@@ -57,10 +56,12 @@ const REQUIRED = [
   "docs/assets/architecture-overview.svg",
   "docs/assets/default-vs-context-saver.svg",
   "docs/assets/hook-interception-flow.svg",
+  "docs/assets/logo.svg",
   "docs/assets/roadmap-phases.svg",
   "docs/assets/transcript-access-governance.svg",
   "docs/assets/transcript-cli-benchmark.svg",
-  "docs/assets/transcript-cli-vs-native.svg"
+  "docs/assets/transcript-cli-vs-native.svg",
+  "docs/stylesheets/extra.css"
 ];
 
 const RETIRED_DENYLIST = [
@@ -96,7 +97,9 @@ function validate(packages) {
       lower === "docs/plans" ||
       lower.startsWith("docs/plans/") ||
       lower === "docs/reviews" ||
-      lower.startsWith("docs/reviews/")
+      lower.startsWith("docs/reviews/") ||
+      lower === "docs/assets/social-preview.png" ||
+      lower === "scripts/release-preflight.mjs"
     );
   };
   const allowed = names.filter((name) =>
@@ -131,6 +134,8 @@ function selfTest() {
     "docs/plans/LEDGER.md",
     "docs/reviews",
     "docs/reviews/audit.md",
+    "docs/assets/social-preview.png",
+    "scripts/release-preflight.mjs",
     "docs/package.tgz",
     "scripts/debug.log",
     "other/private.txt",

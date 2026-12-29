@@ -1,6 +1,6 @@
 # CLI & Hook Reference
 
-`Agy-Context-Saver` (`v2.3.0`) ships two CLI and runtime surfaces through `bin/agy-context.mjs` (installed to `~/.gemini/antigravity/bin/agy-context`):
+`Agy-Context-Saver` ships two CLI and runtime surfaces through `bin/agy-context.mjs` (installed to `~/.gemini/antigravity/bin/agy-context`):
 
 - **ACS-Transcript (`agy-context transcript`, Sections 1 to 7):** Local transcript discovery, health checks, search, line-bounded step extraction, bounded `jq` analysis, Markdown exports, and optional parent-to-child access policies. For benchmarks and workflow guidance against native Antigravity JSONL logs, see [ACS-Transcript vs. Native Antigravity](transcript-cli.md).
 - **Core ACS (`agy-context` + `PreToolUse` hook + RTK `>= 1.1.0`, Workspace File Bounds below and Section 8):** The single global `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`), and lifecycle commands (`status`, `setup`, `uninstall`, `restore-backups`).

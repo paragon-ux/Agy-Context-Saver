@@ -63,7 +63,7 @@ const PACKAGE_VERSION = (() => {
 })();
 
 const DOC_EXCLUDED_ENTRIES = new Set(["plans", "reviews"]);
-const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "scratch", "site", "artifacts", "tests"]);
+const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "overrides", "scratch", "site", "artifacts", "tests"]);
 
 export function formatGlobalHookCommand(scriptPath, platform = os.platform(), nodeExecPath = process.execPath) {
   const normalized = String(scriptPath || "").replace(/\\/g, "/");
@@ -174,8 +174,8 @@ export function formatPathOnboardingLines(antigravityBinDir, { platform = os.pla
       "  PowerShell (persistent user PATH, preserves REG_EXPAND_SZ):",
       '    $bin = "$env:USERPROFILE\\.gemini\\antigravity\\bin"; $raw = "%USERPROFILE%\\.gemini\\antigravity\\bin"; $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment"); try { $cur = [string]$k.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $parts = @($cur -split ";" | Where-Object { $_.Trim() }); $norm = @($parts | ForEach-Object { $_.TrimEnd("\\") }); if ($norm -notcontains $bin -and $norm -notcontains $raw) { $k.SetValue("Path", (($parts + $raw) -join ";"), [Microsoft.Win32.RegistryValueKind]::ExpandString) } } finally { $k.Close() }',
       "  Or run without modifying PATH:",
-      "    npx --package=agy-context-saver agy-context status",
-      "    npx --package=agy-context-saver agy-context uninstall"
+      "    npx --package=agy-context-saver@latest agy-context status",
+      "    npx --package=agy-context-saver@latest agy-context uninstall"
     ];
   }
   return [
@@ -183,8 +183,8 @@ export function formatPathOnboardingLines(antigravityBinDir, { platform = os.pla
     "  Bash / Zsh (add to ~/.bashrc or ~/.zshrc):",
     '    export PATH="$HOME/.gemini/antigravity/bin:$PATH"',
     "  Or run without modifying PATH:",
-    "    npx --package=agy-context-saver agy-context status",
-    "    npx --package=agy-context-saver agy-context uninstall"
+    "    npx --package=agy-context-saver@latest agy-context status",
+    "    npx --package=agy-context-saver@latest agy-context uninstall"
   ];
 }
 
@@ -871,6 +871,8 @@ export async function runInstall(options = {}) {
     const parts = rel.split(path.sep);
     if (COPY_EXCLUDED_TOP_DIRS.has(parts[0])) return false;
     if (parts[0] === "docs" && DOC_EXCLUDED_ENTRIES.has(parts[1])) return false;
+    if (parts[0] === "docs" && parts[1] === "assets" && parts[2] === "social-preview.png") return false;
+    if (parts[0] === "scripts" && parts[1] === "release-preflight.mjs") return false;
     return true;
   };
 
@@ -1232,7 +1234,7 @@ export function runStatus(options = {}) {
       "    then re-run 'agy-context setup', or run 'agy-context setup --allow-degraded' to stay in hook-only degraded mode.\n"
     );
   } else if (!existing.isInstalled || overallLabel === "PARTIAL INSTALLATION") {
-    log("Next step: run 'npx --package=agy-context-saver agy-context setup' (or 'agy-context setup') to install/repair.\n");
+    log("Next step: run 'npx --package=agy-context-saver@latest agy-context setup' (or 'agy-context setup') to install/repair.\n");
   }
   if (cliShim.exists && !cliShim.onPath) {
     for (const line of formatPathOnboardingLines(antigravityBinDir)) log(line);

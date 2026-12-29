@@ -1,6 +1,6 @@
 # Agy-Context-Saver
 
-Agy-Context-Saver stops the four compounding context leaks in long Google Antigravity sessions (noisy build/test output, full-file dumps, status-polling doomloops, and raw log spelunking) on Linux, macOS, and Windows (Node.js 22+, zero external npm dependencies). Across `4` matched transcript workloads against plugin-isolated native Antigravity, it cut combined input + cache tokens by **`-81.9%`** (`5.54x` fewer), tool turns by **`-71.5%`**, and stdout spillovers from `54` to `0` (`1.59x` end-to-end faster); on the 214-step forensic audit, its audit tool phase ran **`7.06x` faster** (`47 s` vs. `332 s` before final report write, `N=1` final; `N=3` prior median `78 s`, `4.26x`).
+Agy-Context-Saver stops the four compounding context leaks in long Google Antigravity sessions (noisy build/test output, full-file dumps, status-polling doomloops, and raw log spelunking) on Linux, macOS, and Windows (Node.js 22+, zero external npm dependencies). Across `4` matched transcript workloads against plugin-isolated native Antigravity, it cut combined input + cache tokens by **`-81.9%`** (`5.54x` fewer; `48.8%` less non-cache input, `84.2%` fewer cache reads; early `N=1` per workload pair), tool turns by **`-71.5%`**, and stdout spillovers from `54` to `0` (`1.59x` end-to-end faster); on the 214-step forensic audit, its audit tool phase ran **`7.06x` faster** (`47 s` vs. `332 s` before final report write, `N=1` final; `N=3` prior median `78 s`, `4.26x`).
 
 One install ships two modules backed by `rules/AGENTS.md` (`3.4 KB`) and `10` on-demand local reference pages (`<= 5 KiB` each):
 
@@ -46,5 +46,5 @@ Reload Antigravity Desktop IDE or start a new session after setup or uninstall s
 
 Agy-Squad, Agy-Orchestrator, and Agy-Context-Saver are standalone Antigravity plugins. Each works on its own, and all three are compatible when installed together.
 
-- [Agy-Squad](https://paragon-ux.github.io/Agy-Squad/) adds `/swarm` and subagent teams with bounded squads, read-only reviewers, and SHA-256 audited reports.
-- [Agy-Orchestrator](https://paragon-ux.github.io/Agy-Orchestrator/) adds `/orchestrate`, model-aware subagent delegation for multi-step coding, porting, and refactoring.
+- [Agy-Squad](https://paragon-ux.github.io/Agy-Squad/) governs `/swarm` boards and `invoke_subagent` cohorts alongside turnkey review commands (`/pr-review`, `/full-review`, `/day-one-review`) and SHA-256 + transcript-audited evidence bundles.
+- [Agy-Orchestrator](https://paragon-ux.github.io/Agy-Orchestrator/) adds `/orchestrate` as a pure skill (`0` hooks, `0` MCP) for single-coordinator coupled edits, live browser checks, and linear cold-context review.
