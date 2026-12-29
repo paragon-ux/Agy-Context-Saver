@@ -47,7 +47,7 @@ Core ACS is an application-layer guardrail designed to keep sessions lean and st
 
 ### Protected configuration, state, and benchmark files
 
-Core ACS hard-denies edits to `~/.gemini/config/hooks.json`, backup files, plugin files, conversation databases, and hook state. Non-destructive edits to `~/.gemini/config/{config,mcp_config}.json` (or `~/.gemini/antigravity/{config,mcp_config}.json`) prompt for confirmation (`force_ask`) in unrestricted top-level sessions, while all child sessions are hard-denied from editing those config files, running `--user-export`, or running mutating `agy-context` lifecycle commands. Edits to benchmark or evaluation directories (`benchmarks/`, `evaluation/`, `evaluators/`, `scoring/`, `ground_truth/`, `prompt_templates/`) also prompt for confirmation unless opted out with `AGY_DISABLE_BENCHMARK_GUARD=1`.
+Core ACS hard-denies edits to `~/.gemini/config/hooks.json`, backup files, plugin files, conversation databases, and hook state. Non-destructive edits to `~/.gemini/config/{config,mcp_config}.json` (or `~/.gemini/antigravity/{config,mcp_config}.json`) prompt for confirmation (`force_ask`) in unrestricted top-level sessions, while all child sessions are hard-denied from editing those config files or running `--user-export`, and restricted child sessions are also hard-denied from running mutating `agy-context` lifecycle commands. Edits to benchmark or evaluation directories (`benchmarks/`, `evaluation/`, `evaluators/`, `scoring/`, `ground_truth/`, `prompt_templates/`) also prompt for confirmation unless opted out with `AGY_DISABLE_BENCHMARK_GUARD=1`.
 
 ### Parent-controlled child transcript access
 
