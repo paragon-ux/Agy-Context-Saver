@@ -18,6 +18,35 @@ Long Google Antigravity sessions hit compaction early because four context leaks
 
 **Agy-Context-Saver** plugs all four leaks on Linux, macOS, and Windows with zero external npm dependencies, installing two modules together. **Core ACS** combines live-session guardrails with [RTK](https://github.com/rtk-ai/rtk). **ACS-Transcript** is a high-speed local transcript engine for log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context.
 
+## Quickstart
+
+Requires Node.js 22+ and Google Antigravity Desktop 2.0+ or `agy` CLI (maintainer tests on `agy` 1.6.1). Setup reuses RTK 1.1.0+ or downloads a SHA-256-verified binary. Run `agy-context setup` (not `agy plugin install` alone) to register the global hook, CLI shims, and RTK, then reload Antigravity after setup or uninstall.
+
+```bash
+npx --package=agy-context-saver agy-context setup
+npx --package=agy-context-saver agy-context status
+```
+
+Full file audit: [What setup changes on your machine](https://paragon-ux.github.io/Agy-Context-Saver/installation/#what-setup-changes-on-your-machine).
+
+### To undo it
+
+```bash
+# Pause live hook (standalone transcript commands stay active; resume with: agy plugin enable agy-context-saver)
+agy plugin disable agy-context-saver
+
+# Remove hooks, shims, and registration (add --restore-backups to restore prior hooks or legacy v1.x MCP entries)
+npx --package=agy-context-saver agy-context uninstall
+```
+
+Other plugins' hooks, third-party MCP servers, and pre-existing user RTK binaries and config stay untouched by uninstall. Reload Antigravity after uninstalling.
+
+## What you type & what your agent sees
+
+**What you type:** Nothing new. Chat and run builds or tests normally while Core ACS guards tool calls. Ask for prior work ("what command did I run before compaction?", "export this conversation as Markdown") and the model runs `agy-context transcript` automatically. You can also run the 6 standalone commands directly in a terminal (for example, `agy-context transcript list`), while 2 more handle in-session `jq` analysis and live child access governance.
+
+**What your agent sees:** Always-loaded `rules/AGENTS.md` (3.4 KB), 10 on-demand reference pages (4 Core ACS, 6 ACS-Transcript), and short hints on oversized reads or polling loops. For transcripts, it receives structured summaries with step/line pointers, masked exit-0 error detection, and token/compaction telemetry instead of raw JSONL.
+
 ## What you get over native Antigravity
 
 ### Core ACS: execution control and doom-loop prevention
@@ -61,35 +90,6 @@ Early results (`N=1` per workload pair, headless): discounted cache reads mean A
 - **Fixed prompt footprint:** Registers `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for always-loaded `rules/AGENTS.md` + skill metadata). Short, clean 4-turn edits over small files do not pay back that upfront cost immediately; Core ACS targets multi-turn sessions, noisy test/build suites, large files, and async waits.
 
 Full tables and methodology: [Why the benchmark numbers move together](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/#why-the-benchmark-numbers-move-together).
-
-## What you type & what your agent sees
-
-**What you type:** Nothing new. Chat and run builds or tests normally while Core ACS guards tool calls. Ask for prior work ("what command did I run before compaction?", "export this conversation as Markdown") and the model runs `agy-context transcript` automatically. You can also run the 6 standalone commands directly in a terminal (for example, `agy-context transcript list`), while 2 more handle in-session `jq` analysis and live child access governance.
-
-**What your agent sees:** Always-loaded `rules/AGENTS.md` (3.4 KB), 10 on-demand reference pages (4 Core ACS, 6 ACS-Transcript), and short hints on oversized reads or polling loops. For transcripts, it receives structured summaries with step/line pointers, masked exit-0 error detection, and token/compaction telemetry instead of raw JSONL.
-
-## Quickstart
-
-Requires Node.js 22+ and Google Antigravity Desktop 2.0+ or `agy` CLI (maintainer tests on `agy` 1.6.1). Setup reuses RTK 1.1.0+ or downloads a SHA-256-verified binary. Run `agy-context setup` (not `agy plugin install` alone) to register the global hook, CLI shims, and RTK, then reload Antigravity after setup or uninstall.
-
-```bash
-npx --package=agy-context-saver agy-context setup
-npx --package=agy-context-saver agy-context status
-```
-
-Full file audit: [What setup changes on your machine](https://paragon-ux.github.io/Agy-Context-Saver/installation/#what-setup-changes-on-your-machine).
-
-### To undo it
-
-```bash
-# Pause live hook (standalone transcript commands stay active; resume with: agy plugin enable agy-context-saver)
-agy plugin disable agy-context-saver
-
-# Remove hooks, shims, and registration (add --restore-backups to restore prior hooks or legacy v1.x MCP entries)
-npx --package=agy-context-saver agy-context uninstall
-```
-
-Other plugins' hooks, third-party MCP servers, and pre-existing user RTK binaries and config stay untouched by uninstall. Reload Antigravity after uninstalling.
 
 ## Full documentation
 
