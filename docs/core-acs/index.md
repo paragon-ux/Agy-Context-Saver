@@ -6,14 +6,11 @@ Core ACS (`agy-context` + hook + RTK) protects active Google Antigravity session
 
 ## Measured savings and enforced ceilings
 
-| Core ACS layer | Measured result or ceiling vs. native Antigravity |
-| :--- | :--- |
-| Matched 5-workload suite (with ACS-Transcript) | **`-46.8%`** non-cache input, **`-82.8%`** cache reads, **`-80.4%`** combined (`5.09x` fewer), **`0` vs. `54`** spills |
-| Idle prompt & agent wiki | `0` MCP schemas (`3,394 B` rules, `+1,228` Turn-1 input tokens); **`-53.9%`** median lookup bytes across 10 pages (`<= 5 KiB`) |
-| RTK compression (`rtk 1.1.0`) | **`-60.4%`** (`git status`), **`-95.3%`** (`git pull`), **`-96.0%`** (`cargo test` pass), **`-68.3%`** (fail, keeping diff/exit `101`); `rg` untouched |
-| File bounds & polling prevention | `<= 800` lines / `<= 45 KiB` cap (`read_many_files` blocked; `-54.0%` bytes, `-6.6%` input on matched coding); `0`-turn Pure Yield + backoff |
+- **Idle prompt & on-demand reference pages:** `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for `3,394 B` `rules/AGENTS.md` + skill metadata, `-40.0%` vs. `v2.1.x`) and **`-53.9%`** median lookup bytes vs. `v2.1.x` monolithic files across `10` pages (`<= 5 KiB` each).
+- **RTK shell compression (`rtk 1.1.0` smoke fixtures, `364 B` to `1.2 KB` raw):** **`-60.4%`** (`git status`, `737 B -> 292 B`), **`-95.3%`** (`git pull`, `364 B -> 17 B`), **`-96.0%`** (`cargo test` pass, `998 B -> 40 B`), and **`-68.3%`** (`cargo test` fail, `1,177 B -> 373 B`, keeping panic diff and exit `101`); `rg` stays untouched.
+- **Deterministic ceilings:** Direct reads cap at `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked); background waits use `0`-turn waits (ending turns until completion wakeup) plus exponential backoff.
 
-See [Context savings and benchmarks](../context-savings.md) for per-workload tables, trade-offs, and methodology.
+On short, clean 4-turn edits over small files, Core ACS's `+1,228`-token Turn-1 prompt cost does not pay back immediately (see Workload 1 in [Context savings and benchmarks](../context-savings.md)); it pays off on longer multi-turn sessions, noisy test/build suites, large files (`> 800` lines), and async waits.
 
 ## What Core ACS protects during a session
 
@@ -35,11 +32,7 @@ When a background command or subagent is already running, Core ACS stops repeate
 
 ## How the agent loads guidance without prompt bloat
 
-Agy-Context-Saver splits always-loaded rules from deep reference material across a shared agent knowledge layer so routine turns stay small:
-
-- `rules/AGENTS.md` (`3.4 KB`) stays always loaded with core execution bounds, batching discipline, and transcript routing cues.
-- The bundled `context-governance` skill splits deeper operational references into 10 compact topic pages under `skills/context-governance/references/` (each under `5 KiB`): 4 pages cover Core ACS (timers, RTK and lifecycle, file and config guards, and access policies) and 6 pages cover ACS-Transcript workflows. Antigravity opens only the specific page needed for a task.
-- An automated offline legibility check and an opt-in live legibility probe verify that agents locate exact rules accurately across the split pages.
+Always-loaded `rules/AGENTS.md` carries only core execution bounds, batching discipline, and transcript routing cues. Deeper operational references live in the bundled `context-governance` skill as `10` topic pages under `skills/context-governance/references/` (`4` for Core ACS timers, RTK/lifecycle, file/config guards, and access policies; `6` for ACS-Transcript), verified by automated offline and live legibility checks so Antigravity opens only the page it needs.
 
 ## Safety boundaries and child access controls
 
@@ -67,4 +60,4 @@ Core ACS enforces **Guarded Native** access for those cases: verified unrestrict
 - [RTK support matrix](../RTK-SUPPORT-MATRIX.md): Supported platforms, RTK configuration, and command rewrite coverage.
 - [Installer hardening](../INSTALLER-HARDENING.md): SHA-256 binary verification, backup key-merging, and fail-closed checks.
 - [Installation and setup](../installation.md): Prerequisites, what setup modifies, status checks, and uninstall.
-- [ACS-Transcript guide](../transcript/index.md): Faster transcript engine covering log tracing, token and compaction telemetry, and Markdown exports.
+- [ACS-Transcript guide](../transcript/index.md): High-speed local transcript engine covering log tracing, token and compaction telemetry, and Markdown exports.
