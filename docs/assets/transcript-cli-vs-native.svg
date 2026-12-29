@@ -80,8 +80,8 @@
 
     <!-- Source Card 2 -->
     <rect x="468" y="54" width="420" height="58" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="source-title" x="484" y="77">Compact &amp; Full Log File Pairs (+ Chunks)</text>
-    <text class="source-sub" x="484" y="97">Source for CLI queries, full-step reads, and user-readable exports</text>
+    <text class="source-title" x="484" y="77">Compact &amp; Full JSONL Logs</text>
+    <text class="source-sub" x="484" y="97">Read in place for CLI commands; --user-export also reads chunks</text>
   </g>
 
   <!-- BRANCHING CONNECTORS -->
@@ -160,13 +160,13 @@
     <text class="tile-sub" x="368" y="294">Finds sessions across IDE, app, &amp; CLI</text>
     <text class="tile-sub" x="368" y="310">and groups parents with child workers</text>
 
-    <!-- Tile 2: read / outline -->
+    <!-- Tile 2: read / analyze -->
     <rect x="626" y="242" width="258" height="86" rx="6" fill="var(--card)" stroke="var(--band-purple-border)" stroke-width="1"/>
-    <rect x="640" y="254" width="106" height="20" rx="4" fill="var(--purple-badge-bg)"/>
-    <text class="badge-text" x="693" y="268" style="fill:var(--purple)">read / outline</text>
-    <text class="tile-title" x="754" y="268">Bounded Output</text>
-    <text class="tile-sub" x="640" y="294">Clean Markdown summaries under 9.2 KB</text>
-    <text class="tile-sub" x="640" y="310">with filter pipes &amp; deep file exports</text>
+    <rect x="640" y="254" width="108" height="20" rx="4" fill="var(--purple-badge-bg)"/>
+    <text class="badge-text" x="694" y="268" style="fill:var(--purple)">read / analyze</text>
+    <text class="tile-title" x="756" y="268">Turns &amp; Local jq</text>
+    <text class="tile-sub" x="640" y="294">Bounded turns &lt;= 9.2 KB; in-session jq</text>
+    <text class="tile-sub" x="640" y="310">filters clamped at 9.2 KB (64 KiB cap)</text>
 
     <!-- Tile 3: query / step -->
     <rect x="354" y="340" width="258" height="86" rx="6" fill="var(--card)" stroke="var(--band-purple-border)" stroke-width="1"/>
@@ -181,8 +181,8 @@
     <rect x="640" y="352" width="54" height="20" rx="4" fill="var(--purple-badge-bg)"/>
     <text class="badge-text" x="667" y="366" style="fill:var(--purple)">health</text>
     <text class="tile-title" x="702" y="366">Session &amp; Team Health</text>
-    <text class="tile-sub" x="640" y="392">Reports turns, tool calls, log size, &amp;</text>
-    <text class="tile-sub" x="640" y="408">polling warnings for one run or a team</text>
+    <text class="tile-sub" x="640" y="392">Reports tokens, model, timing, auto vs.</text>
+    <text class="tile-sub" x="640" y="408">manual compactions, errors, and cohorts</text>
 
     <!-- Tile 5: access / export (Full-width green governance tile) -->
     <rect x="354" y="438" width="530" height="60" rx="6" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.25"/>

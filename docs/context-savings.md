@@ -1,0 +1,145 @@
+# Context Savings & Benchmarks
+
+Agy-Context-Saver reduces token burn, turn counts, and stdout spillovers over native Google Antigravity across two layers: **Core ACS** keeps active coding sessions lean (zero idle MCP schemas, on-demand agent reference pages, selective RTK shell compression, bounded file reads, and polling elimination), and **ACS-Transcript** provides a high-speed local transcript engine covering log tracing, token and compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context.
+
+This page collects every verified measurement and deterministic ceiling in one place, keeping provider token counts, command-level byte reductions, and enforced guardrails strictly separated.
+
+## Summary at a glance
+
+| Surface | Module | Measured result or enforced ceiling | Evidence type |
+| :--- | :--- | :--- | :--- |
+| 4 matched transcript workloads | ACS-Transcript + Core ACS | **`-81.9%`** combined input + cache (`5.54x` fewer), **`-48.8%`** non-cache input, **`-84.2%`** cache reads, **`-71.5%`** turns, **`0` vs. `54`** spills, **`1.59x`** end-to-end faster | Alternating-order matched campaign (`4` ACS vs. `4` plugin-isolated Native, `4/4` blinded rubric pass) |
+| Full 5-workload suite (incl. 1 routine coding pair) | Core ACS + ACS-Transcript | **`-80.4%`** combined input + cache (`5.09x` fewer), **`-46.8%`** non-cache input, **`-82.8%`** cache reads, **`-23.7%`** output, **`1.48x`** faster | Alternating-order matched campaign (`5` ACS vs. `5` Native, `5/5` blinded rubric pass) |
+| 1 routine repo edit & async test (`N=1`) | Core ACS only | **`-54.0%`** bytes (`32.4 KB` vs. `70.3 KB`), **`-6.6%`** non-cache input (after Turn-1 prompt cost); **`+14.0%`** combined input + cache, **`+59.6%`** output, `8` vs. `4` turns, `77.9 s` vs. `56.0 s` | Single matched pair (see break-even note below) |
+| 214-step forensic audit (speed) | ACS-Transcript | **`7.06x`** faster audit tool phase (`47 s` vs. `332 s` before final report write, `N=1` final; `N=3` prior median `78 s`, `4.26x`), **`-85%`** turns (`6` tool / `7` total vs. `47`), **`-65%`** bytes (`131.3 KB` vs. `372.9 KB`), `25 -> 0` spills | Matched live 214-step audit + preserved prototype-to-release JSONL telemetry |
+| Noisy shell runner smoke tests | Core ACS (RTK Pre-Gate) | **`-60.4%` to `-96.0%`** output bytes on small local `git` and `cargo test` fixtures (`364 B` to `1.2 KB` raw); `rg` untouched | Reproducible local `rtk 1.1.0` runs via live `PreToolUse` hook |
+| Idle prompt & on-demand reference pages | Core ACS + ACS-Transcript | `0` MCP schemas (`+1,228` measured Turn-1 input tokens for `3,394 B` `rules/AGENTS.md` + skill metadata, `-40.0%` vs. `v2.1.x`); **`-53.9%`** median lookup bytes vs. `v2.1.x` monolithic files | Live Turn-1 flip-probe + live 8/8 A/B legibility probe |
+| Workspace file reads & background waits | Core ACS | Direct read cap `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked); `0`-turn waits (ending turn until wakeup) + exponential backoff | Deterministic `PreToolUse` ceilings |
+| Markdown conversation export | ACS-Transcript | `0` exported transcript bytes enter model context (returns saved path receipt only) | Deterministic CLI contract |
+
+---
+
+## 1. Matched 5-workload provider token and cache benchmark (ACS vs. Native)
+
+To measure provider token and prompt-cache impact against native Antigravity (not only delivered stdout bytes), we ran five matched workloads sequentially in alternating ACS/Native order (`5` ACS vs. `5` plugin-isolated Native with `agy-context` excluded from `PATH`, `0/5` Native `agy-context` executions verified from full logs, same Antigravity reasoning model, `rtk 1.1.0`, Node `22.19.0`, `agy -p --output-format json`). All `10` runs passed blinded factual rubric checks (`5/5` ACS, `5/5` Native), with ACS recovering extra verified details missed by Native on `4` of `5` workloads (an async test case on Workload 1, a rewritten command on Workload 2, a masked `|| true` failure plus HTTP `429` errors on Workload 3, and a hidden fork gap plus file path on Workload 4).
+
+Live Turn-1 flip probes (toggling only `agy-context-saver` on/off on an identical prompt) measured the exact always-loaded prompt overhead of `rules/AGENTS.md` (`3,394 B`) plus skill metadata at **`+1,228` initial input tokens** (`12,337` and `12,339` ACS vs. `11,110` Native).
+
+### Aggregate provider token, cache, and latency results
+
+| Metric | 4 transcript workloads (ACS) | 4 transcript workloads (Native) | Delta (Transcript 4) | All 5 workloads (ACS) | All 5 workloads (Native) | Delta (All 5, wins) |
+| :--- | ---: | ---: | :--- | ---: | ---: | :--- |
+| **Non-cache input tokens** | `464,998` | `909,024` | **`-48.8%`** | `508,700` | `955,819` | **`-46.8%`** (`5/5`) |
+| **Cache-read tokens** | `2,074,916` | `13,153,893` | **`-84.2%`** | `2,299,601` | `13,342,479` | **`-82.8%`** (`4/5`) |
+| **Combined input + cache** | `2,539,914` | `14,062,917` | **`-81.9%` (`5.54x` fewer)** | `2,808,301` | `14,298,298` | **`-80.4%` (`5.09x` fewer, `4/5`)** |
+| **Output tokens (total)** | `112,906` | `154,956` | **`-27.1%`** | `123,222` | `161,420` | **`-23.7%`** (`3/5`) |
+| **Thinking tokens (subset of output)** | `79,489` | `82,185` | `-3.3%` (flat) | `87,573` | `87,057` | `+0.6%` (flat) |
+| **Non-thinking output (tool payloads & text)** | `33,417` | `72,771` | **`-54.1%`** | `35,649` | `74,363` | **`-52.1%`** (`4/5`) |
+| **Total tokens (incl. cache)** | `2,652,820` | `14,217,873` | **`-81.3%` (`5.36x` fewer)** | `2,931,523` | `14,459,718` | **`-79.7%` (`4.93x` fewer, `4/5`)** |
+| **Tool turns (tools/turn)** | `35` (`4.31`) | `123` (`1.41`) | **`-71.5%`** | `43` (`3.93`) | `127` (`1.46`) | **`-66.1%`** (`4/5`) |
+| **Delivered bytes (full log)** | `689.9 KB` | `1,380.5 KB` | **`-50.0%`** | `722.3 KB` | `1,450.9 KB` | **`-50.2%`** (`5/5`) |
+| **Stdout spillovers (`> ~10 KB`)** | `0` | `54` | **`-100%`** | `0` | `54` | **`-100%`** |
+| **End-to-end duration** | `566.6 s` | `899.9 s` | **`-37.0%` (`1.59x` faster)** | `644.6 s` | `955.9 s` | **`-32.6%` (`1.48x` faster, `4/5`)** |
+
+*Note: Totals are computed from exact unrounded figures before rounding to one decimal place. `Combined input + cache` measures cumulative prefill tokens processed across turns (relevant to context pressure and TPM rate limits), not peak context window size or dollar cost; because providers discount prompt-cache reads (`~10%` to `25%` of input) and apply a multiplier to output tokens, API bill savings track closer to the `-48.8%` non-cache input and `-27.1%` output reductions than the raw `-81.9%` token sum.*
+
+### Per-workload breakdown
+
+| Workload | Arm | Non-cache input | Cache read | Combined in + cache | Output tokens | Tool turns | Delivered bytes | Spills | Duration |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **1. Routine repo edit & async test (Core ACS only)** | **ACS** | `43,702` | `224,685` | `268,387` | `10,316` | `8` | `32.4 KB` | `0` | `77.9 s` |
+| | Native | `46,795` | `188,586` | `235,381` | `6,464` | `4` | `70.3 KB` | `0` | `56.0 s` |
+| **2. Prior-session handoff & lookup** | **ACS** | `34,914` | `109,386` | `144,300` | `10,634` | `5` | `32.2 KB` | `0` | `50.2 s` |
+| | Native | `118,218` | `1,219,166` | `1,337,384` | `20,125` | `25` | `220.4 KB` | `10` | `146.5 s` |
+| **3. 593-step forensic transcript audit** | **ACS** | `148,211` | `891,126` | `1,039,337` | `39,717` | `11` | `299.2 KB` | `0` | `197.8 s` |
+| | Native | `264,319` | `5,376,558` | `5,640,877` | `52,836` | `44` | `518.2 KB` | `19` | `315.5 s` |
+| **4. Compacted transcript + spillover recovery** | **ACS** | `65,218` | `150,097` | `215,315` | `23,194` | `5` | `83.6 KB` | `0` | `113.6 s` |
+| | Native | `89,616` | `685,289` | `774,905` | `20,456` | `15` | `121.3 KB` | `3` | `115.9 s` |
+| **5. Unprompted discovery, lineage & cohort handoff** | **ACS** | `216,655` | `924,307` | `1,140,962` | `39,361` | `14` | `274.9 KB` | `0` | `205.1 s` |
+| | Native | `436,871` | `5,872,880` | `6,309,751` | `61,539` | `39` | `520.6 KB` | `22` | `322.0 s` |
+
+**Honest break-even note on Workload 1 (routine coding):** The 4 transcript workloads account for `98.35%` of Native baseline combined tokens and all net combined token savings. On the single routine-coding pair (`N=1`), Core ACS cut delivered bytes `-54.0%` (`32.4 KB` vs. `70.3 KB`) and non-cache input tokens `-6.6%` (`43,702` vs. `46,795`) even after paying the `+1,228` Turn-1 prompt cost, but took `8` tool turns vs. `4` on Native (including one ordinary `git` exit-128 command in a non-git fixture while verifying an extra async test detail Native omitted), resulting in `+14.0%` higher combined input + cache (`+19.1%` cache reads), `+59.6%` higher output tokens, and `77.9 s` vs. `56.0 s` duration. On short, clean 4-turn edits over small files, Core ACS's `+1,228`-token Turn-1 prompt overhead does not pay back immediately; Core ACS pays off on longer multi-turn sessions, noisy test/build suites, large files (`> 800` lines), and async waits.
+
+### Why the benchmark numbers move together
+
+Every major delta above traces directly to three measurable mechanics:
+
+1. **Triangular prefix compounding from turn batching (`-84.2%` cache reads on Transcript 4; `-82.8%` all-5):** Because every model turn re-sends the growing conversation prefix from cache, cumulative cache reads scale roughly with `turns x total accumulated prefix` (equivalently `per-turn growth x turns^2`). Batching structured lookups (`4.31` vs. `1.41` tools/turn on Transcript 4; `3.93` vs. `1.46` all-5, with `8` vs. `79` single-call turns) puts *more* useful data into each batched turn (`19.7 KB` vs. `11.2 KB/turn` on Transcript 4; `16.8 KB` vs. `11.4 KB/turn` all-5) so the agent finishes in far fewer turns (`0.28x` on Transcript 4; `0.34x` all-5). Meanwhile, capping inline CLI results at `<= 9.2 KB` (eliminating all `54` stdout spillovers) halves total accumulated input (`0.51x` on Transcript 4; `0.53x` all-5, which includes Turn-1 prompts, tool results, and prior assistant turns entering context). Multiplying fewer turns by a smaller accumulated prefix (`~0.28 x ~0.51 = ~0.15` on Transcript 4; `~0.34 x ~0.53 = ~0.18` all-5) directly explains the measured `-84.2%` and `-82.8%` cache-read drops.
+2. **Flat thinking, `-54.1%` less tool and script chatter (`-27.1%` total output on Transcript 4; `-23.7%` all-5):** In `agy -p --output-format json`, `usage.output_tokens` includes `usage.thinking_tokens` (verified byte-exact against `transcript.jsonl` `output_tokens`). Thinking volume stayed virtually flat (`79,489` vs. `82,185`, `-3.3%` on Transcript 4; `87,573` vs. `87,057`, `+0.6%` all-5), and both arms passed all blinded factual checks with comparable final answers (`21.0k` vs. `24.8k` chars on Transcript 4; `23.7k` vs. `27.0k` all-5). Subtracting thinking leaves **non-thinking output** (tool-call payloads, ad-hoc parsing scripts, and intermediate narration), which dropped **`-54.1%`** on Transcript 4 (`33,417` vs. `72,771`, `-39,354` tokens; `-52.1%` all-5): most of that drop came from eliminating `88` extra Native tool turns spent writing multi-line Python and shell parsers for raw JSONL and SQLite protobufs (with roughly `~1k` tokens attributable to `3.8k` fewer final-answer chars on Transcript 4; `3.4k` all-5).
+3. **End-to-end latency gains from fewer round-trips (`1.59x` on Transcript 4; `1.48x` all-5):** Because ACS batched `4.31` tools/turn, its median inter-turn pause was longer (`13.0 s` vs. `6.0 s` on Transcript 4; `12.0 s` vs. `6.0 s` all-5), yet cutting `123` tool turns down to `35` still cut total end-to-end duration by `-37.0%` (`566.6 s` vs. `899.9 s`, `1.59x`; `1.48x` all-5).
+
+---
+
+## 2. Live-session shell compression smoke tests (Core ACS RTK Pre-Gate)
+
+Core ACS pre-gates `run_command` segments (`AGY_RTK_MODE=pregate`, intercepting eligible shell commands inside `PreToolUse`) and routes only high-volume test, build, lint, container, and `git status`/`push`/`pull`/`fetch` runners through `rtk 1.1.0`. Precision inspection commands (`rg`, `grep`, `find`, `ls`, `git diff`, `git log`, workspace `cat`/`head`/`tail`), pipes, redirects, and machine-readable outputs (`--json`, `--porcelain`, explicit `--reporter`) run natively with zero RTK overhead.
+
+Each row below is a reproducible command-level smoke test verified through `scripts/execution-guard-hook.mjs` on Linux x64 with `rtk 1.1.0` (`NO_COLOR=1`, `CARGO_TERM_COLOR=never`) using small temporary Git and Rust fixtures (`364 B` to `1.2 KB` raw):
+
+| Command (hook decision) | Raw output | With `rtk 1.1.0` | Byte reduction | Signal preserved |
+| :--- | ---: | ---: | ---: | :--- |
+| `git status` (10 modified, 5 untracked; rewritten) | `737 B` (`26` lines) | `292 B` (`16` lines) | **`-60.4%`** | Exit `0`; branch header and every file path kept |
+| `git pull origin main` (6 files updated; rewritten) | `364 B` (`12` lines) | `17 B` (`1` line) | **`-95.3%`** | Exit `0`; prints `ok 6 files +6 -6` |
+| `cargo test` (20 passing unit tests; rewritten) | `998 B` (`33` lines) | `40 B` (`1` line) | **`-96.0%`** | Exit `0`; prints `cargo test: 20 passed (2 suites, 0.00s)` |
+| `cargo test` (19 pass, 1 fail; rewritten) | `1,177 B` (`42` lines) | `373 B` (`11` lines) | **`-68.3%`** | Exit `101`; keeps panic location, assertion diff, summary, and `rtk recall` ID |
+| `rg foo src/` (control; untouched) | Lossless native | Untouched | `0%` (by design) | Zero RTK subprocess overhead; exact match output |
+
+Short commands that emit minimal progress lines (such as pushing one commit to a local bare remote: `74 B` raw vs. `82 B` through RTK) do not shrink further. These smoke fixtures verify rewrite fidelity and compression ratios on small outputs (`2,554 B` saved across all 4 runs); savings grow on larger test suites and multi-package builds (tracked as an open real-repo benchmark in Section 5). See [RTK support matrix](RTK-SUPPORT-MATRIX.md) for the full allowlist and bypass rules.
+
+---
+
+## 3. Prompt footprint, on-demand reference pages, and enforced ceilings
+
+Every byte in the system prompt is re-sent on every model turn. Agy-Context-Saver keeps always-loaded context small (compared against prior ACS `v2.1.x` releases) and enforces deterministic `PreToolUse` ceilings on oversized reads and polling loops:
+
+| Component | Prior ACS baseline (`v2.1.x`) / unguarded behavior | Current (`v2.3.x+`) | Effect |
+| :--- | :--- | :--- | :--- |
+| MCP tool schemas on idle turns | v1.x MCP server tool schemas | `0` schemas | Zero tool-schema tax on routine turns |
+| Always-loaded `rules/AGENTS.md` | `5,661 B` (`v2.1.x`) | `3,394 B` | `-40.0%` smaller rulebook (`+1,228` measured Turn-1 input tokens vs. native Antigravity, including skill metadata) |
+| Bundled `SKILL.md` entry page | `15.1 KiB` (`v2.1.x`) | `3,106 B` (`475 B` frontmatter) | Keeps `<skills>` metadata compact |
+| Local `context-governance` references | `31.1 KiB` (`2` monolithic files in `v2.1.x`) | `10` pages (`2,892 B` to `4,515 B`, capped `<= 5 KiB`) | **`-53.9%`** median reference bytes loaded per lookup vs. `v2.1.x` (`8/8` live A/B legibility probe, `0` unrelated page reads, `0` Turn-1 loads) |
+| Workspace file reads | Unbounded full-file dumps | `<= 800` lines / `<= 45 KiB` direct (`read_many_files` blocked) | Deterministic guardrail preventing multi-megabyte lockfile or bundle floods |
+| Background task & subagent waits | Repeated status polling doomloops | `0`-turn waits (ending turn until completion wakeup) + `30 s -> 600 s` / `180 s -> 600 s` backoff | Deterministic guardrail eliminating full-context re-sends during waits (`0` polling violations observed across all benchmark runs) |
+| Markdown conversation export | Pasting logs into chat | Writes `~/.gemini/transcripts/<id>.md`, returns path only | `0` exported transcript bytes enter model context |
+
+---
+
+## 4. 214-step forensic audit progression (ACS-Transcript)
+
+In a matched 214-step live forensic audit (`~1.4 MB` raw log, `18,765` lines) using the same Antigravity reasoning model, setup, and prompt from initial prototype (Iteration 1) through final `v2.3.0` (Iteration 9):
+
+![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](assets/transcript-cli-benchmark.svg)
+
+| Metric | Native (no ACS) | Iter 1 (early prototype) | Iter 8 (`N=3` median) | Iter 9 (final, `N=1`) | Change |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| Audit tool phase (excl. final report write)* | `332 s` | `205 s` | `78 s` (`4.26x`) | **`47 s`** | **`7.06x` faster** vs. native |
+| Total turns (tool turns) | `47` | `19` (`18`) | `7` (`6`) | **`7` (`6`)** | **`-85%`** vs. native |
+| Delivered output | `372.9 KB` | `435.7 KB` | `191.5 KB` | **`131.3 KB`** | **`-65%`** vs. native |
+| Terminal spillovers (`> ~10 KB`) | `25` | `12` | `0` | **`0`** | **`-100%`** (`9,200 B` inline cap) |
+| Non-cache input tokens | n/a† | `200,284` | `103,467` | **`74,393`** | **`-63%`** vs. Iter 1 |
+| Cache-read tokens | n/a† | `1,754,116` | `311,285` | **`268,218`** | **`-85%`** vs. Iter 1 |
+| Combined input + cache‡ | n/a† | `1,954,400` | `422,210` | **`342,611`** | **`-82%`** vs. Iter 1 |
+| Output tokens | n/a† | `46,926` | `38,206` | **`26,710`** | **`-43%`** vs. Iter 1 |
+| Peak context tokens | n/a† | `200,251` | `103,458` | **`74,384`** | **`-63%`** vs. Iter 1 |
+
+**Why the 214-step audit tool phase ran `7.06x` faster:** Without a session indexer, line-centered matcher, or masked-error detector, Native ran `47` sequential turns (`43` shell commands, `25` spillovers) hunting through raw JSONL files. In Iteration 9, the ACS-Transcript engine executed all `31` structured calls (`1` `health`, `5` `query`, `22` batched `step N#C` tool-call extractions, `3` auto-clamped `analyze` calls) locally in `7 s` across `6` tool turns (`7` total turns; `40 s` model think + host gaps = `47 s` before final report write), eliminating `40` model round-trips.
+
+*\*Audit tool phase spans from the first tool call through the final forensic tool response (recorded in JSONL as `47 s` from prompt Step `0` to final report Step `42` `created_at` on Iter 9; final report generation time is outside that window on both arms, matching `docs/transcript-cli.md`).*
+*†The original isolated no-ACS Native profile logs for the 214-step audit were not retained, so Native token cells are marked `n/a`; see Section 1 above for full paired ACS vs. Native provider token and cache comparisons across 5 workloads, and [ACS-Transcript vs. native Antigravity](transcript-cli.md) for all nine iterations.*
+*‡In Iteration 8 (`N=3`), each row reports its own independent median across the three runs, so `103,467 + 311,285` (`414,752`) does not equal the independent median of `Combined input + cache` (`422,210`).*
+
+---
+
+## 5. Methodology, caveats, and open benchmarks
+
+- **Headless execution and sample size (Section 1):** All 10 runs in the 5-workload campaign executed sequentially in alternating order via headless CLI (`agy -p --output-format json --dangerously-skip-permissions`, auto-approving `force_ask` confirmation prompts so interactive approval latency is excluded) at `N=1` per workload pair on the same Antigravity reasoning model.
+- **Token provenance:** Provider `input_tokens`, `cache_read_tokens`, `output_tokens`, and `thinking_tokens` in Section 1 come from Antigravity CLI JSON output (`usage.*`) cross-checked against `transcript.jsonl` via `agy-context transcript health --json`. Command-level RTK smoke tests (Section 2) report serialized stdout/stderr bytes, not provider tokens.
+- **Open benchmark:** A multi-run (`N >= 3`) heavy-build and noisy-test-suite coding benchmark measuring cumulative Core ACS tokens across multi-turn feature implementations (combining RTK test compression, file bounds, and background waits) is tracked as a follow-up benchmark using `agy-context transcript health` telemetry.
+
+## Related guides
+
+- [Core ACS guide](core-acs/index.md): Live-session protection, RTK routing, file bounds, and timers.
+- [ACS-Transcript guide](transcript/index.md): High-speed local transcript engine covering all 8 commands, telemetry, and exports.
+- [ACS-Transcript vs. native Antigravity](transcript-cli.md): Full nine-iteration transcript benchmark.
+- [RTK support matrix](RTK-SUPPORT-MATRIX.md): RTK version policy, Pre-Gate allowlist, and configuration.
+- [Installation and setup](installation.md): Prerequisites, what setup modifies, and rollback.
