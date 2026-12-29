@@ -1,6 +1,6 @@
 # Context Savings & Benchmarks
 
-Agy-Context-Saver reduces token burn, turn counts, and stdout spillovers over native Google Antigravity across two layers: **Core ACS** keeps active coding sessions lean (zero idle MCP schemas, on-demand agent wiki loading, selective RTK shell compression, bounded file reads, and polling elimination), and **ACS-Transcript** cuts post-compaction search and audit overhead while keeping earlier commands and outputs recoverable.
+Agy-Context-Saver reduces token burn, turn counts, and stdout spillovers over native Google Antigravity across two layers: **Core ACS** keeps active coding sessions lean (zero idle MCP schemas, on-demand agent wiki loading, selective RTK shell compression, bounded file reads, and polling elimination), and **ACS-Transcript** provides a faster transcript engine covering log tracing, token and compaction telemetry, post-compaction recall, and zero-context exports.
 
 This page collects every verified measurement and deterministic ceiling in one place, keeping provider token counts, command-level byte reductions, and enforced guardrails strictly separated.
 

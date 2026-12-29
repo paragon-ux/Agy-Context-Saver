@@ -1,6 +1,6 @@
 # ACS-Transcript
 
-ACS-Transcript (`agy-context transcript`) searches, audits, and exports Google Antigravity conversation logs without flooding model context. It lives behind a dedicated module boundary (`lib/transcript-core.mjs`) separate from Core ACS's hook code so its core query and export commands stay portable and zero-dependency. Six of the 10 bundled local `context-governance` agent wiki pages cover ACS-Transcript workflows so the agent loads only the specific reference it needs on demand.
+ACS-Transcript (`agy-context transcript`) is a faster transcript engine for Google Antigravity logs, unifying log tracing, cross-surface discovery, token and compaction telemetry, post-compaction recall, cohort auditing, and zero-context Markdown exports without flooding model context. It lives behind a dedicated module boundary (`lib/transcript-core.mjs`) separate from Core ACS's hook code so its core query and export commands stay portable and zero-dependency. Six of the 10 bundled local `context-governance` agent wiki pages cover ACS-Transcript workflows so the agent loads only the specific reference it needs on demand.
 
 ![Native Antigravity logs vs. agy-context Transcript CLI](../assets/transcript-cli-vs-native.svg)
 

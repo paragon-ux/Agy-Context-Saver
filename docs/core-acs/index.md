@@ -67,4 +67,4 @@ Core ACS enforces **Guarded Native** access for those cases: verified unrestrict
 - [RTK support matrix](../RTK-SUPPORT-MATRIX.md): Supported platforms, RTK configuration, and command rewrite coverage.
 - [Installer hardening](../INSTALLER-HARDENING.md): SHA-256 binary verification, backup key-merging, and fail-closed checks.
 - [Installation and setup](../installation.md): Prerequisites, what setup modifies, status checks, and uninstall.
-- [ACS-Transcript guide](../transcript/index.md): Searching, auditing tokens and compactions, and exporting Markdown transcripts.
+- [ACS-Transcript guide](../transcript/index.md): Faster transcript engine covering log tracing, token and compaction telemetry, and Markdown exports.

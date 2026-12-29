@@ -16,7 +16,7 @@
 
 Long Google Antigravity sessions compact early because four leaks compound across turns: verbose build and test output, full-file reads on large files, status-polling doomloops during waits, and raw megabyte log dumps when checking prior turns. Every extra turn re-sends the full accumulated context window; every oversized tool output stays in context for every turn after it.
 
-**Agy-Context-Saver** plugs all four leaks on Linux, macOS, and Windows (zero external npm dependencies) via two modules installed together: **Core ACS** (live guardrails + [RTK](https://github.com/rtk-ai/rtk)) and **ACS-Transcript** (bounded log search, telemetry, and zero-context Markdown exports).
+**Agy-Context-Saver** plugs all four leaks on Linux, macOS, and Windows (zero external npm dependencies) via two modules installed together: **Core ACS** (live guardrails + [RTK](https://github.com/rtk-ai/rtk)) and **ACS-Transcript** (a faster transcript engine for log tracing, token/compaction telemetry, post-compaction recall, and zero-context Markdown exports).
 
 ## What you get over native Antigravity
 
@@ -39,7 +39,7 @@ Matched 5-workload ABBA benchmark (routine coding + four transcript tasks; 5 ACS
 - **Low prompt overhead:** `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for `3,394 B` `rules/AGENTS.md` + skill metadata), plus 10 on-demand local wiki pages (`<= 5 KiB` each) cutting median lookup bytes **`-53.9%`** (8/8 live probe).
 - **Multi-agent supervision & isolation:** Audits a full `/swarm` or subagent cohort's active context, idle time, and errors in one `<= 9.2 KB` `health --parent` call, while `access` policies (`open`, `allowlist`, `self-only`, `deny`) and launch directives block restricted children from reading sibling logs or mutating configs mid-run.
 
-### ACS-Transcript: post-compaction recall
+### ACS-Transcript: a faster transcript engine
 
 - **4 matched transcript workloads:** **`-81.9%`** combined input + cache (`5.54x` fewer tokens), **`-48.8%`** non-cache input, **`-84.2%`** cache reads, **`-71.5%`** turns, **`0` vs. `54`** spills, **`1.59x`** faster.
 - **214-step audit (Iteration 9 vs. native):** **`7.06x` faster** (`47 s` vs. `332 s`), **`-85%` turns** (`7` vs. `47`), **`-65%` output** (`131.3 KB` vs. `372.9 KB`), **`0` vs. `25`** spills, **`74.4k` peak context** (`74.4k` input / `268.2k` cache-read / `26.7k` output; `-63%` peak and `-82%` combined tokens vs. Iteration 1).
@@ -85,7 +85,7 @@ Other plugins' hooks, third-party MCP servers, and pre-existing user RTK stay un
 
 - [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/): Paired token/cache tables, RTK 1.1.0 runs, ceilings, and methodology.
 - [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): Live protection, RTK routing, file bounds, timers, and child access controls.
-- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): All 8 commands, chat vs. terminal modes, token/compaction telemetry, and exports.
+- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): Faster transcript engine covering all 8 commands, log tracing, telemetry, chat vs. terminal modes, and exports.
 - [Installation and setup](https://paragon-ux.github.io/Agy-Context-Saver/installation/): Prerequisites, every path setup modifies, PATH setup, and rollback.
 - [Documentation index](https://paragon-ux.github.io/Agy-Context-Saver/): Architecture, RTK support matrix, full CLI reference, publishing, and roadmap.
 
