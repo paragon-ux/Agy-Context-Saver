@@ -20,7 +20,7 @@ Long Google Antigravity sessions compact early because four leaks compound acros
 
 ## What you get over native Antigravity
 
-Matched 5-workload ABBA benchmark (routine coding + four transcript tasks; 5 ACS vs. 5 plugin-isolated native runs on the same Antigravity reasoning model, `5/5` blind-oracle pass on both):
+Matched 5-workload ABBA benchmark (routine coding + four transcript tasks; 5 ACS vs. 5 plugin-isolated native runs on the same Antigravity reasoning model, `5/5` blind-oracle pass on both, with ACS recovering verified details native missed on `4` of `5` workloads):
 
 | Metric | Native Antigravity | With Agy-Context-Saver | Delta |
 | :--- | ---: | ---: | :--- |
@@ -37,11 +37,13 @@ Matched 5-workload ABBA benchmark (routine coding + four transcript tasks; 5 ACS
 - **No full-file dumps:** Caps direct reads at `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked; larger files use `<= 800`-line slices). On matched routine coding, targeted slicing cut delivered bytes **`-54.0%`** (`32.4 KB` vs. `70.3 KB`) and non-cache input **`-6.6%`** (`43.7k` vs. `46.8k`) net of Turn-1 prompt cost.
 - **No polling doomloops:** Stops status-check loops (which re-send the full context window on every wasted turn) using `0`-turn Pure Yield waits, `30 s -> 600 s` task-watchdog backoff, and one initial `>= 30 s` direct-subagent check-in timer before `180 s -> 450 s -> 600 s` repeat backoff.
 - **Low prompt overhead:** `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for `3,394 B` `rules/AGENTS.md` + skill metadata), plus 10 on-demand local wiki pages (`<= 5 KiB` each) cutting median lookup bytes **`-53.9%`** (8/8 live probe).
+- **Multi-agent supervision & isolation:** Audits a full `/swarm` or subagent cohort's active context, idle time, and errors in one `<= 9.2 KB` `health --parent` call, while `access` policies (`open`, `allowlist`, `self-only`, `deny`) and launch directives block restricted children from reading sibling logs or mutating configs mid-run.
 
 ### ACS-Transcript: post-compaction recall
 
 - **4 matched transcript workloads:** **`-81.9%`** combined input + cache (`5.54x` fewer tokens), **`-48.8%`** non-cache input, **`-84.2%`** cache reads, **`-71.5%`** turns, **`0` vs. `54`** spills, **`1.59x`** faster.
 - **214-step audit (Iteration 9 vs. native):** **`7.06x` faster** (`47 s` vs. `332 s`), **`-85%` turns** (`7` vs. `47`), **`-65%` output** (`131.3 KB` vs. `372.9 KB`), **`0` vs. `25`** spills, **`74.4k` peak context** (`74.4k` input / `268.2k` cache-read / `26.7k` output; `-63%` peak and `-82%` combined tokens vs. Iteration 1).
+- **Higher audit accuracy:** Automatically detects masked exit-0 shell failures (`2>&1 || true`) with `[prev tool: Step P#idx]` caller pointers, and pairs with Core ACS's read-only SQLite fallback (`mode=ro`) to recover database-only events (HTTP `429` quota errors, rewritten commands, pre-fork rows) while denying writes and bulk copies.
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
 

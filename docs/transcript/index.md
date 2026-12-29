@@ -6,7 +6,7 @@ ACS-Transcript (`agy-context transcript`) searches, audits, and exports Google A
 
 ## What ACS-Transcript reads and why it stays fast
 
-Google Antigravity writes conversation history as raw JSON Lines files (`transcript.jsonl` and `transcript_full.jsonl`) across Desktop, IDE, and CLI brain directories (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-ide/brain`, and `~/.gemini/antigravity-cli/brain`). Reading those files directly means hunting for session IDs across folders and hitting Antigravity's ~10 KB terminal spillover cutoff.
+Google Antigravity writes conversation history as raw JSON Lines files (`transcript.jsonl` and `transcript_full.jsonl`) across Desktop, IDE, and CLI brain directories (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-ide/brain`, and `~/.gemini/antigravity-cli/brain`). Reading those files directly means hunting for session IDs across folders and hitting Antigravity's ~10 KB terminal spillover cutoff. With `agy-context transcript list "<pattern>" --top-level --opening`, you can search across all three roots newest-first (measured at ~`0.5 s` across `748` local sessions) with child worker counts and redacted opening prompt previews.
 
 ACS-Transcript reads those JSONL files in place and keeps every default inline response under `9.2 KB`, returning exact step numbers, line numbers, and resume cursors when output is clamped. Across 4 matched transcript workloads against plugin-isolated native Antigravity, this cut non-cache input tokens by **`-48.8%`**, cache-read tokens by **`-84.2%`**, combined input + cache by **`-81.9%`** (`5.54x` fewer tokens), tool turns by **`-71.5%`**, and stdout spillovers from `54` to `0`; on the 214-step forensic audit (Iteration 9), it finished **`7.06x` faster** (`47 s` vs. `332 s`) with `74.4k` peak context (`-63%` peak context and `-82%` combined tokens vs. Iteration 1; see [Context savings and benchmarks](../context-savings.md)). When a session stores chunked logs under `logs/chunks/` without a consolidated JSONL file, `export --user-export` (on explicit conversation IDs or `--parent` exports) falls back to `logs/chunks/` automatically; `list` and the other search commands read consolidated JSONL files only.
 
@@ -25,7 +25,7 @@ Outside chat in any terminal (Node.js 22+):
 | Command | Mode | What it does |
 | :--- | :--- | :--- |
 | `read` | Chat & terminal | Reads chronological turns with `[auto-compact]` and `[manual /compact]` labels, cursor pagination, and bounded inline output. |
-| `list` | Chat & terminal | Finds recent sessions by text or hex ID prefix, filters by top-level or worker kind, and traces `--parent` child teams. |
+| `list` | Chat & terminal | Searches across Desktop, IDE, and CLI roots by text, opening prompt (`--opening`), or hex ID prefix, shows `childCount` and redacted previews, and traces `--parent` child teams. |
 | `health` | Chat & terminal | Summarizes step ranges, active and cumulative token usage, last model, elapsed and idle timing, `auto` vs. `manual /compact` compactions, errors, masked exit-0 failures, background tasks, and compact `--parent` cohort rollups. |
 | `query` | Chat & terminal | Searches conversation text and tool calls across compact and full logs, returning matching `[L#]` line numbers, preceding tool pointers, and compaction labels. |
 | `step` | Chat & terminal | Pulls full pre-compaction commands, individual tool calls (`494#7`), outputs, or targeted line slices (`--line-start` / `--line-end`). |
