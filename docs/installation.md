@@ -7,7 +7,7 @@
 ## Prerequisites
 
 - **Node.js**: Version 22.0.0 or later (`>=22` required; tested on Node 22 and 24 across Windows, macOS, and Linux).
-- **Google Antigravity**: Antigravity 2.0+ (Windows, macOS, or Linux). The maintainer environment is `agy` 1.6.1 on Linux (WSL2).
+- **Google Antigravity**: Antigravity Desktop 2.0+ or `agy` CLI (Windows, macOS, or Linux; maintainer tests on `agy` 1.6.1 on Linux/WSL2).
 - **RTK (`>= 1.1.0`)**: Either pre-installed on `PATH` (`brew install rtk`, `cargo install --locked rtk`, or the official install script) or automatically downloaded into `~/.gemini/config/plugins/agy-context-saver/bin/` (`npx` installs) or `<repo>/bin/` (writable local checkouts) during `agy-context setup` and verified against pinned `rtk v1.1.0` SHA-256 release checksums (on Windows ARM64, install `rtk` manually or pass `--allow-degraded`; see [RTK Support Matrix](RTK-SUPPORT-MATRIX.md)).
 - **Optional `jq` (`1.7` or `1.8`, for `agy-context transcript analyze` only)**: Must live in a trusted system path (`/usr/bin/jq`, `/usr/local/bin/jq`, `/opt/homebrew/bin/jq`, or `/opt/local/bin/jq` with non-group/world-writable ancestor directories on POSIX; `%ProgramFiles%\jq\jq.exe` or `%ProgramFiles%\jq.exe` on Windows; user `PATH` shims are ignored; see [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze)).
 
@@ -112,7 +112,7 @@ Running `agy-context setup` makes seven scoped changes on your machine:
 4. Removes legacy `agy-context-saver*` keys from `~/.gemini/config/mcp_config.json` (writing a `0600` `~/.gemini/config/mcp_config.json.agy-context-saver.bak` backup when modified) and removes stale `~/.gemini/antigravity/mcp/agy-context-saver*` schema caches while preserving all third-party MCP servers.
 5. Installs `agy-context` and `agy-context-saver` shims into `~/.gemini/antigravity/bin/` (plus a managed `rtk` shim when a local plugin-bundled `rtk` binary is provisioned and no compatible `rtk` is on `PATH`), and cleans up any legacy managed Windows `node.cmd` wrapper (restoring `node.cmd.bak` if present).
 6. Reuses an existing `rtk >= 1.1.0` binary on `PATH` (making zero network calls) or downloads pinned `rtk v1.1.0` from GitHub into `~/.gemini/config/plugins/agy-context-saver/bin/` (`npx` installs) or `<repo>/bin/` (writable local checkouts), failing closed on any SHA-256 checksum mismatch (this is the only network request setup ever makes), and sets `suppress_hook_warning = true` in RTK's `config.toml` without changing global Git settings.
-7. Stores hook backoff timers, single-use capability grants, the RTK environment cache, and transcript access policies in `$XDG_STATE_HOME/agy-context-saver` (POSIX, defaulting to `~/.local/state/agy-context-saver`) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
+7. Stores hook backoff timers, one-shot confirmation overrides (capability grants), the RTK environment cache, and transcript access policies in `$XDG_STATE_HOME/agy-context-saver` (POSIX, defaulting to `~/.local/state/agy-context-saver`) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
 
 ### What uninstall leaves untouched
 
@@ -151,7 +151,7 @@ Checking Agy-Context-Saver installation status...
 Overall Status: HEALTHY & ACTIVE
 ```
 
-When a parent session restricts child transcript inspection via `agy-context transcript access` (for example, `--off`, `--self-only`, or `--mode allowlist`), the `Transcript Access Policy` line reports the active policy mode and owner conversation ID (`DENY (owner: <convId>)` or `SELF-ONLY (owner: <convId>)`). When no parent policy is active (`OPEN`), it reports `OPEN (default)` unless recently active Tier 4 launch-restricted children are present (`OPEN (parent CLI policy) | Recent launch-restricted children: ...`). If scanning child session files fails while the policy store remains readable, `agy-context status` preserves the readable status (`DENY (owner: <convId>)` or `OPEN (parent CLI policy)`) and appends `| Launch restrictions: UNAVAILABLE (<reason>)`; if `<stateDir>/transcript-access.json` itself is corrupt or unreadable, it reports `UNAVAILABLE (policy state: <reason>)`.
+When a parent session restricts child transcript inspection via `agy-context transcript access` (for example, `--off`, `--self-only`, or `--mode allowlist`), the `Transcript Access Policy` line reports the active policy mode and owner conversation ID (`DENY (owner: <convId>)` or `SELF-ONLY (owner: <convId>)`). When no parent policy is active (`OPEN`), it reports `OPEN (default)` unless recently active launch-restricted children are present (`OPEN (parent CLI policy) | Recent launch-restricted children: ...`). If scanning child session files fails while the policy store remains readable, `agy-context status` preserves the readable status (`DENY (owner: <convId>)` or `OPEN (parent CLI policy)`) and appends `| Launch restrictions: UNAVAILABLE (<reason>)`; if `<stateDir>/transcript-access.json` itself is corrupt or unreadable, it reports `UNAVAILABLE (policy state: <reason>)`.
 
 ### Manual recovery
 

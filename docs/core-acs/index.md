@@ -16,7 +16,7 @@ On short, clean 4-turn edits over small files, Core ACS's `+1,228`-token Turn-1 
 
 ### Selective RTK command compression
 
-Core ACS routes noisy test, build, lint, container, and git sync commands through [RTK](https://github.com/rtk-ai/rtk) (1.1.0 or newer). Inspection commands such as `rg`, `git diff`, and `ls`, along with piped commands, redirects, and machine-readable JSON or verbose reporter outputs, stay untouched so results remain lossless. Non-daemon commands that omit a wait timeout default to a 10-second synchronous window so short commands finish in one turn.
+Core ACS routes noisy test, build, lint, container, and git sync commands through [RTK](https://github.com/rtk-ai/rtk) (1.1.0 or newer). Inspection commands such as `rg`, `git diff`, and `ls`, along with piped commands, redirects, and machine-readable JSON or verbose reporter outputs, stay untouched so results remain lossless. Set `AGY_RTK_MODE=off` to bypass RTK rewriting while keeping all other Core ACS guardrails active. Non-daemon commands that omit a wait timeout default to a 10-second synchronous window (`AGY_MAX_WAIT_MS` overrides that ceiling) so short commands finish in one turn.
 
 ### Bounded file reads and workspace search
 
@@ -40,7 +40,7 @@ Core ACS is an application-layer guardrail designed to keep sessions lean and st
 
 ### Protected configuration, state, and benchmark files
 
-Core ACS hard-denies edits to `~/.gemini/config/hooks.json`, backup files, plugin files, conversation databases, and hook state. Non-destructive edits to `~/.gemini/config/{config,mcp_config}.json` (or `~/.gemini/antigravity/{config,mcp_config}.json`) prompt for confirmation (`force_ask`) in unrestricted top-level sessions, while all child sessions are hard-denied from editing those config files or running `--user-export`, and restricted child sessions are also hard-denied from running mutating `agy-context` lifecycle commands. Edits to benchmark or evaluation directories (`benchmarks/`, `evaluation/`, `evaluators/`, `scoring/`, `ground_truth/`, `prompt_templates/`) also prompt for confirmation unless opted out with `AGY_DISABLE_BENCHMARK_GUARD=1`.
+Core ACS hard-denies edits to `~/.gemini/config/hooks.json`, backup files, plugin files, conversation databases, and hook state. Non-destructive edits to `~/.gemini/config/{config,mcp_config}.json` (or `~/.gemini/antigravity/{config,mcp_config}.json`) prompt for confirmation (`force_ask`) in unrestricted top-level sessions, while all child sessions are hard-denied from editing those config files or running `--user-export`, and restricted child sessions are also hard-denied from running mutating `agy-context` lifecycle commands. Edits to benchmark or evaluation directories (`benchmarks/`, `evaluation/`, `evaluators/`, `scoring/`, `ground_truth/`, `prompt_templates/`) also prompt for confirmation unless opted out with `AGY_DISABLE_BENCHMARK_GUARD=1` (ignored in `deny` and `self-only` restricted child sessions).
 
 ### Parent-controlled child transcript access
 
