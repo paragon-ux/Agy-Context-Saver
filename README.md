@@ -16,19 +16,31 @@
 
 Long Google Antigravity sessions hit compaction early because four context leaks compound across turns: verbose build and test output, full-file dumps on large files, status-polling doomloops during background waits, and raw megabyte log reads when checking prior turns. Every extra turn re-sends the accumulated context window from cache.
 
-**Agy-Context-Saver** plugs all four leaks on Linux, macOS, and Windows (zero external npm dependencies) with two modules installed together: **Core ACS** (live-session guardrails + [RTK](https://github.com/rtk-ai/rtk)) and **ACS-Transcript** (a high-speed local transcript engine covering log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context).
+**Agy-Context-Saver** plugs all four leaks on Linux, macOS, and Windows with zero external npm dependencies, installing two modules together. **Core ACS** combines live-session guardrails with [RTK](https://github.com/rtk-ai/rtk). **ACS-Transcript** is a high-speed local transcript engine for log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context.
 
 ## What you get over native Antigravity
 
+### Core ACS: execution control and doom-loop prevention
+
+Core ACS runs as an application-layer `PreToolUse` guardrail (not an OS security sandbox) before each governed tool call without replacing Antigravity's shell, file, or task tools.
+
+![Default Antigravity session vs. Antigravity with Agy-Context-Saver](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/default-vs-context-saver.svg)
+
+- Core ACS routes noisy test runners, linters, package installs, `cargo`, `go`, `docker`, `kubectl`, and `git status/push/pull/fetch` through RTK (>= 1.1.0), cutting small local `git` and `cargo test` smoke fixtures by 60% to 96%. Precision inspection tools (`rg`, `grep`, `find`, `ls`, `wc`, `diff`, `git diff/show/log`), pipes, and machine-readable flags (`--json`, `--porcelain`) pass through untouched. Set `AGY_RTK_MODE=off` to bypass RTK while keeping other guards active.
+- Ordinary workspace files up to 800 lines and 45 KiB open in a single read. Larger files require explicit slices of up to 800 lines (and `read_many_files` is blocked) so one full-file dump cannot flood the session.
+- Repeated polls of a running background task hit an exponential backoff floor (0s, 30s, 75s, 188s, 469s, capped at 600s), keeping agents waiting for completion notices instead of spinning in polling loops. Direct subagents allow one initial expected-completion timer (>= 30s) bound to a strict subagent UUID, after which repeat stall watchdogs step at 180s, 450s, and 600s. Reading raw `RUNNING` task logs stays blocked, and five cumulative premature denials trigger confirmation.
+- Protected edits stop accidental modifications to hook files, state files, `hooks.json`, and Antigravity conversation databases. Edits under `benchmarks/` or `scoring/` prompt for confirmation unless `AGY_DISABLE_BENCHMARK_GUARD=1` is set. When JSONL logs lack a host-internal detail (HTTP 429s, rewritten args, or pre-fork rows), unrestricted top-level sessions can run read-only SQLite diagnostics (`mode=ro`); Core ACS denies mutations, bulk copies, and non-read-only opens.
+- Parent sessions can inspect child cohorts (`agy-context transcript health --parent`, reporting child status, errors, and token summaries) and restrict which transcripts child subagents and `/swarm` workers may read using `agy-context transcript access` (`open`, `allowlist`, `self-only`, or `deny`) or a first-line directive in the child's prompt.
+
 ### High-speed transcript engine (214-step forensic audit)
 
-Auditing a `~1.4 MB` (`18,765`-line) Antigravity log pair on the same reasoning model: **`7.06x` faster forensic tool phase** (`47 s` vs. `332 s` before final report write, `N=1` final run; `N=3` prior median `78 s`, `4.26x`), **`-85%` fewer turns** (`6` tool turns / `7` total vs. `47`), **`-65%` less delivered output** (`131.3 KB` vs. `372.9 KB`), and **`0` vs. `25` stdout spillovers** (truncations over Antigravity's `~10 KB` inline cutoff).
+On a ~1.4 MB (18,765-line) Antigravity log pair with the same reasoning model, ACS-Transcript ran the forensic tool phase **7.06x faster** (47 s vs. 332 s before final report write; N=1 final run, prior N=3 median 78 s / 4.26x). It finished in **85% fewer turns** (6 tool turns / 7 total vs. 47), delivered **65% less output** (131.3 KB vs. 372.9 KB), and triggered **0 vs. 25 stdout spillovers** above Antigravity's ~10 KB inline cutoff.
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
 
 ### Matched transcript benchmark (provider tokens & prompt cache)
 
-Across 4 matched transcript workloads run in alternating order (`4` ACS vs. `4` plugin-isolated native runs on the same model; `4/4` blinded factual checks passed on both arms, with ACS recovering verified details native missed on `3` of `4` workloads; full 5-workload suite including routine coding in [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/)):
+We ran 4 matched transcript workloads in alternating order on the same model (4 ACS vs. 4 plugin-isolated native runs). Both arms passed 4/4 blinded factual checks, and ACS recovered verified details that native missed on 3 of 4 workloads:
 
 | Metric | Native Antigravity | With Agy-Context-Saver | Delta |
 | :--- | ---: | ---: | :--- |
@@ -39,24 +51,26 @@ Across 4 matched transcript workloads run in alternating order (`4` ACS vs. `4` 
 | Tool turns / stdout spillovers (`> ~10 KB`) | `123` / `54` | `35` / `0` | **`-71.5%` turns, `0` spills** |
 | End-to-end duration | `899.9 s` | `566.6 s` | **`1.59x` faster** (`-37.0%`) |
 
-### How it compares to Native Antigravity
+Early results (`N=1` per workload pair, headless): discounted cache reads mean API cost savings track closer to non-cache input and output than total prefill volume. See [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/) for the full 5-workload suite (including the small 4-turn routine-coding pair).
+
+### Why the benchmark numbers move
 
 - **Turn batching compounds token savings:** Every model turn re-sends the growing prefix from cache, so cumulative cache reads scale with `turns x total accumulated prefix`. Batching structured lookups (`4.31` vs. `1.41` tools/turn) cuts tool turns to `0.28x` while capping inline responses at `<= 9.2 KB` (preventing all `54` spillovers) halves total accumulated input (`0.51x`). Multiplying those two gains (`~0.28 x ~0.51 ≈ 0.15`) drives the measured `-84.2%` cache-read drop.
 - **Same reasoning depth, less parsing chatter:** Model thinking tokens stayed flat (`79.5k` vs. `82.2k`, `-3.3%`). The `-27.1%` total output drop came from **non-thinking output** falling `-54.1%`: native spent `88` extra tool turns writing ad-hoc Python and shell parsers for raw JSONL and SQLite logs, while ACS issued short batched `agy-context transcript` calls.
 - **Fewer model round-trips drive speed:** Model round-trips, not shell speed, dominate wall clock. On the 214-step forensic audit, ACS-Transcript ran `31` structured calls locally in `7 s` across `6` tool turns (`7` total turns; `40 s` think + host gaps = `47 s` before final report write), eliminating `40` model round-trips.
-- **Core ACS live-session guardrails:** Compresses noisy test/build/git output via `rtk 1.1.0` (`-60%` to `-96%` on small local `git`/`cargo test` smoke fixtures; `rg`, `git diff`, `ls`, pipes, and `--json` stay lossless), caps direct file reads at `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked), ends turns on background jobs instead of polling doomloops (with exponential backoff on watchdogs and subagents), adds `0` MCP schemas (`+1,228` Turn-1 tokens, `-53.9%` reference lookup bytes vs. `v2.1.x`), and supports cohort `health --parent`, child `access` isolation, and read-only SQLite fallback (`mode=ro`) for DB-only events (HTTP `429`s, rewritten args, pre-fork rows).
+- **Fixed prompt footprint:** Registers `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for always-loaded `rules/AGENTS.md` + skill metadata). Short, clean 4-turn edits over small files do not pay back that upfront cost immediately; Core ACS targets multi-turn sessions, noisy test/build suites, large files, and async waits.
 
-Full tables, cost vs. prefill notes, and the routine-coding pair: [Why the benchmark numbers move together](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/#why-the-benchmark-numbers-move-together).
+Full tables and methodology: [Why the benchmark numbers move together](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/#why-the-benchmark-numbers-move-together).
 
 ## What you type & what your agent sees
 
-**What you type:** Nothing new. Chat and run builds/tests normally while Core ACS guards tool calls. Ask for prior work ("what command did I run before compaction?", "export this conversation as Markdown") and the model runs `agy-context transcript` automatically, or run the `6` standalone commands directly in a terminal (`2` more handle in-session `jq` analysis and live child access governance).
+**What you type:** Nothing new. Chat and run builds or tests normally while Core ACS guards tool calls. Ask for prior work ("what command did I run before compaction?", "export this conversation as Markdown") and the model runs `agy-context transcript` automatically. You can also run the 6 standalone commands directly in a terminal (for example, `agy-context transcript list`), while 2 more handle in-session `jq` analysis and live child access governance.
 
-**What your agent sees:** Always-loaded `rules/AGENTS.md` (`3.4 KB`) plus `10` on-demand reference pages (`4` Core ACS, `6` ACS-Transcript), RTK-compressed runner output with short hints on oversized reads or polling loops, and bounded `<= 9.2 KB` transcript results with step/line pointers, masked exit-0 error detection, and telemetry instead of raw JSONL (exports return only the saved path).
+**What your agent sees:** Always-loaded `rules/AGENTS.md` (3.4 KB), 10 on-demand reference pages (4 Core ACS, 6 ACS-Transcript), and short hints on oversized reads or polling loops. For transcripts, it receives structured summaries with step/line pointers, masked exit-0 error detection, and token/compaction telemetry instead of raw JSONL.
 
 ## Quickstart
 
-Requires Node.js 22+ and Google Antigravity 2.0+. Setup reuses RTK 1.1.0+ or downloads a SHA-256-verified binary. Run `agy-context setup` (not `agy plugin install` alone) to register the global hook, CLI shims, and RTK, then reload Antigravity after setup or uninstall.
+Requires Node.js 22+ and Google Antigravity Desktop 2.0+ or `agy` CLI (maintainer tests on `agy` 1.6.1). Setup reuses RTK 1.1.0+ or downloads a SHA-256-verified binary. Run `agy-context setup` (not `agy plugin install` alone) to register the global hook, CLI shims, and RTK, then reload Antigravity after setup or uninstall.
 
 ```bash
 npx --package=agy-context-saver agy-context setup
@@ -68,26 +82,29 @@ Full file audit: [What setup changes on your machine](https://paragon-ux.github.
 ### To undo it
 
 ```bash
-# Pause live hook (standalone transcript commands stay active)
+# Pause live hook (standalone transcript commands stay active; resume with: agy plugin enable agy-context-saver)
 agy plugin disable agy-context-saver
 
 # Remove hooks, shims, and registration (add --restore-backups to restore prior hooks or legacy v1.x MCP entries)
 npx --package=agy-context-saver agy-context uninstall
 ```
 
-Other plugins' hooks, third-party MCP servers, and pre-existing user RTK stay untouched. Reload Antigravity after uninstalling.
+Other plugins' hooks, third-party MCP servers, and pre-existing user RTK binaries and config stay untouched by uninstall. Reload Antigravity after uninstalling.
 
-## Full Documentation
+## Full documentation
 
 - [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/): Paired token/cache tables, causal math, RTK 1.1.0 smoke runs, ceilings, and methodology.
 - [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): Live-session protection, RTK routing, file bounds, timers, and child access controls.
-- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): High-speed local transcript engine covering all 8 commands, log tracing, telemetry, chat vs. terminal modes, and exports.
+- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): Local transcript engine covering all 8 commands, log tracing, telemetry, chat vs. terminal modes, and exports.
 - [Installation and setup](https://paragon-ux.github.io/Agy-Context-Saver/installation/): Prerequisites, every path setup modifies, PATH setup, and rollback.
 - [Documentation index](https://paragon-ux.github.io/Agy-Context-Saver/): Architecture, RTK support matrix, full CLI reference, publishing, and roadmap.
 
 ## Related projects
 
-Standalone plugins that work alone or together: [Agy-Squad](https://github.com/paragon-ux/Agy-Squad) ([docs](https://paragon-ux.github.io/Agy-Squad/)) for `/swarm` teams and [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator) ([docs](https://paragon-ux.github.io/Agy-Orchestrator/)) for `/orchestrate` delegation.
+Standalone Antigravity plugins that work alone or together (ACS adds the global hook, RTK, and local transcript layer underneath any session):
+
+- [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator) ([docs](https://paragon-ux.github.io/Agy-Orchestrator/)): Pure skill (`0` hooks, `0` MCP) for single-coordinator coupled coding, live browser checks, and linear cold-context review via `/orchestrate`.
+- [Agy-Squad](https://github.com/paragon-ux/Agy-Squad) ([docs](https://paragon-ux.github.io/Agy-Squad/)): Governed `/swarm` boards, `invoke_subagent` cohorts, turnkey review skills (`/pr-review`, `/full-review`, `/day-one-review`), and SHA-256 + transcript-audited evidence bundles.
 
 ## License
 
