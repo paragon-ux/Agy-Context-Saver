@@ -49,6 +49,16 @@ Matched 5-workload ABBA benchmark (routine coding + four transcript tasks; 5 ACS
 
 *Scope: 5-workload ABBA runs ran headless (`N=1`/pair; routine-coding single-trial cache reads were `+19.1%` over `8` vs. `4` turns while cutting bytes `-54.0%` and input `-6.6%`). Iteration 9 is a single run (prior three-run median `78 s`, `191.5 KB`). Full data: [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/).*
 
+## How it compares to Native Antigravity
+
+Large headline gains can look suspicious unless the mechanics add up. Here is why those numbers move together:
+
+- **Why combined input + cache tokens drop `-80.4%` (`5.09x` fewer):** Context cost is multiplicative (`turns x prefix size`). Native Antigravity delivered `1,450.9 KB` across `127` tool turns (`54` stdout spillovers over `~10 KB`, `79` of `127` turns running a single tool call at `1.46` tools/turn). ACS cut delivered output in half (`722.3 KB`, `-50.2%`, `0` spills -> **`-46.8%`** non-cache input) **and** cut tool turns by two-thirds (`43` turns, averaging `3.93` batched tools/turn). Because every model turn re-sends the accumulated prefix as cache reads, halving payload growth and cutting turns `3x` compounds into **`-82.8%`** fewer cache-read tokens (`2.30M` vs. `13.34M`) and **`-80.4%`** combined input + cache.
+- **Why total output tokens drop `-23.7%` (`161.4k` -> `123.2k`) without hurting answer quality:** Thinking tokens stayed flat (`87,573` ACS vs. `87,057` native, `+0.6%`), and both arms passed `5/5` blind-oracle checks with comparable final answers (`23.7k` vs. `27.0k` response chars). The entire reduction came from **non-thinking output tokens** (tool-call payloads, ad-hoc parsing scripts, and intermediate turn chatter) falling **`-52.1%`** (`35,649` vs. `74,363`): native spent `84` extra turns writing multi-line Python/shell parsers for raw JSONL and SQLite protobufs, while ACS emitted compact `agy-context transcript` calls.
+- **Why the ACS-Transcript engine ran `7.06x` faster (`47 s` vs. `332 s`) on the 214-step audit:** Model round-trips, not shell speed, dominate wall clock. Native had no session indexer, line-centered matcher, or masked-error detector, so auditing a `~1.4 MB` (`18,765`-line) log pair took **`47` sequential turns** (`43` commands, `25` spillovers). ACS-Transcript streamed all `31` structured calls (`1` `health`, `5` `query`, `22` batched `step N#C`, `3` `analyze`) in **`7 s` total tool time** across just **`7` turns** (`40 s` model think + host gaps), eliminating `40` model round-trips. (Across the broader 5-workload suite, where native used ad-hoc Python/SQLite scripts and batched ACS turns thought longer per turn, wall time still improved `1.48x`, or `1.59x` across the 4 transcript workloads.)
+
+Detailed causal breakdown and per-workload tables: [Why the benchmark numbers move together](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/#why-the-benchmark-numbers-move-together).
+
 ## What you type & what your agent sees
 
 **What you type:** Nothing new. Chat and run builds/tests normally while Core ACS guards tool calls. Ask for prior work ("what command did I run before compaction?", "export this conversation as Markdown") and the model runs `agy-context transcript`, or run the 6 standalone commands directly in a terminal.

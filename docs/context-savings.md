@@ -33,9 +33,11 @@ Live Turn-1 flip probes measured the exact always-loaded prompt overhead of `rul
 | **Non-cache input tokens** | `508,700` | `955,819` | **`-46.8%`** (`5/5` wins) | `464,998` | `909,024` | **`-48.8%`** |
 | **Cache-read tokens** | `2,299,601` | `13,342,479` | **`-82.8%`** (`4/5` wins) | `2,074,916` | `13,153,893` | **`-84.2%`** |
 | **Combined input + cache** | `2,808,301` | `14,298,298` | **`-80.4%` (`5.09x` fewer)** | `2,539,914` | `14,062,917` | **`-81.9%` (`5.54x` fewer)** |
-| **Output tokens** | `123,222` | `161,420` | **`-23.7%`** | `112,906` | `154,956` | **`-27.1%`** |
+| **Output tokens (total)** | `123,222` | `161,420` | **`-23.7%`** | `112,906` | `154,956` | **`-27.1%`** |
+| **Thinking tokens (subset of output)** | `87,573` | `87,057` | `+0.6%` (flat) | `79,489` | `82,185` | `-3.3%` |
+| **Non-thinking output (tool payloads & text)** | `35,649` | `74,363` | **`-52.1%`** | `33,417` | `72,771` | **`-54.1%`** |
 | **Total tokens (incl. cache)** | `2,931,523` | `14,459,718` | **`-79.7%` (`4.93x` fewer)** | `2,652,820` | `14,217,873` | **`-81.3%` (`5.36x` fewer)** |
-| **Tool turns** | `43` | `127` | **`-66.1%`** | `35` | `123` | **`-71.5%`** |
+| **Tool turns (tools/turn)** | `43` (`3.93`) | `127` (`1.46`) | **`-66.1%`** | `35` (`4.31`) | `123` (`1.41`) | **`-71.5%`** |
 | **Delivered bytes (full log)** | `722.3 KB` | `1,450.9 KB` | **`-50.2%`** (`5/5` wins) | `689.9 KB` | `1,380.5 KB` | **`-50.0%`** |
 | **Stdout spillovers** | `0` | `54` | **`-100%`** | `0` | `54` | **`-100%`** |
 | **Agent duration** | `644.6 s` | `955.9 s` | **`-32.6%` (`1.48x` faster)** | `566.6 s` | `899.9 s` | **`-37.0%` (`1.59x` faster)** |
@@ -56,6 +58,14 @@ Live Turn-1 flip probes measured the exact always-loaded prompt overhead of `rul
 | | Native | `436,871` | `5,872,880` | `6,309,751` | `61,539` | `39` | `520.6 KB` | `22` | `322.0 s` |
 
 **Honest note on Workload 1 (routine coding):** Core ACS cut delivered bytes by `-54.0%` (`32.4 KB` vs. `70.3 KB`) and non-cache input tokens by `-6.6%` (`43,702` vs. `46,795`) even after paying the `+1,228` Turn-1 prompt cost. Because that single ACS run took `8` tool turns vs. `4` on Native (including one ordinary `git` exit-128 command in a non-git fixture while also verifying an extra async test detail Native omitted), cache-read tokens (`224,685` vs. `188,586`) and duration (`77.9 s` vs. `56.0 s`) were higher on that single trial. Across multi-turn workflows where context pressure compounds, cutting turns from `127` to `43` drove the `-82.8%` cache-read reduction.
+
+### Why the benchmark numbers move together
+
+Every major delta above traces directly to three measurable mechanics rather than hidden model shortcuts:
+
+1. **Multiplicative context savings (`-80.4%` combined input + cache):** Each turn re-sends the accumulated conversation prefix as cache-read tokens. Native Antigravity delivered `1,450.9 KB` (`54` stdout spillovers over `~10 KB`) across `127` tool turns (`79` single-call turns, `1.46` tools/turn). ACS cut delivered output by `-50.2%` (`722.3 KB`, `0` spillovers -> `-46.8%` non-cache input) while batching `3.93` tools/turn (`8` single-call turns out of `43`, `-66.1%` tool turns). Halving per-step context growth and cutting turns by `3x` compounds multiplicatively (`~0.53 x ~0.34 = ~0.18`), explaining the `-82.8%` cache-read drop (`2.30M` vs. `13.34M`) and `-80.4%` combined input + cache reduction.
+2. **Flat thinking, `-52.1%` less tool/script chatter (`-23.7%` total output):** Provider `output_tokens` includes thinking tokens. Thinking volume stayed virtually identical (`87,573` ACS vs. `87,057` Native, `+0.6%`), and final response lengths were comparable (`23,668` vs. `27,047` chars, `5/5` blind-oracle pass on both). Subtracting thinking leaves **non-thinking output** (tool-call payloads, ad-hoc parsing scripts, and intermediate narration), which dropped **`-52.1%`** (`35,649` vs. `74,363`, `-38,714` tokens) because Native spent `84` extra turns writing multi-line Python and shell scripts to parse raw JSONL and SQLite protobufs while ACS called compact `agy-context transcript` commands.
+3. **Round-trip elimination (`7.06x` faster on the 214-step audit; `1.48x` across the 5-workload suite):** On the 214-step audit (`~1.4 MB`, `18,765` lines), Native lacked a transcript search index, line-centered matcher, or masked-error detector, so it ran `47` sequential turns (`43` commands, `25` spillovers) taking `332 s`. The ACS-Transcript engine executed all `31` structured calls (`1` `health`, `5` `query`, `22` batched `step N#C`, `3` auto-clamped `analyze`) locally in `7 s` across `7` turns (`40 s` model think + host gaps = `47 s`), eliminating `40` model round-trips. On the 5-workload suite, ACS's heavier batched turns averaged `12.0 s` median inter-turn latency vs. Native's `6.0 s`, yet cutting `127` tool turns to `43` still reduced total agent duration by `-32.6%` (`1.48x`; `-37.0%` / `1.59x` across the 4 transcript workloads).
 
 ---
 
