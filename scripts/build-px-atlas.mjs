@@ -117,7 +117,14 @@ async function main() {
   const writeMode = args.includes("--write");
   const verifyMode = args.includes("--verify") || !writeMode;
   const inputIdx = args.indexOf("--input");
-  const inputPath = inputIdx >= 0 ? args[inputIdx + 1] : "";
+  let inputPath = "";
+  if (inputIdx >= 0) {
+    const nextArg = args[inputIdx + 1];
+    if (!nextArg || nextArg.startsWith("-")) {
+      throw new Error("Flag '--input' requires a path to upstream src/core/atlas-gray.ts.");
+    }
+    inputPath = nextArg;
+  }
 
   const src = await loadUpstreamSource(inputPath);
   const srcSha = crypto.createHash("sha256").update(src, "utf8").digest("hex");

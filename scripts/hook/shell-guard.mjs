@@ -86,7 +86,8 @@ import {
   getTaskState,
   TRANSCRIPT_OUT_HINT,
   buildInternalStateShellDenial,
-  resolveAgyPxMode,
+  resolveAgyPxModeWithSource,
+  formatPxOffSource,
   formatSafeModelFlag,
   resolveEffectiveHookModel
 } from "./common.mjs";
@@ -1366,7 +1367,7 @@ function matchPackageRunnerAgySubcommand(tokens, subcommand) {
     const tok = String(tokens[i] || "");
     if (!tok || tok === "--" || tok.startsWith("-")) continue;
     const pkgOrBin = normalizeCmdName(tok.replace(/(?<=.)@[^@/]+$/, ""));
-    const nextIdx = cmd0 === "npm" && tokens[i + 1] === "--" ? i + 2 : i + 1;
+    const nextIdx = (cmd0 === "npm" || cmd0 === "pnpm") && tokens[i + 1] === "--" ? i + 2 : i + 1;
     if ((pkgOrBin === "agy-context" || pkgOrBin === "agy-context-saver") && tokens[nextIdx] === subcommand) {
       return nextIdx;
     }
@@ -1895,9 +1896,10 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       if (conflictVFlag) {
         return fail(`Antigravity Execution Governance: Conflicting flags: '--visual' cannot be combined with '--${conflictVFlag}' on 'agy-context transcript export'.`);
       }
-      const pxMode = resolveAgyPxMode();
+      const pxModeInfo = resolveAgyPxModeWithSource();
+      const pxMode = pxModeInfo.mode;
       if (pxMode === "off") {
-        return fail("Antigravity Execution Governance: Visual Context Pack is disabled (AGY_PX_MODE=off). Use '--sanitized' Markdown export or plain-text transcript commands instead.");
+        return fail(`Antigravity Execution Governance: Visual Context Pack is disabled (${formatPxOffSource(pxModeInfo)}). Use '--sanitized' Markdown export or plain-text transcript commands instead.`);
       }
       if (pxMode === "manual") {
         visualManualForceAsk = true;
@@ -2037,10 +2039,17 @@ function parseAgyContextPackTokens(tokens, cwd = "") {
   return { subOffset, tokens, invalidBinaryPath };
 }
 
-function findAllAgyContextPackUsages(segments, cwd = "", depth = 0, out = [], inheritedStickyCwds = null) {
+function isUnresolvedCwdTarget(rawTarget) {
+  const expanded = expandLeadingHomePrefix(cleanFileToken(rawTarget));
+  return /[$`]|%[A-Za-z_][A-Za-z0-9_]*%|^~/.test(expanded);
+}
+
+function findAllAgyContextPackUsages(segments, cwd = "", depth = 0, out = [], inheritedStickyCwds = null, inheritedUnresolvedCwd = false) {
   if (depth > 4) return out;
   const cwdState = createCwdTracker(cwd);
   if (inheritedStickyCwds) for (const c of inheritedStickyCwds) cwdState.stickyCwds.add(c);
+  let hasUnresolvedCwd = Boolean(inheritedUnresolvedCwd);
+  let hasTrackedCd = false;
   for (let idx = 0; idx < segments.length; idx++) {
     const seg = segments[idx];
     onSegmentStartCwd(seg, cwdState);
@@ -2055,29 +2064,40 @@ function findAllAgyContextPackUsages(segments, cwd = "", depth = 0, out = [], in
 
     for (const startPos of collectSegmentCommandStartIndices(fullDetailed)) {
       let cmdCwd = cwdState.effectiveCwd;
+      let cmdUnresolvedCwd = hasUnresolvedCwd;
       const cmdIdx = stripLeadingShellPrefixes(fullDetailed, startPos, (d) => {
+        if (isUnresolvedCwdTarget(d)) cmdUnresolvedCwd = true;
         cmdCwd = resolveHookPath(expandLeadingHomePrefix(cleanFileToken(d)), cmdCwd) || cmdCwd;
       });
       if (cmdIdx >= fullDetailed.length || seenCmdIdx.has(cmdIdx)) continue;
       seenCmdIdx.add(cmdIdx);
       const verb = normalizeCmdName(fullDetailed[cmdIdx].value);
       const cmdCwds = [...new Set([cmdCwd, ...cwdState.stickyCwds].filter(Boolean))];
-      if (trackSegmentCwd(verb, fullDetailed, cmdIdx, startPos, seg, segments[idx + 1], cwdState)) continue;
+      const cdInfo = trackSegmentCwd(verb, fullDetailed, cmdIdx, startPos, seg, segments[idx + 1], cwdState);
+      if (cdInfo) {
+        if (cdInfo.dirTok === "-") {
+          if (!hasTrackedCd) hasUnresolvedCwd = true;
+        } else if (cdInfo.dirTok && isUnresolvedCwdTarget(cdInfo.dirTok)) {
+          hasUnresolvedCwd = true;
+        }
+        hasTrackedCd = true;
+        continue;
+      }
 
       const sliceToks = (cleanRedirectDetailed && cmdIdx === 0 ? cleanRedirectDetailed : fullDetailed.slice(cmdIdx)).map((t) => t.value);
       const parsed = parseAgyContextPackTokens(sliceToks, cmdCwd);
       if (parsed) {
         const hadWrapper = depth > 0 || inSub || cmdIdx > 0 || Boolean(envPrefix.trim()) || Boolean(seg.hasHeredoc) || hasUnsafeRedirect;
-        out.push({ ...parsed, seg, segIndex: idx, hadWrapper, effectiveCwds: cmdCwds.length ? cmdCwds : [cwd] });
+        out.push({ ...parsed, seg, segIndex: idx, hadWrapper, effectiveCwds: cmdCwds.length ? cmdCwds : [cwd], hasUnresolvedCwd: cmdUnresolvedCwd });
       }
     }
     const nestedCwds = new Set([cwdState.effectiveCwd, ...cwdState.stickyCwds].filter(Boolean));
     const wrapped = extractSimpleWrappedScript(text);
     if (wrapped?.innerScript) {
-      findAllAgyContextPackUsages(splitShellSegments(wrapped.innerScript), cwdState.effectiveCwd || cwd, depth + 1, out, nestedCwds);
+      findAllAgyContextPackUsages(splitShellSegments(wrapped.innerScript), cwdState.effectiveCwd || cwd, depth + 1, out, nestedCwds, hasUnresolvedCwd);
     }
     for (const sub of seg.subshells || []) {
-      findAllAgyContextPackUsages(splitShellSegments(sub), cwdState.effectiveCwd || cwd, depth + 1, out, nestedCwds);
+      findAllAgyContextPackUsages(splitShellSegments(sub), cwdState.effectiveCwd || cwd, depth + 1, out, nestedCwds, hasUnresolvedCwd);
     }
   }
   return out;
@@ -2111,16 +2131,23 @@ function checkAgyContextPackCommand(segments, convId, ctx) {
   const cwd = ctx?.cwd || "";
   const usages = segments.length ? findAllAgyContextPackUsages(segments, cwd) : [];
   if (!usages.length) return { matched: false, allowed: false };
-  const pxMode = resolveAgyPxMode();
+  const pxModeInfo = resolveAgyPxModeWithSource();
+  const pxMode = pxModeInfo.mode;
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
   const activeModel = resolveEffectiveHookModel(ctx, convId);
   const safeModelFlag = formatSafeModelFlag(activeModel);
+  const baseWorkspaceRoot = ctx?.workspacePath || cwd;
+  const wsCanon = baseWorkspaceRoot ? resolveRealOrAncestorPath(baseWorkspaceRoot) : "";
+  const ownScratchRoots = convId && convId !== "global" && isSafeSessionId(convId)
+    ? getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" })
+        .map((b) => resolveRealOrAncestorPath(path.join(b, String(convId), "scratch")))
+        .filter(Boolean)
+    : [];
   const modelInjections = [];
   let forceAsk = false;
   let forceAskReason = "";
   for (const usage of usages) {
     const info = extractPackFlagsFromTokens(usage.tokens, usage.subOffset + 1);
-    if (info.isHelp) continue;
     if (info.hasSetMode) {
       return {
         matched: true,
@@ -2128,12 +2155,35 @@ function checkAgyContextPackCommand(segments, convId, ctx) {
         reason: "Antigravity Execution Governance: Changing persistent Visual Context Pack mode ('--set-mode') is only allowed from a user terminal, not inside autonomous sessions."
       };
     }
+    if (info.isHelp) continue;
     if (pxMode === "off") {
       return {
         matched: true,
         allowed: false,
-        reason: "Antigravity Execution Governance: Visual Context Pack is disabled (AGY_PX_MODE=off). Use bounded plain-text 'read_file' slices instead."
+        reason: `Antigravity Execution Governance: Visual Context Pack is disabled (${formatPxOffSource(pxModeInfo)}). Use bounded plain-text 'read_file' slices instead.`
       };
+    }
+    if (wsCanon) {
+      if (usage.hasUnresolvedCwd) {
+        return {
+          matched: true,
+          allowed: false,
+          reason: `Antigravity Execution Governance: 'agy-context pack' uses a dynamic or unresolved working directory ('cd'/'env -C') that cannot be verified inside active workspace root '${baseWorkspaceRoot}'. Use an explicit path inside the workspace or own scratch directory.`
+        };
+      }
+      for (const effCwd of usage.effectiveCwds || []) {
+        if (!effCwd) continue;
+        const effCanon = resolveRealOrAncestorPath(effCwd, { cwd });
+        const inWs = isContainedInDir(effCanon, wsCanon, { allowEqual: true });
+        const inOwnScratch = ownScratchRoots.some((sr) => isContainedInDir(effCanon, sr, { allowEqual: true }));
+        if (!inWs && !inOwnScratch) {
+          return {
+            matched: true,
+            allowed: false,
+            reason: `Antigravity Execution Governance: 'agy-context pack' working directory '${effCwd}' escapes the active workspace root '${baseWorkspaceRoot}'. Run inside the workspace or own scratch directory.`
+          };
+        }
+      }
     }
     for (const outDir of info.outDirs) {
       const outErr = validateVisualOutDirArg(outDir, "agy-context pack", cwd, convId, ctx, accessEval, usage.effectiveCwds);

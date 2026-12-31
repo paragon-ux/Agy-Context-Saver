@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+import { isProtectedVisualTargetPath } from "../lib/path-guards.mjs";
+import { readPersistedPxModeDetailed, resolveAgyPxModeWithSource, writePersistedPxMode } from "../scripts/state-dir.mjs";
 import {
   PX_ATLAS_SHA256,
   PX_ATLAS_RAW_SHA256,
@@ -2173,6 +2175,406 @@ try {
     assert.equal(unicodeDiffRes.manifest.skippedTotal, 0, `${args.join(" ")} must not skip ASCII edit under CJK path`);
     assert.ok(String(unicodeDiffRes.factsheet || "").includes("UNICODE_PATH_SURVIVED=7777"), "ASCII edit token under CJK path must be packed");
     assert.ok(String(unicodeDiffRes.factsheet || "").includes("用户管理/个人信息/账户设置.ts"), "CJK path must be preserved verbatim in UNICODE_VERBATIM factsheet");
+  }
+
+  // 27. Round 3 Final Hardening Regression Suite
+  {
+  // 27a. Active-session --model auto / default fail closed (unresolved_model) on BOTH pack and transcript export --visual
+  const noModelConv = "12121212-1212-4121-8121-121212121212";
+  const noModelLogDir = path.join(isoHome, ".gemini", "antigravity", "brain", noModelConv, ".system_generated", "logs");
+  fs.mkdirSync(noModelLogDir, { recursive: true });
+  const noModelLines = Array.from(
+    { length: 45 },
+    (_, i) => JSON.stringify({ step_index: i, type: i % 2 === 0 ? "user" : "assistant", content: `Turn ${i}: ${"unresolved model verification payload ".repeat(14)}` })
+  ).join("\n") + "\n";
+  fs.writeFileSync(path.join(noModelLogDir, "transcript.jsonl"), noModelLines);
+  const noModelEnv = { ...isoEnv, ANTIGRAVITY_CONVERSATION_ID: noModelConv, GEMINI_CONVERSATION_ID: "" };
+  delete noModelEnv.GEMINI_CONVERSATION_ID;
+  for (const explicitAuto of ["auto", "default"]) {
+    const packAutoRes = JSON.parse(execFileSync(
+      process.execPath,
+      [cliPath, "pack", "lib/px-core.mjs", "--model", explicitAuto, "--out-dir", path.join(tmpRoot, `nomodel-pack-${explicitAuto}`), "--json"],
+      { cwd: rootDir, encoding: "utf8", env: noModelEnv }
+    ));
+    assert.equal(packAutoRes.applied, false, `Active-session pack --model ${explicitAuto} must fail closed when session model is unresolved`);
+    assert.equal(packAutoRes.reason, "unresolved_model");
+
+    const expAutoRes = JSON.parse(execFileSync(
+      process.execPath,
+      [cliPath, "transcript", "export", noModelConv, "--visual", "--model", explicitAuto, "--out-dir", path.join(tmpRoot, `nomodel-exp-${explicitAuto}`), "--json"],
+      { cwd: rootDir, encoding: "utf8", env: noModelEnv }
+    ));
+    assert.equal(expAutoRes.applied, false, `Active-session transcript export --visual --model ${explicitAuto} must fail closed`);
+    assert.equal(expAutoRes.reason, "unresolved_model");
+  }
+
+  // 27b. Corrupt px-config.json fails closed across CLI, hook, and status; valid mode=off reports px-config.json source
+  const pxCorruptHome = path.join(tmpRoot, "px-corrupt-home");
+  const pxCorruptState = path.join(tmpRoot, "px-corrupt-state");
+  const pxCorruptEnv = { ...standaloneEnv, HOME: pxCorruptHome, USERPROFILE: pxCorruptHome, XDG_STATE_HOME: pxCorruptState, LOCALAPPDATA: pxCorruptState, AGY_TEST_PROFILE_DIR: pxCorruptHome };
+  delete pxCorruptEnv.AGY_PX_MODE;
+  const pxCorruptStateDir = process.platform === "win32"
+    ? path.join(pxCorruptHome, "AppData", "Local", "agy-context-saver")
+    : path.join(pxCorruptHome, ".local", "state", "agy-context-saver");
+  fs.mkdirSync(pxCorruptStateDir, { recursive: true });
+  const pxCorruptCfgPath = path.join(pxCorruptStateDir, "px-config.json");
+
+  for (const [label, payload] of [["malformed-json", "{corrupt-px-json"], ["invalid-mode", '{"mode":"disabled"}']]) {
+    fs.writeFileSync(pxCorruptCfgPath, payload);
+    const cliSkip = JSON.parse(execFileSync(
+      process.execPath,
+      [cliPath, "pack", "lib/px-core.mjs", "--json"],
+      { cwd: rootDir, encoding: "utf8", env: pxCorruptEnv }
+    ));
+    assert.equal(cliSkip.applied, false, `Corrupt px-config.json (${label}) must fail closed to off in CLI`);
+    assert.equal(cliSkip.reason, "disabled_by_env");
+    assert.match(String(cliSkip.detail || ""), /corrupt px-config\.json/i);
+
+    const hookPackCorrupt = runHook({
+      conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/px-core.mjs" } }
+    }, { HOME: pxCorruptHome, USERPROFILE: pxCorruptHome, XDG_STATE_HOME: pxCorruptState, LOCALAPPDATA: pxCorruptState, AGY_TEST_PROFILE_DIR: pxCorruptHome, AGY_PX_MODE: "" });
+    assert.equal(hookPackCorrupt.decision, "deny", `Corrupt px-config.json (${label}) must fail closed in hook pack`);
+    assert.match(hookPackCorrupt.reason, /corrupt px-config\.json/i);
+
+    const hookExpCorrupt = runHook({
+      conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual" } }
+    }, { HOME: pxCorruptHome, USERPROFILE: pxCorruptHome, XDG_STATE_HOME: pxCorruptState, LOCALAPPDATA: pxCorruptState, AGY_TEST_PROFILE_DIR: pxCorruptHome, AGY_PX_MODE: "" });
+    assert.equal(hookExpCorrupt.decision, "deny", `Corrupt px-config.json (${label}) must fail closed in hook transcript export --visual`);
+    assert.match(hookExpCorrupt.reason, /corrupt px-config\.json/i);
+
+    const statusJsonRun = spawnSync(process.execPath, [cliPath, "status", "--json"], { cwd: rootDir, encoding: "utf8", env: pxCorruptEnv });
+    assert.notEqual(statusJsonRun.status, 0, `agy-context status must exit non-zero on corrupt px-config.json (${label})`);
+    const statusParsed = JSON.parse(statusJsonRun.stdout);
+    assert.equal(statusParsed.isComplete, false);
+    assert.equal(statusParsed.details.visualPack.mode, "off");
+    assert.equal(statusParsed.details.visualPack.modeSource, "corrupt-config");
+    assert.equal(statusParsed.details.visualPack.configCorrupt, true);
+
+    const statusTextRun = spawnSync(process.execPath, [cliPath, "status"], { cwd: rootDir, encoding: "utf8", env: pxCorruptEnv });
+    assert.match(String(statusTextRun.stdout || ""), /px-config\.json CORRUPT/i);
+    assert.match(String(statusTextRun.stdout || ""), /CORRUPT CONFIGURATION/i);
+
+    // Even when AGY_PX_MODE=auto overrides runtime mode, status still flags corrupt px-config.json
+    const statusEnvOverride = spawnSync(process.execPath, [cliPath, "status", "--json"], { cwd: rootDir, encoding: "utf8", env: { ...pxCorruptEnv, AGY_PX_MODE: "auto" } });
+    const statusEnvParsed = JSON.parse(statusEnvOverride.stdout);
+    assert.equal(statusEnvParsed.details.visualPack.mode, "auto");
+    assert.equal(statusEnvParsed.details.visualPack.configCorrupt, true);
+    assert.equal(statusEnvParsed.isComplete, false);
+  }
+
+  // Symlinked px-config.json fails closed & writePersistedPxMode refuses overwrite without leaving orphan .tmp files
+  if (process.platform !== "win32") {
+    const symTarget = path.join(tmpRoot, "real-px-cfg-target.json");
+    fs.writeFileSync(symTarget, '{"mode":"auto"}\n');
+    fs.rmSync(pxCorruptCfgPath, { force: true });
+    fs.symlinkSync(symTarget, pxCorruptCfgPath);
+    const symStatus = JSON.parse(spawnSync(process.execPath, [cliPath, "status", "--json"], { cwd: rootDir, encoding: "utf8", env: pxCorruptEnv }).stdout);
+    assert.equal(symStatus.details.visualPack.mode, "off");
+    assert.equal(symStatus.details.visualPack.configCorrupt, true);
+    const setModeSym = spawnSync(process.execPath, [cliPath, "pack", "--set-mode", "auto"], { cwd: rootDir, encoding: "utf8", env: pxCorruptEnv });
+    assert.notEqual(setModeSym.status, 0, "--set-mode must refuse overwriting symlinked px-config.json");
+    assert.equal(fs.readdirSync(pxCorruptStateDir).some((f) => f.endsWith(".tmp")), false, "Failed px-config write must not leave orphan .tmp files");
+    fs.rmSync(pxCorruptCfgPath, { force: true });
+  }
+
+  // Valid persisted px-config.json mode=off reports px-config.json (mode=off), not AGY_PX_MODE=off
+  execFileSync(process.execPath, [cliPath, "pack", "--set-mode", "off"], { cwd: rootDir, encoding: "utf8", env: pxCorruptEnv });
+  const offByCfgCli = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/px-core.mjs", "--json"],
+    { cwd: rootDir, encoding: "utf8", env: pxCorruptEnv }
+  ));
+  assert.equal(offByCfgCli.applied, false);
+  assert.match(String(offByCfgCli.detail || ""), /px-config\.json \(mode=off\)/);
+  const offByCfgHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/px-core.mjs" } }
+  }, { HOME: pxCorruptHome, USERPROFILE: pxCorruptHome, XDG_STATE_HOME: pxCorruptState, LOCALAPPDATA: pxCorruptState, AGY_TEST_PROFILE_DIR: pxCorruptHome, AGY_PX_MODE: "" });
+  assert.equal(offByCfgHook.decision, "deny");
+  assert.match(offByCfgHook.reason, /px-config\.json \(mode=off\)/);
+
+  // Direct state-dir unit sanity check (no env leaks)
+  const prevTestProf = process.env.AGY_TEST_PROFILE_DIR;
+  try {
+    process.env.AGY_TEST_PROFILE_DIR = pxCorruptHome;
+    assert.equal(readPersistedPxModeDetailed().mode, "off");
+    assert.equal(resolveAgyPxModeWithSource("").source, "config");
+    writePersistedPxMode("manual");
+    assert.equal(readPersistedPxModeDetailed().mode, "manual");
+  } finally {
+    if (prevTestProf === undefined) delete process.env.AGY_TEST_PROFILE_DIR;
+    else process.env.AGY_TEST_PROFILE_DIR = prevTestProf;
+  }
+
+  // 27c. Hook effectiveCwds workspace containment (cd / env -C escape denied, workspace subdir & own scratch allowed) + ~/.azure, ~/.config/gh, ~/.config/gcloud
+  const outsideCwdDir = path.join(tmpRoot, "outside-cwd-target");
+  fs.mkdirSync(outsideCwdDir, { recursive: true });
+  const ownBrainScratchDir = path.join(isoHome, ".gemini", "antigravity", "brain", isoConv, "scratch");
+  fs.mkdirSync(ownBrainScratchDir, { recursive: true });
+  for (const escapeCmd of [
+    `cd "${outsideCwdDir}" && agy-context pack .`,
+    `env -C "${outsideCwdDir}" agy-context pack .`
+  ]) {
+    const escHook = runHook({
+      conversationId: isoConv, cwd: rootDir, workspacePath: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: escapeCmd } }
+    });
+    assert.equal(escHook.decision, "deny", `Hook must deny workspace-escaping cwd in '${escapeCmd}'`);
+    assert.match(escHook.reason, /escapes the active workspace root/i);
+  }
+  for (const dynCmd of [
+    'D=/etc && cd "$D" && agy-context pack .',
+    'env -C "$TMPDIR" agy-context pack .',
+    "cd $(echo /tmp) && agy-context pack .",
+    "cd ~root && agy-context pack .",
+    "cd - && agy-context pack ."
+  ]) {
+    const dynHook = runHook({
+      conversationId: isoConv, cwd: rootDir, workspacePath: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: dynCmd } }
+    });
+    assert.equal(dynHook.decision, "deny", `Hook must deny dynamic/unresolved cwd in '${dynCmd}'`);
+    assert.match(dynHook.reason, /dynamic or unresolved working directory/i);
+  }
+  const inWsSubdirHook = runHook({
+    conversationId: isoConv, cwd: rootDir, workspacePath: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: 'cd "lib" && agy-context pack backoff.mjs' } }
+  });
+  assert.equal(inWsSubdirHook.decision, "allow", "cd into subdirectory inside active workspace must remain allowed");
+  const inOwnScratchHook = runHook({
+    conversationId: isoConv, cwd: rootDir, workspacePath: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: `cd "${ownBrainScratchDir}" && agy-context pack .` } }
+  });
+  assert.equal(inOwnScratchHook.decision, "allow", "cd into own conversation scratch directory must remain allowed");
+
+  for (const credTarget of [
+    path.join(isoHome, ".azure", "accessTokens.json"),
+    path.join(isoHome, ".config", "gh", "hosts.yml"),
+    path.join(isoHome, ".config", "gcloud", "credentials.db")
+  ]) {
+    assert.equal(isProtectedVisualTargetPath(credTarget), true, `Expected protected visual target for ${credTarget}`);
+    const cliCredOut = spawnSync(process.execPath, [cliPath, "pack", "lib/backoff.mjs", "--force", "--out-dir", path.dirname(credTarget)], { cwd: rootDir, encoding: "utf8", env: standaloneEnv });
+    assert.notEqual(cliCredOut.status, 0, `CLI must reject credential --out-dir ${path.dirname(credTarget)}`);
+  }
+
+  // 27d. Model matcher (argon, versioned display names, Claude -thinking) & Claude --force spaced fallback
+  for (const gemModel of ["gemini-4-argon", "gemini-4-argon-high", "Gemini 4 Argon", "Gemini 4 Neon", "Gemini 4 Carbon (High)", "Gemini 3.8 Flash"]) {
+    const p = resolvePxModelProfile(gemModel);
+    assert.equal(p.supported, true, `Expected supported Gemini profile for '${gemModel}'`);
+    assert.equal(p.profile, "gemini");
+  }
+  for (const clSpaced of ["claude-opus-5-6-thinking", "claude-fable-5-1-thinking", "claude-fable-5-2-thinking"]) {
+    const p = resolvePxModelProfile(clSpaced);
+    assert.equal(p.supported, true, `Expected supported claude-spaced profile for '${clSpaced}'`);
+    assert.equal(p.profile, "claude-spaced");
+  }
+  for (const clDense of ["claude-fable-5-thinking", "Claude Fable 5 thinking"]) {
+    const p = resolvePxModelProfile(clDense);
+    assert.equal(p.supported, true, `Expected supported claude-dense profile for '${clDense}'`);
+    assert.equal(p.profile, "claude-dense");
+  }
+  for (const blockedModel of ["claude-fable-5-3", "claude-fable-5-3-thinking", "gemini-4-flash-lite", "gemini-5"]) {
+    assert.equal(resolvePxModelProfile(blockedModel).supported, false, `Expected unsupported model '${blockedModel}'`);
+  }
+  const forcedClaudePack = packEntriesToVisual(
+    [{ label: "sample.js", content: "export const FORCED_CLAUDE = 1;\n".repeat(40) }],
+    { model: "claude-sonnet-5-6", force: true }
+  );
+  assert.equal(forcedClaudePack.applied, true);
+  assert.equal(forcedClaudePack.manifest.profile, "claude-spaced", "--force on unsupported Claude model must use claude-spaced profile");
+  assert.equal(forcedClaudePack.manifest.cellH, 10, "--force on unsupported Claude model must apply cellHBonus=2 (cellH=10)");
+  assert.equal(forcedClaudePack.manifest.estImageTokens, 1456 * forcedClaudePack.pages.length, "--force Claude image token estimate must reflect 1456 tok/page");
+
+  // 27e. Dotted secret dirs, camelCase secret filenames, AND ancestor-path safe workspace packing
+  for (const extraSecret of [
+    ".secrets/key.json", ".credentials/db.yaml", ".private-keys/id.txt",
+    "config/awsCredentials.json", "config/stripeSecrets.yaml", "config/clientSecret.json", "config/gcpServiceAccountKey.json"
+  ]) {
+    assert.equal(isSkippablePackPath(extraSecret), "secret_file", `Expected secret_file skip for ${extraSecret}`);
+  }
+  for (const safeCamel of ["src/credentialSchema.ts", "src/secretRoutes.ts", "config/credentialSchema.json", "config/publicConfig.json"]) {
+    assert.equal(isSkippablePackPath(safeCamel), null, `Expected safe non-secret path allowed for ${safeCamel}`);
+  }
+  // Repository checked out under an ancestor directory named 'credentials/my-app' must pack normal repo files while skipping in-repo 'secrets/'
+  const ancestorWs = path.join(tmpRoot, "credentials", "my-app");
+  fs.mkdirSync(path.join(ancestorWs, "src"), { recursive: true });
+  fs.mkdirSync(path.join(ancestorWs, "secrets"), { recursive: true });
+  fs.mkdirSync(path.join(ancestorWs, "..vault", "secrets"), { recursive: true });
+  fs.writeFileSync(path.join(ancestorWs, "src", "app.js"), "export const ANCESTOR_SAFE_VAL = 555;\n".repeat(650));
+  fs.writeFileSync(path.join(ancestorWs, "src", "util.js"), "export const ANCESTOR_UTIL_VAL = 666;\n".repeat(650));
+  fs.writeFileSync(path.join(ancestorWs, "src", "index.js"), "export const ANCESTOR_INDEX_VAL = 777;\n".repeat(650));
+  fs.writeFileSync(path.join(ancestorWs, "secrets", "prod.js"), "export const IN_REPO_SECRET = 'do-not-pack';\n");
+  fs.writeFileSync(path.join(ancestorWs, "..vault", "secrets", "prod.js"), "export const DOTDOT_PREFIX_SECRET = 'do-not-pack';\n");
+  const ancestorCliRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", ".", "--force", "--out-dir", path.join(tmpRoot, "ancestor-cli-out"), "--json"],
+    { cwd: ancestorWs, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(ancestorCliRes.applied, true, "Repo inside ancestor 'credentials/' directory must still pack");
+  const ancestorLabels = ancestorCliRes.manifest.entries.map((e) => e.label);
+  assert.ok(ancestorLabels.includes("src/app.js"), `Normal src/app.js under ancestor credentials/ must not be false-skipped (got ${JSON.stringify(ancestorLabels)})`);
+  assert.ok(
+    ancestorCliRes.manifest.skipped.some((s) => s.label === "secrets/prod.js" && s.reason === "secret_file"),
+    "In-repo secrets/prod.js must still be skipped as secret_file"
+  );
+  assert.ok(
+    ancestorCliRes.manifest.skipped.some((s) => s.label === "..vault/secrets/prod.js" && s.reason === "secret_file"),
+    "In-repo ..vault/secrets/prod.js must be skipped as secret_file (not bypassed by startsWith('..'))"
+  );
+  const ancestorAutoHook = runHook({
+    conversationId: isoConv,
+    cwd: ancestorWs,
+    workspacePath: ancestorWs,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_many_files", args: { paths: ["src/app.js", "src/util.js", "src/index.js", "secrets/prod.js", "..vault/secrets/prod.js"] } }
+  });
+  assert.equal(ancestorAutoHook.decision, "deny");
+  assert.match(ancestorAutoHook.reason, /auto-packed into dense visual pages/i, "read_many_files auto-pack must succeed under ancestor 'credentials/' directory");
+  assert.match(ancestorAutoHook.reason, /secrets\/prod\.js \(secret_file\)/, "read_many_files auto-pack must still skip in-repo secrets/prod.js");
+  assert.match(ancestorAutoHook.reason, /\.\.vault\/secrets\/prod\.js \(secret_file\)/, "read_many_files auto-pack must skip ..vault/secrets/prod.js");
+
+  // Secret directories outside effectiveRoot (own conversation scratch, external non-git dir, bare external file) must still be skipped
+  const scratchSecretDir = path.join(ownBrainScratchDir, "secrets");
+  fs.mkdirSync(scratchSecretDir, { recursive: true });
+  fs.writeFileSync(path.join(scratchSecretDir, "api.js"), "export const SCRATCH_SECRET = 'never';\n");
+  fs.writeFileSync(path.join(ownBrainScratchDir, "notes.js"), "export const SCRATCH_OK = 1;\n".repeat(40));
+  const scratchSecretPack = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", path.join(ownBrainScratchDir, "notes.js"), path.join(scratchSecretDir, "api.js"), "--force", "--model", "gemini-4-neon", "--out-dir", path.join(ownBrainScratchDir, "out-sec"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(scratchSecretPack.applied, true);
+  assert.ok(scratchSecretPack.manifest.skipped.some((s) => s.reason === "secret_file"), "Active-session own scratch/secrets/api.js must be skipped as secret_file");
+  assert.equal(String(scratchSecretPack.factsheet || "").includes("SCRATCH_SECRET"), false);
+
+  const extNonGitDir = path.join(tmpRoot, "ext-nongit-target");
+  fs.mkdirSync(path.join(extNonGitDir, "secrets"), { recursive: true });
+  fs.writeFileSync(path.join(extNonGitDir, "ok.js"), "export const EXT_OK = 1;\n".repeat(40));
+  fs.writeFileSync(path.join(extNonGitDir, "secrets", "prod.js"), "export const EXT_DIR_SECRET = 'never';\n");
+  const extDirPack = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", extNonGitDir, "--force", "--out-dir", path.join(tmpRoot, "ext-dir-out"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(extDirPack.applied, true);
+  assert.ok(extDirPack.manifest.skipped.some((s) => s.reason === "secret_file"), "External non-git dir secrets/prod.js must be skipped as secret_file");
+  assert.equal(String(extDirPack.factsheet || "").includes("EXT_DIR_SECRET"), false);
+
+  const extDirectPack = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", path.join(extNonGitDir, "ok.js"), path.join(extNonGitDir, "secrets", "prod.js"), "--force", "--out-dir", path.join(tmpRoot, "ext-direct-out"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(extDirectPack.applied, true);
+  assert.ok(extDirectPack.manifest.skipped.some((s) => s.reason === "secret_file"), "Direct external file under secrets/ outside any root must fail closed as secret_file");
+  assert.equal(String(extDirectPack.factsheet || "").includes("EXT_DIR_SECRET"), false);
+
+  // Direct external target on secrets/ dir itself and in-workspace symlinked dir pointing to secrets/ must both skip as secret_file
+  const extSecretsDirPack = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", path.join(extNonGitDir, "ok.js"), path.join(extNonGitDir, "secrets"), "--force", "--out-dir", path.join(tmpRoot, "ext-secdir-out"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(extSecretsDirPack.applied, true);
+  assert.ok(extSecretsDirPack.manifest.skipped.some((s) => s.reason === "secret_file"), "Direct external target on secrets/ directory must skip contents as secret_file");
+  assert.equal(String(extSecretsDirPack.factsheet || "").includes("EXT_DIR_SECRET"), false);
+
+  const wsSecretLink = path.join(ancestorWs, "src", "linked-sec");
+  fs.symlinkSync(path.join(ancestorWs, "secrets"), wsSecretLink, linkType);
+  const wsLinkedSecPack = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "src/app.js", "src/linked-sec", "--force", "--out-dir", path.join(tmpRoot, "ws-linksec-out"), "--json"],
+    { cwd: ancestorWs, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(wsLinkedSecPack.applied, true);
+  assert.ok(wsLinkedSecPack.manifest.skipped.some((s) => s.reason === "secret_file"), "In-workspace symlinked directory targeting secrets/ must skip contents as secret_file");
+  assert.equal(String(wsLinkedSecPack.factsheet || "").includes("IN_REPO_SECRET"), false);
+
+  // 27f. Multi-file 3-col Python coalescing + mixed-page orphan guard + git-diff factsheet [+-] extraction & Rust typed-int shifts
+  const pyBatchEntries = Array.from({ length: 16 }, (_, idx) => ({
+    label: `pkg/mod_${String(idx).padStart(2, "0")}.py`,
+    content: Array.from(
+      { length: 110 },
+      (_, ln) => `def compute_${idx}_${ln}(x: int) -> int:\n    return (x + ${idx}) * ${(ln % 7) + 1}`
+    ).slice(0, 55).join("\n") + "\n"
+  }));
+  const pyBatchPack = packEntriesToVisual(pyBatchEntries, { model: "gemini-4-neon", minBytes: 16 * 1024 });
+  assert.equal(pyBatchPack.applied, true, "16-file Python pack must achieve positive ROI after 3-col coalescing");
+  assert.ok(pyBatchPack.pages.length <= 8, `16-file 3-col Python pack must coalesce into <=8 pages (got ${pyBatchPack.pages.length})`);
+  assert.ok(pyBatchPack.manifest.estSavedPct >= 40, `Expected >=40% est. savings on coalesced 16-file Python pack (got ${pyBatchPack.manifest.estSavedPct}%)`);
+
+  // Mixed-page orphan guard: maxRowsPerPage=90 ((728-8)/8); 82 prose rows + 1 separator leaves 7 rows (<12), so 3-col 60-line segment breaks cleanly onto page 2
+  const orphanProbe = renderTextToPngPages("", {
+    cols: 312,
+    segments: [
+      { text: Array.from({ length: 82 }, (_, i) => `prose_line_${String(i).padStart(3, "0")} ${"a".repeat(200)}`).join("\n"), preserveLineBreaks: true, layoutCols: 1 },
+      { text: Array.from({ length: 30 }, (_, i) => `def py_fn_${i}():\n    return ${i}`).join("\n"), preserveLineBreaks: true, layoutCols: 3 }
+    ]
+  });
+  assert.equal(orphanProbe.pages.length, 2, "Mixed 1-col tail (<12 rows left) + 3-col segment should break cleanly onto page 2");
+  assert.equal(orphanProbe.pages[1].height, 60 * 8 + 8, "All 60 lines of the 3-col segment must start cleanly on page 2 (488px), proving the <12-row orphan break fired");
+
+  // git-diff:* factsheet strips leading +/-/space, tracks +++ b/<file> language, skips diff headers, and supports Rust typed-int shifts
+  const diffFs = buildCodeFactsheet([
+    {
+      label: "git-diff:HEAD",
+      content: [
+        "diff --git a/src/limits.js b/src/limits.js",
+        "index 1111111..2222222 100644",
+        "--- a/src/limits.js",
+        "+++ b/src/limits.js",
+        "@@ -1,3 +1,4 @@",
+        "-export const DIFF_LIMIT = 10;",
+        "+export const DIFF_LIMIT = 42;",
+        "+const DIFF_RE = /^ok-\\d+$/i;",
+        "diff --git a/py/old.py b/py/old.py",
+        "deleted file mode 100644",
+        "--- a/py/old.py",
+        "+++ /dev/null",
+        "@@ -1,2 +0,0 @@",
+        "-    DIFF_LIMIT: int = 100 // 2  # deleted py floor",
+        "diff --git a/py/calc.py b/py/calc.py",
+        "--- a/py/calc.py",
+        "+++ b/py/calc.py",
+        "@@ -1,2 +1,3 @@",
+        "+    HALF: int = 100 // 2  # floor comment",
+        "diff --git a/src/mask.rs b/src/mask.rs",
+        "--- a/src/mask.rs",
+        "+++ b/src/mask.rs",
+        "@@ -1,1 +1,2 @@",
+        "+pub const SHIFT_MASK: u64 = 1u64 << 32;"
+      ].join("\n")
+    }
+  ]);
+  assert.ok(diffFs.text.includes("-DIFF_LIMIT = 10"), `Expected deleted diff constant, got:\n${diffFs.text}`);
+  assert.ok(diffFs.text.includes("+DIFF_LIMIT = 42"), `Expected added diff constant, got:\n${diffFs.text}`);
+  assert.ok(diffFs.text.includes("+DIFF_RE = /^ok-\\d+$/i"), `Expected added diff regex, got:\n${diffFs.text}`);
+  assert.ok(diffFs.text.includes("-DIFF_LIMIT = 100 // 2"), `Deleted Python file after JS file must keep // floor division and distinct file dedup key, got:\n${diffFs.text}`);
+  assert.ok(diffFs.text.includes("+HALF = 100 // 2"), `Expected Python floor-division diff constant with +++ b/py/calc.py tracking, got:\n${diffFs.text}`);
+  assert.ok(diffFs.text.includes("+SHIFT_MASK = 1u64 << 32"), `Expected Rust typed-int shift constant, got:\n${diffFs.text}`);
+  assert.equal(diffFs.text.includes("diff --git"), false, "Diff metadata headers must not leak into factsheet");
+
+  // 27g. pnpm exec -- pack interception, --set-mode --help precedence, and bare build-px-atlas.mjs --input validation
+  const pnpmOffHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "pnpm exec agy-context -- pack lib/backoff.mjs" } }
+  }, { AGY_PX_MODE: "off" });
+  assert.equal(pnpmOffHook.decision, "deny", "pnpm exec agy-context -- pack must be intercepted and denied in off mode");
+
+  const setModeHelpHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack --set-mode auto --help" } }
+  });
+  assert.equal(setModeHelpHook.decision, "deny", "agy-context pack --set-mode auto --help must be denied before --help bypass");
+
+  const atlasScript = path.join(rootDir, "scripts", "build-px-atlas.mjs");
+  for (const badAtlasArgs of [["--input"], ["--input", "--verify"]]) {
+    const atlasRes = spawnSync(process.execPath, [atlasScript, ...badAtlasArgs], { cwd: rootDir, encoding: "utf8" });
+    assert.notEqual(atlasRes.status, 0, `build-px-atlas.mjs ${badAtlasArgs.join(" ")} must fail cleanly`);
+    assert.match(String(atlasRes.stderr || ""), /--input['"]?\s+requires a path/i);
+  }
   }
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);

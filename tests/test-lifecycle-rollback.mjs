@@ -373,7 +373,7 @@ try {
 
       // UX-ACS-006: Next steps guidance emitted
       assert.match(setupOffPath.stdout, /Next steps:/);
-      assert.match(setupOffPath.stdout, /Reload Antigravity Desktop IDE or start a new session/);
+      assert.match(setupOffPath.stdout, /Reload Antigravity Desktop \/ IDE or start a new CLI session/);
       assert.match(setupOffPath.stdout, /agy-context status/);
 
       // UX-ACS-003: PATH warning + copy-paste export snippet + npx fallback emitted when uxBinDir is absent from PATH
@@ -472,7 +472,7 @@ try {
       assert.equal(fs.existsSync(managedRtkShim), false, "Uninstall must remove Agy-managed rtk shim");
       assert.match(
         uninstallManaged.stdout,
-        /Reload Antigravity Desktop IDE or start a new session/,
+        /Reload Antigravity Desktop \/ IDE or start a new CLI session/,
         "PT-SCRIPT-002: uninstall must emit post-uninstall Antigravity reload notice"
       );
 
@@ -878,7 +878,7 @@ try {
       assert.equal(uninstallCleanNode.status, 0, uninstallCleanNode.stderr || uninstallCleanNode.stdout);
       assert.equal(fs.readFileSync(uxNodeCmd, "utf-8"), origUserNodeCmd, "A-Win1: runUninstall must restore node.cmd.bak over legacy managed node.cmd");
       assert.equal(fs.existsSync(uxNodeBak), false);
-      assert.match(uninstallCleanNode.stdout, /Reload Antigravity Desktop IDE or start a new session/);
+      assert.match(uninstallCleanNode.stdout, /Reload Antigravity Desktop \/ IDE or start a new CLI session/);
     } finally {
       fs.rmSync(uxProfile, { recursive: true, force: true });
     }

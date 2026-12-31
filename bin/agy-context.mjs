@@ -28,7 +28,7 @@ import {
   resolveRealOrAncestorPath,
   validateSafeExportOutPath
 } from "../lib/path-guards.mjs";
-import { resolveAgyPxModeWithSource, writePersistedPxMode } from "../scripts/state-dir.mjs";
+import { formatPxOffSource, resolveAgyPxModeWithSource, writePersistedPxMode } from "../scripts/state-dir.mjs";
 import {
   PX_MAX_FILE_BYTES,
   PX_MAX_PAGES_HARD,
@@ -1253,7 +1253,7 @@ const TRANSCRIPT_HANDLERS = {
       const canForceOff = !callerIdForModel && Boolean(opts.force);
       if (pxModeInfo.mode === "off" && !canForceOff) {
         pendingErrorGrantContext = null;
-        const detail = "Visual Context Pack is disabled (AGY_PX_MODE=off). Use '--sanitized' Markdown export or plain-text transcript commands instead.";
+        const detail = `Visual Context Pack is disabled (${formatPxOffSource(pxModeInfo)}). Use '--sanitized' Markdown export or plain-text transcript commands instead.`;
         if (asJson) console.log(JSON.stringify({ applied: false, reason: "disabled_by_env", detail, notices: [] }));
         else console.log(`[Visual Pack Skipped: disabled_by_env] ${detail}`);
         return;
@@ -1313,7 +1313,7 @@ const TRANSCRIPT_HANDLERS = {
       const packed = packEntriesToVisual(entries, {
         model: effectiveModel,
         pxMode: pxModeInfo.mode,
-        requireResolvedModel: Boolean(callerIdForModel) && !opts.model,
+        requireResolvedModel: Boolean(callerIdForModel),
         maxPages,
         allowTruncated: opts["max-pages"] !== undefined,
         outBaseDir,
@@ -1633,6 +1633,10 @@ function createSkippedCollector(maxExamples = MAX_PACK_SKIPPED_EXAMPLES) {
   };
 }
 
+function isRelativeContained(rel) {
+  return Boolean(rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !path.isAbsolute(rel));
+}
+
 function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null, baseDir = process.cwd(), containmentRoot = "" } = {}) {
   const files = [];
   const skipCollector = createSkippedCollector(MAX_PACK_SKIPPED_EXAMPLES);
@@ -1646,13 +1650,14 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
   const realBaseDir = realOrNull(baseDir) || path.resolve(baseDir);
   const toLabel = (absPath) => {
     let rel = path.relative(baseDir, absPath);
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    if (!isRelativeContained(rel)) {
       rel = path.relative(realBaseDir, realOrNull(absPath) || absPath);
     }
-    return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(absPath);
+    return isRelativeContained(rel) ? rel.replace(/\\/g, "/") : path.basename(absPath);
   };
 
   const effectiveRoot = containmentRoot || baseDir;
+  const realEffectiveRoot = effectiveRoot ? (realOrNull(effectiveRoot) || path.resolve(effectiveRoot)) : "";
   const ownScratchRoots = callerConvId && STRICT_UUID_RE.test(callerConvId)
     ? getBrainDirs().map((b) => resolveRealOrAncestorPath(path.join(b, callerConvId, "scratch"))).filter(Boolean)
     : [];
@@ -1692,7 +1697,38 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     const label = toLabel(absPath);
     if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) return;
     if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) return;
-    const pathSkip = isSkippablePackPath(label) || isSkippablePackPath(realTarget);
+    const candidateRoots = [];
+    if (realEffectiveRoot) candidateRoots.push(realEffectiveRoot);
+    for (const sr of ownScratchRoots) candidateRoots.push(sr);
+    let relForSecretCheck = "";
+    for (const root of candidateRoots) {
+      const relCand = path.relative(root, realTarget).replace(/\\/g, "/");
+      if (isRelativeContained(relCand)) {
+        relForSecretCheck = relCand;
+        break;
+      }
+    }
+    if (!relForSecretCheck) {
+      const targetGit = detectGitRepoRoot(path.dirname(realTarget));
+      const realTargetGit = targetGit ? (realOrNull(targetGit) || path.resolve(targetGit)) : "";
+      if (realTargetGit) {
+        const relCand = path.relative(realTargetGit, realTarget).replace(/\\/g, "/");
+        if (isRelativeContained(relCand)) relForSecretCheck = relCand;
+      }
+    }
+    if (!relForSecretCheck && localRoot) {
+      const realLocalRoot = realOrNull(localRoot) || path.resolve(localRoot);
+      const relCand = path.relative(realLocalRoot, realTarget).replace(/\\/g, "/");
+      if (isRelativeContained(relCand)) {
+        const localBase = path.basename(realLocalRoot);
+        relForSecretCheck = localBase ? `${localBase}/${relCand}` : relCand;
+      }
+    }
+    const pathSkip =
+      isSkippablePackPath(label) ||
+      (relForSecretCheck
+        ? (isSkippablePackPath(relForSecretCheck) || isSkippablePackPath(realTarget, { checkDirSegments: false }))
+        : isSkippablePackPath(realTarget));
     if (pathSkip) {
       recordSkip(label, pathSkip);
       return;
@@ -1704,7 +1740,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     files.push({ absPath, realPath: realTarget, isSymlink, label });
   };
 
-  const walkDir = (dirPath, depth = 0) => {
+  const walkDir = (dirPath, depth = 0, localRoot = "") => {
     if (depth > MAX_PACK_DEPTH) {
       omittedByDepthCap++;
       if (depthExamples < 5) {
@@ -1721,9 +1757,9 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       const full = path.join(dirPath, ent.name);
       if (ent.isDirectory()) {
         if (PACK_SKIP_DIRS.has(ent.name)) continue;
-        walkDir(full, depth + 1);
+        walkDir(full, depth + 1, localRoot);
       } else if (ent.isFile()) {
-        pushFile(full, { fromWalk: true, isSymlink: false });
+        pushFile(full, { fromWalk: true, isSymlink: false, localRoot });
       }
     }
   };
@@ -1759,7 +1795,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
           }
           continue;
         }
-        if (!relFromTarget || relFromTarget.startsWith("..") || path.isAbsolute(relFromTarget)) continue;
+        if (!isRelativeContained(relFromTarget)) continue;
         const segs = relFromTarget.split("/").filter(Boolean);
         const parentSegs = segs.slice(0, -1);
         if (parentSegs.some((seg) => PACK_SKIP_DIRS.has(seg))) continue;
@@ -1817,7 +1853,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       }
       return;
     }
-    walkDir(dirPath, baseDepth);
+    walkDir(dirPath, baseDepth, realDir);
   };
 
   for (const rawTarget of targets) {
@@ -1896,9 +1932,10 @@ function handlePackCommand(rest) {
   const pxMode = pxModeInfo.mode;
   const canForceOff = !callerConvId && Boolean(opts.force);
   if (pxMode === "off" && !canForceOff) {
+    const offSrc = formatPxOffSource(pxModeInfo);
     const detail = callerConvId
-      ? "Visual Context Pack is disabled (AGY_PX_MODE=off). Use bounded plain-text read_file slices instead."
-      : "Visual Context Pack is disabled (AGY_PX_MODE=off). Use plain text read_file or pass --force in a terminal to override.";
+      ? `Visual Context Pack is disabled (${offSrc}). Use bounded plain-text read_file slices instead.`
+      : `Visual Context Pack is disabled (${offSrc}). Use plain text read_file or pass --force in a terminal to override.`;
     if (asJson) console.log(JSON.stringify({ applied: false, reason: "disabled_by_env", detail, skipped: [], skippedTotal: 0 }, null, 2));
     else console.log(`[Visual Pack Skipped: disabled_by_env] ${detail}`);
     return;
@@ -1961,7 +1998,7 @@ function handlePackCommand(rest) {
       }
       const canonTarget = resolveRealOrAncestorPath(absTarget);
       const rel = path.relative(realGitRoot, canonTarget).replace(/\\/g, "/").replace(/\/+$/, "");
-      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      if (rel && !isRelativeContained(rel)) {
         throw new Error(`Path '${rawTarget}' is outside Git repository root '${gitRoot}'.`);
       }
       scopePrefixes.push(rel === "." ? "" : foldPath(rel));
@@ -2007,7 +2044,11 @@ function handlePackCommand(rest) {
       if (isProtectedPackSourcePath(abs, callerConvId) || (realAbs && isProtectedPackSourcePath(realAbs, callerConvId))) {
         return { label, reason: "protected" };
       }
-      const pathSkip = isSkippablePackPath(label) || (realAbs && isSkippablePackPath(realAbs));
+      const realRelGit = realAbs ? path.relative(realGitRoot, realAbs).replace(/\\/g, "/") : "";
+      const pathSkip =
+        isSkippablePackPath(label) ||
+        (isRelativeContained(realRelGit) ? isSkippablePackPath(realRelGit) : null) ||
+        (realAbs && isSkippablePackPath(realAbs, { checkDirSegments: false }));
       if (pathSkip) return { label, reason: pathSkip };
       return null;
     };
@@ -2274,7 +2315,11 @@ function handlePackCommand(rest) {
           skipCollector.add(label, "protected");
           continue;
         }
-        const pathSkip = isSkippablePackPath(label) || (realTarget && isSkippablePackPath(realTarget));
+        const realRelGitU = realTarget ? path.relative(realGitRoot, realTarget).replace(/\\/g, "/") : "";
+        const pathSkip =
+          isSkippablePackPath(label) ||
+          (isRelativeContained(realRelGitU) ? isSkippablePackPath(realRelGitU) : null) ||
+          (realTarget && isSkippablePackPath(realTarget, { checkDirSegments: false }));
         if (pathSkip) {
           skipCollector.add(label, pathSkip);
           continue;
@@ -2319,7 +2364,7 @@ function handlePackCommand(rest) {
   const packed = packEntriesToVisual(entries, {
     model: effectiveModel,
     pxMode,
-    requireResolvedModel: Boolean(callerConvId) && !opts.model,
+    requireResolvedModel: Boolean(callerConvId),
     maxPages,
     allowTruncated: opts["max-pages"] !== undefined,
     outBaseDir,

@@ -455,5 +455,5 @@
   </g>
 
   <!-- CANDID TRANSPARENCY FOOTER -->
-  <text class="foot" x="460" y="550">Trade-off (short 2 to 5 turn runs): +92.8% output tokens, 1.98x duration (467.1 s vs. 236.0 s), -18.6% at 1:0.1:8 &#183; Pipeline via teamchong/pxpipe (MIT, BSD-2-Clause, Unifont)</text>
+  <text class="foot" x="460" y="550">Short 2 to 5 turn trade-off: +92.8% output, 1.98x duration (467.1 s vs. 236.0 s), -18.6% at 1:0.1:8 &#183; Via teamchong/pxpipe (MIT + fonts)</text>
 </svg>

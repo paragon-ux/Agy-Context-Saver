@@ -475,6 +475,7 @@ export function detectExistingInstallation(options = {}) {
     !pluginPointsElsewhere &&
     !pluginVersionMismatch &&
     pxAtlasCheck.ok &&
+    !pxModeInfo.corrupt &&
     hookRegistered &&
     scriptExists &&
     !legacyHookPresent &&
@@ -498,6 +499,8 @@ export function detectExistingInstallation(options = {}) {
       visualPack: {
         mode: pxModeInfo.mode,
         modeSource: pxModeInfo.source,
+        configCorrupt: Boolean(pxModeInfo.corrupt),
+        configError: pxModeInfo.error || null,
         atlasPath: pxAtlasPath,
         atlasPresent: pxAtlasCheck.exists,
         atlasIntegrityOk: pxAtlasCheck.ok,
@@ -1014,7 +1017,7 @@ export async function runInstall(options = {}) {
   const elapsed = (performance.now() - startTime).toFixed(1);
   log(`\nInstallation ${existing.isInstalled ? "synchronized & up-to-date" : "completed"} in ${elapsed}ms!\n`);
   log("Next steps:");
-  log("  1. Reload Antigravity Desktop IDE or start a new session so hooks, rules, and skills activate.");
+  log("  1. Reload Antigravity Desktop / IDE or start a new CLI session so hooks, rules, and skills activate.");
   log("  2. Verify installation health: agy-context status\n");
   if (!isDirOnPath(antigravityBinDir)) {
     for (const line of formatPathOnboardingLines(antigravityBinDir)) log(line);
@@ -1124,7 +1127,7 @@ export async function runUninstall(options = {}) {
 
   log("\nUninstallation complete.\n");
   log("Next step:");
-  log("  Reload Antigravity Desktop IDE or start a new session so cached PreToolUse hook registrations clear.\n");
+  log("  Reload Antigravity Desktop / IDE or start a new CLI session so cached PreToolUse hook registrations clear.\n");
 }
 
 function selectLegacyBackup(legacyPath, ownsParsed, rawMarkerRe) {
@@ -1246,11 +1249,13 @@ export function runStatus(options = {}) {
     ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
     : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (ta.launchRestrictionsError || lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
   const vp = existing.details.visualPack;
-  const vpSourceLabel = vp.modeSource === "env"
-    ? `AGY_PX_MODE=${vp.mode}`
-    : vp.modeSource === "config"
-      ? "px-config.json"
-      : "default";
+  const vpSourceLabel = vp.modeSource === "corrupt-config"
+    ? `px-config.json CORRUPT (${vp.configError || "invalid JSON"})`
+    : vp.modeSource === "env"
+      ? `AGY_PX_MODE=${vp.mode}${vp.configCorrupt ? `; px-config.json CORRUPT (${vp.configError || "invalid JSON"})` : ""}`
+      : vp.modeSource === "config"
+        ? "px-config.json"
+        : "default";
   const vpAtlasLabel = vp.atlasIntegrityOk
     ? "atlas OK (SHA-256 verified)"
     : vp.atlasPresent
@@ -1272,7 +1277,8 @@ export function runStatus(options = {}) {
   log(`- Transcript Access Policy: ${policyStatus}${lrNote}`);
 
   const atlasCorrupt = Boolean(plug.exists && vp.atlasPresent && !vp.atlasIntegrityOk);
-  const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt || atlasCorrupt;
+  const pxConfigCorrupt = Boolean(vp.configCorrupt);
+  const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt || atlasCorrupt || pxConfigCorrupt;
   const overallLabel = existing.isComplete
     ? "HEALTHY & ACTIVE"
     : hasCorruption
@@ -1282,7 +1288,7 @@ export function runStatus(options = {}) {
         : "NOT INSTALLED";
   const onlyMissingRtk =
     !existing.isComplete && !hasCorruption && !rtk && plug.exists && !plug.pointsElsewhere &&
-    !plug.versionMismatch && vp.atlasIntegrityOk && hook.registered && !hook.legacyHookPresent && cliShim.exists && mcp.clean && config.enabled;
+    !plug.versionMismatch && vp.atlasIntegrityOk && !pxConfigCorrupt && hook.registered && !hook.legacyHookPresent && cliShim.exists && mcp.clean && config.enabled;
 
   log(`\nOverall Status: ${overallLabel}\n`);
   if (onlyMissingRtk) {

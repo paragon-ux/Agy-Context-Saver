@@ -39,7 +39,7 @@ agy-context restore-backups
 | `agy-context uninstall [--restore-backups]` | Removes plugin link, global hook entry, shims, standalone `px` cache, and owned `scratch/px/pack-*` folders (run only when explicitly requested by the user). |
 | `agy-context restore-backups` | Restores `hooks.json` / `mcp_config.json` backups (run only when explicitly requested by the user). |
 
-Reload Antigravity Desktop IDE or start a new session after `setup` or `uninstall` so hook registrations update cleanly.
+Reload Antigravity Desktop / IDE or start a new CLI session after `setup` or `uninstall` so hook registrations update cleanly.
 
 ## See Also
 

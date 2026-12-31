@@ -10,7 +10,7 @@ import process from "node:process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { getCanonicalStateDir, getStateDir, resolveAgyPxModeWithSource } from "../state-dir.mjs";
+import { formatPxOffSource, getCanonicalStateDir, getStateDir, resolveAgyPxModeWithSource } from "../state-dir.mjs";
 import {
   getProfileHomeDir,
   getBrainDir,
@@ -262,7 +262,7 @@ export function isProtectedInternalState(targetPath) {
     /\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+(?:[^\/\\\s'"]+[\/\\]?)?$/i.test(targetPath) ||
     isProtectedBrainSubpathShared(targetPath) ||
     /\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+(?:[^\/\\\s'"]+[\/\\]+)?(?:\.(?!agents(?:$|[\/\\]))|[*?\[])/i.test(targetPath) ||
-    /\b(?:transcript-access|agy-session-governance-state|agy-rtk-rewrite-cache)\.json\b/i.test(targetPath) ||
+    /\b(?:transcript-access|agy-session-governance-state|agy-rtk-rewrite-cache|px-config)\.json\b/i.test(targetPath) ||
     /\bagy-session-[a-zA-Z0-9_-]+\.json\b/i.test(targetPath) ||
     /[\/\\](?:\.local[\/\\]+state|AppData[\/\\]+Local)[\/\\]+agy-context-saver(?:$|[\/\\'"`\s])/i.test(targetPath)
   ) return true;
@@ -869,6 +869,8 @@ export function extractTaskLogMatches(text, convId = "global", ctx = {}, extraTo
   }
   return matches;
 }
+
+export { formatPxOffSource, resolveAgyPxModeWithSource };
 
 export function resolveAgyPxMode(raw) {
   return arguments.length > 0 ? resolveAgyPxModeWithSource(raw).mode : resolveAgyPxModeWithSource().mode;

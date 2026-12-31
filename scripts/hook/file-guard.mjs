@@ -470,6 +470,7 @@ export async function handleInspectionTool(ctx) {
             let totalRawBytes = 0;
             let canAutoPack = true;
             const wsRoot = ctx?.workspacePath || cwd || "";
+            const realWsRoot = wsRoot ? (realOrNull(wsRoot) || path.resolve(wsRoot)) : "";
             for (const cand of allCandidates) {
               if (safeHarborCandidates.has(cand) || isAntigravitySpecialFile(cand, cwd) || SAFE_MULTIMODAL_MEDIA_RE.test(cand)) {
                 canAutoPack = false;
@@ -492,8 +493,13 @@ export async function handleInspectionTool(ctx) {
                 break;
               }
               const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
-              const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
-              const pathSkip = px.isSkippablePackPath(label) || px.isSkippablePackPath(realPath);
+              const isRelInside = (r) => Boolean(r && r !== ".." && !r.startsWith("../") && !r.startsWith("..\\") && !path.isAbsolute(r));
+              const label = isRelInside(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
+              const realWsRel = realWsRoot ? path.relative(realWsRoot, realPath).replace(/\\/g, "/") : "";
+              const pathSkip =
+                px.isSkippablePackPath(label) ||
+                (isRelInside(realWsRel) ? px.isSkippablePackPath(realWsRel) : null) ||
+                px.isSkippablePackPath(realPath, { checkDirSegments: false });
               if (pathSkip) {
                 pxPreSkipped.push({ label, reason: pathSkip });
                 continue;
