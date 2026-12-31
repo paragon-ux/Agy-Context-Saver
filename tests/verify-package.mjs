@@ -8,6 +8,8 @@ const REQUIRED = [
   "plugin.json",
   "hooks.json",
   "README.md",
+  "README.zh-CN.md",
+  "README.zh-TW.md",
   "CHANGELOG.md",
   "LICENSE",
   "install.sh",
@@ -114,7 +116,8 @@ function validate(packages) {
   const allowed = names.filter((name) =>
     !hasBadSubpath(name) &&
     (name === "package.json" || name === "plugin.json" || name === "hooks.json" ||
-      name === "README.md" || name === "CHANGELOG.md" || name === "LICENSE" ||
+      name === "README.md" || name === "README.zh-CN.md" || name === "README.zh-TW.md" ||
+      name === "CHANGELOG.md" || name === "LICENSE" ||
       name === "install.sh" || name === "install.ps1" ||
       name.startsWith("assets/") || name.startsWith("bin/") || name.startsWith("lib/") ||
       name.startsWith("scripts/") || name.startsWith("rules/") ||

@@ -31,6 +31,8 @@ The `"files"` list in `package.json` defines the published npm package contents:
   "install.ps1",
   "install.sh",
   "README.md",
+  "README.zh-CN.md",
+  "README.zh-TW.md",
   "CHANGELOG.md",
   "LICENSE"
 ]
