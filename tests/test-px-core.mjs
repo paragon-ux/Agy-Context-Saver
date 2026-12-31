@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 import {
   PX_MIN_PACK_BYTES,
   getAtlasInfo,
@@ -16,6 +17,7 @@ import {
   buildCodeFactsheet,
   classifyPackFile,
   isSkippablePackPath,
+  isIndentationSensitivePath,
   packEntriesToVisual,
   formatVisualPackSummary,
   resolveAgyPxMode
@@ -922,6 +924,233 @@ try {
   const statusJson = JSON.parse(statusRun.stdout);
   assert.equal(statusJson.details?.visualPack?.mode, "manual", "status --json must report AGY_PX_MODE=MANUAL as 'manual'");
   assert.equal(statusJson.details?.visualPack?.atlasPresent, true, "status --json must report atlasPresent=true");
+
+  // 19. WP-3 engine & CLI fidelity: factsheet cap invariant + counts.dropped, multi-language extractors,
+  //     Python/YAML indentation preservation, 2-bit/4-bit PLTE pixel decode, --diff/positional/lockfile/unborn HEAD,
+  //     --no-line-numbers, --max-pages truncation, not_profitable, and backslash glob matching.
+
+  // 19a. Factsheet strict maxBytes saturation invariant + counts.dropped surfaced in summary
+  const denseLines = [];
+  for (let i = 0; i < 80; i++) {
+    denseLines.push(`const CONST_ITEM_${i} = ${1000 + i};`);
+    denseLines.push(`const rxItem${i} = /^token_${i}_[a-z0-9]+$/i;`);
+    denseLines.push(`for (let i = 0; i < ${20 + i}; i++) { run(${i}); }`);
+  }
+  const satFactsheet = buildCodeFactsheet(
+    [{ label: "dense.js", content: denseLines.join("\n") }],
+    { maxBytes: 1024 }
+  );
+  assert.ok(satFactsheet.bytes <= 1024, `Factsheet must strictly honor maxBytes<=1024 (got ${satFactsheet.bytes})`);
+  assert.ok(satFactsheet.counts.dropped > 0, "Saturated factsheet must report dropped > 0");
+  const satSummary = formatVisualPackSummary(
+    {
+      ...packed,
+      factsheet: satFactsheet,
+      manifest: { ...packed.manifest, factsheetBytes: satFactsheet.bytes, factsheetCounts: satFactsheet.counts }
+    },
+    { maxInlineBytes: 9000, kind: "code" }
+  );
+  assert.match(satSummary, /Factsheet cap notice:/, "Summary must explicitly surface factsheet dropped count");
+
+  // 19b. Multi-language factsheet extraction (hex/octal/shift, 2-line JS regex, Python class const + re.compile + range, Go const block + := loop, Rust ..= range)
+  const pxCoreSelfText = fs.readFileSync(path.join(rootDir, "lib", "px-core.mjs"), "utf8");
+  const selfFs = buildCodeFactsheet([{ label: "lib/px-core.mjs", content: pxCoreSelfText }], { maxBytes: 8192 });
+  assert.ok(selfFs.text.includes("LOCKFILE_OR_MINIFIED_RE ="), "2-line lookahead must capture LOCKFILE_OR_MINIFIED_RE from lib/px-core.mjs");
+
+  const polyFs = buildCodeFactsheet([
+    {
+      label: "worker.py",
+      content: [
+        "class Config:",
+        "    HEX_SENTINEL = 0x21b5",
+        "    DIR_MODE = 0o700",
+        "    SHIFT_LIMIT = 1 << 10",
+        "    TOKEN_RE = re.compile(r'^[a-z0-9_]+$', re.IGNORECASE)",
+        "def run(n):",
+        "    for idx in range(0, n + 1):",
+        "        pass"
+      ].join("\n")
+    },
+    {
+      label: "server.go",
+      content: [
+        "const (",
+        "    MaxBatchSize = 64",
+        "    DEFAULT_TIMEOUT = 30",
+        ")",
+        "func loop(n int) {",
+        "    for i := 0; i <= n; i++ {",
+        "    }",
+        "}"
+      ].join("\n")
+    },
+    {
+      label: "lib.rs",
+      content: [
+        "pub const MAX_BUCKETS: usize = 0x40;",
+        "fn scan(n: usize) {",
+        "    for idx in 0..=n {",
+        "    }",
+        "}"
+      ].join("\n")
+    }
+  ], { maxBytes: 6144 });
+  assert.ok(polyFs.text.includes("HEX_SENTINEL = 0x21b5"), "Hex literal constant must be extracted");
+  assert.ok(polyFs.text.includes("DIR_MODE = 0o700"), "Octal literal constant must be extracted");
+  assert.ok(polyFs.text.includes("SHIFT_LIMIT = 1 << 10"), "Bitwise shift constant must be extracted");
+  assert.ok(polyFs.text.includes("TOKEN_RE = re.compile("), "Python re.compile must be extracted");
+  assert.ok(polyFs.text.includes("for idx in range(0, n + 1)"), "Python range loop bound must be extracted");
+  assert.ok(polyFs.text.includes("MaxBatchSize = 64"), "Go const block PascalCase constant must be extracted");
+  assert.ok(polyFs.text.includes("for i := 0; i <= n; i++"), "Go short-decl loop bound must be extracted");
+  assert.ok(polyFs.text.includes("MAX_BUCKETS = 0x40"), "Rust pub const hex literal must be extracted");
+  assert.ok(polyFs.text.includes("for idx in 0..=n"), "Rust inclusive range bound must be extracted");
+
+  // 19c. Python/YAML indentation-preserving line mode (no horizontal ↵ collapse)
+  assert.equal(isIndentationSensitivePath("src/app.py"), true);
+  assert.equal(isIndentationSensitivePath("config/deploy.yaml"), true);
+  assert.equal(isIndentationSensitivePath("Makefile"), true);
+  assert.equal(isIndentationSensitivePath("lib/px-core.mjs"), false);
+  const pyCode = Array.from({ length: 30 }, (_, i) =>
+    i % 3 === 0 ? `def fn_${i}(x):` : i % 3 === 1 ? `    if x > ${i}:` : `        return x + ${i}`
+  ).join("\n");
+  const pyReflowed = renderTextToPngPages(pyCode, { model: "gemini-4-neon", preserveLineBreaks: false });
+  const pyPreserved = renderTextToPngPages(pyCode, { model: "gemini-4-neon", preserveLineBreaks: true });
+  assert.equal(pyPreserved.totalRows, 30, "Line-preserved Python render must emit 1 row per short line");
+  assert.ok(pyReflowed.totalRows < 10, "Reflowed mode must still compact brace-delimited/default text");
+  const pyPack = packEntriesToVisual([{ label: "src/app.py", content: pyCode }], { model: "gemini-4-neon", force: true });
+  assert.equal(pyPack.applied, true);
+  assert.equal(pyPack.pages[0].rows, 31, "packEntriesToVisual on .py must preserve exact line count (header + 30 lines)");
+
+  // 19d. 2-bit and 4-bit PLTE PNG chunk structure and exact pixel round-trip decode
+  function decodePltePngPixels(pngBuf) {
+    let off = 8;
+    let ihdr = null;
+    let plte = null;
+    const idatChunks = [];
+    while (off < pngBuf.length) {
+      const len = pngBuf.readUInt32BE(off);
+      const type = pngBuf.subarray(off + 4, off + 8).toString("ascii");
+      const data = pngBuf.subarray(off + 8, off + 8 + len);
+      if (type === "IHDR") {
+        ihdr = { width: data.readUInt32BE(0), height: data.readUInt32BE(4), bitDepth: data[8], colorType: data[9] };
+      } else if (type === "PLTE") {
+        plte = [];
+        for (let i = 0; i < data.length; i += 3) plte.push(data[i]);
+      } else if (type === "IDAT") {
+        idatChunks.push(data);
+      }
+      off += 12 + len;
+    }
+    const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+    const ppb = 8 / ihdr.bitDepth;
+    const rowBytes = Math.ceil(ihdr.width / ppb);
+    const mask = (1 << ihdr.bitDepth) - 1;
+    const pixels = new Uint8Array(ihdr.width * ihdr.height);
+    for (let y = 0; y < ihdr.height; y++) {
+      const rowStart = y * (1 + rowBytes);
+      assert.equal(raw[rowStart], 0, "Expected PNG filter type 0");
+      for (let x = 0; x < ihdr.width; x++) {
+        const byteVal = raw[rowStart + 1 + Math.floor(x / ppb)];
+        const shift = 8 - ihdr.bitDepth * ((x % ppb) + 1);
+        const idx = (byteVal >> shift) & mask;
+        pixels[y * ihdr.width + x] = plte[idx];
+      }
+    }
+    return { ihdr, pixels };
+  }
+  const gray3 = new Uint8Array([0, 128, 255, 128, 0, 255, 255, 128, 0, 0, 128, 255]);
+  const png2bit = encodeGrayPngSync(gray3, 6, 2);
+  const dec2 = decodePltePngPixels(png2bit);
+  assert.equal(dec2.ihdr.colorType, 3);
+  assert.equal(dec2.ihdr.bitDepth, 2);
+  assert.deepEqual([...dec2.pixels], [...gray3], "2-bit PLTE PNG must round-trip exact grayscale pixels");
+
+  const gray10 = new Uint8Array([0, 25, 50, 75, 100, 125, 150, 175, 200, 255, 25, 200]);
+  const png4bit = encodeGrayPngSync(gray10, 6, 2);
+  const dec4 = decodePltePngPixels(png4bit);
+  assert.equal(dec4.ihdr.colorType, 3);
+  assert.equal(dec4.ihdr.bitDepth, 4);
+  assert.deepEqual([...dec4.pixels], [...gray10], "4-bit PLTE PNG must round-trip exact grayscale pixels");
+
+  // 19e. --diff <ref>, positional scoping, lockfile skip in --diff, unborn HEAD handling, --git --diff conflict
+  const diffRepo = path.join(tmpRoot, "diff-hardening-repo");
+  fs.mkdirSync(path.join(diffRepo, "src"), { recursive: true });
+  fs.mkdirSync(path.join(diffRepo, "docs"), { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: diffRepo });
+  // Unborn HEAD: --diff HEAD must fail cleanly; --git with untracked file must succeed
+  fs.writeFileSync(path.join(diffRepo, "src", "first.js"), "export const FIRST_VAL = 101;\n".repeat(12));
+  const unbornDiff = spawnSync(process.execPath, [cliPath, "pack", "--diff", "HEAD", "--force", "--json"], { cwd: diffRepo, encoding: "utf8", env: isoEnv });
+  assert.notEqual(unbornDiff.status, 0, "--diff HEAD on unborn repo must fail cleanly");
+  assert.match(String(unbornDiff.stderr || ""), /unborn HEAD|does not exist/i);
+  const unbornGit = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--git", "--force", "--out-dir", path.join(tmpRoot, "unborn-git-out"), "--json"],
+    { cwd: diffRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(unbornGit.applied, true, "--git on unborn repo must pack untracked files cleanly");
+  assert.ok(unbornGit.factsheet.includes("FIRST_VAL = 101"));
+
+  // Commit base, then modify src/, docs/, and package-lock.json
+  fs.writeFileSync(path.join(diffRepo, "docs", "guide.md"), "# Guide\nBase text.\n");
+  fs.writeFileSync(path.join(diffRepo, "package-lock.json"), "{\"lockfileVersion\":3}\n");
+  execFileSync("git", [...gitCfg, "add", "."], { cwd: diffRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "base"], { cwd: diffRepo });
+  fs.appendFileSync(path.join(diffRepo, "src", "first.js"), "export const SECOND_VAL = 202;\n");
+  fs.appendFileSync(path.join(diffRepo, "docs", "guide.md"), "Changed docs line.\n");
+  fs.writeFileSync(path.join(diffRepo, "package-lock.json"), "{\"lockfileVersion\":3,\"changed\":true}\n");
+
+  const scopedDiff = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD", "src", "--force", "--out-dir", path.join(tmpRoot, "scoped-diff-out"), "--json"],
+    { cwd: diffRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(scopedDiff.applied, true);
+  assert.ok(scopedDiff.manifest.entries.some((e) => e.label === "git-diff:HEAD"));
+  // Verify lockfile skipped when packing repo-wide --diff HEAD
+  const fullDiff = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD", "--force", "--out-dir", path.join(tmpRoot, "full-diff-out"), "--json"],
+    { cwd: diffRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.ok(fullDiff.manifest.skipped.some((s) => s.label === "package-lock.json" && s.reason === "lockfile_or_minified"), "--diff must skip lockfiles before running git diff");
+  assert.ok(fullDiff.manifest.sourceBytes > scopedDiff.manifest.sourceBytes, "Positional path 'src' must scope --diff to src/ only");
+
+  const conflictFlags = spawnSync(process.execPath, [cliPath, "pack", "--git", "--diff", "HEAD"], { cwd: diffRepo, encoding: "utf8", env: isoEnv });
+  assert.notEqual(conflictFlags.status, 0, "--git and --diff together must fail");
+  assert.match(String(conflictFlags.stderr || ""), /Conflicting flags/i);
+
+  // 19f. --no-line-numbers, --max-pages truncation, not_profitable, and backslash glob matching
+  const noLnRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "src/first.js", "--no-line-numbers", "--force", "--out-dir", path.join(tmpRoot, "noln-out"), "--json"],
+    { cwd: diffRepo, encoding: "utf8", env: isoEnv }
+  ));
+  const withLnRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "src/first.js", "--force", "--out-dir", path.join(tmpRoot, "withln-out"), "--json"],
+    { cwd: diffRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.notEqual(noLnRes.manifest.hash, withLnRes.manifest.hash, "--no-line-numbers must change rendered pack hash");
+
+  const truncPagesRes = packEntriesToVisual(realEntries, { model: "gemini-4-neon", maxPages: 1, force: true });
+  assert.equal(truncPagesRes.applied, true);
+  assert.equal(truncPagesRes.pages.length, 1);
+  assert.ok(truncPagesRes.manifest.truncatedPages >= 1, "--max-pages 1 on multi-page pack must record truncatedPages >= 1");
+
+  // Sparse tiny-line Python file where PNG pages cost more than text tokens triggers not_profitable
+  const sparsePy = Array.from({ length: 1200 }, (_, i) => `a${i}=1`).join("\n");
+  const notProfRes = packEntriesToVisual([{ label: "sparse.py", content: sparsePy }], { model: "gemini-4-neon", minBytes: 1000 });
+  assert.equal(notProfRes.applied, false);
+  assert.equal(notProfRes.reason, "not_profitable", "Sparse line-preserved file with too many pages must decline as not_profitable");
+
+  // Backslash glob pattern normalized cleanly across platforms
+  const globRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", ".", "--include", "src\\*.js", "--force", "--out-dir", path.join(tmpRoot, "bs-glob-out"), "--json"],
+    { cwd: diffRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(globRes.applied, true);
+  assert.deepEqual(globRes.manifest.entries.map((e) => e.label), ["src/first.js"], "Backslash --include glob must match normalized paths");
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

@@ -1434,8 +1434,9 @@ function matchSimpleGlobSegment(pat, str) {
 
 function matchPathSegmentsGlob(patSegs, pathSegs) {
   const memo = new Map();
+  const stride = pathSegs.length + 1;
   const dp = (pi, si) => {
-    const key = (pi << 10) | si;
+    const key = pi * stride + si;
     if (memo.has(key)) return memo.get(key);
     let ok = false;
     if (pi === patSegs.length) ok = si === pathSegs.length;
@@ -1797,24 +1798,74 @@ function handlePackCommand(rest) {
     const ref = opts.diff !== undefined ? String(opts.diff).trim() : "HEAD";
     if (!ref || ref.startsWith("-")) throw new Error(`Invalid git diff ref '${ref}'.`);
     const gitRoot = detectGitRepoRoot(process.cwd());
-    if (!gitRoot) throw new Error("Not inside a Git repository (required for '--git' and '--diff').");
+    if (!gitRoot) {
+      const probeGit = spawnSync("git", ["--version"], { encoding: "utf8" });
+      if (probeGit.error?.code === "ENOENT") {
+        throw new Error("Git executable not found on PATH (required for '--git' and '--diff').");
+      }
+      throw new Error("Not inside a Git repository (required for '--git' and '--diff').");
+    }
+    const realGitRoot = realOrNull(gitRoot) || path.resolve(gitRoot);
+    const foldPath = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+    const scopePrefixes = [];
+    for (const rawTarget of positional) {
+      const absTarget = path.resolve(process.cwd(), rawTarget);
+      if (isProtectedPackSourcePath(absTarget, callerConvId)) {
+        throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${rawTarget}'.`);
+      }
+      const canonTarget = resolveRealOrAncestorPath(absTarget);
+      const rel = path.relative(realGitRoot, canonTarget).replace(/\\/g, "/").replace(/\/+$/, "");
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new Error(`Path '${rawTarget}' is outside Git repository root '${gitRoot}'.`);
+      }
+      scopePrefixes.push(rel === "." ? "" : foldPath(rel));
+    }
+    const matchesScope = (label) => {
+      if (scopePrefixes.length === 0) return true;
+      const folded = foldPath(label);
+      return scopePrefixes.some((p) => p === "" || folded === p || folded.startsWith(`${p}/`));
+    };
+
+    const isRangeRef = ref.includes("..");
+    const refCheck = isRangeRef
+      ? { status: 0, error: null }
+      : spawnSync("git", ["-c", "core.safecrlf=false", "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+          cwd: gitRoot, encoding: "utf8", maxBuffer: 64 * 1024
+        });
+    if (refCheck.error?.code === "ENOENT") {
+      throw new Error("Git executable not found on PATH (required for '--git' and '--diff').");
+    }
+    const hasCommitRef = refCheck.status === 0;
+    if (!hasCommitRef && opts.diff !== undefined) {
+      throw new Error(`Git ref '${ref}' does not exist in this repository (unborn HEAD or unknown ref).`);
+    }
+
     const includes = opts.include || [];
     const excludes = opts.exclude || [];
-    const changedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref], {
-      cwd: gitRoot, encoding: "utf8", maxBuffer: 512 * 1024
+    const diffNameArgs = hasCommitRef
+      ? ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref]
+      : ["-c", "core.safecrlf=false", "diff", "--cached", "--name-only", "-z"];
+    const changedRes = spawnSync("git", diffNameArgs, {
+      cwd: gitRoot, encoding: "utf8", maxBuffer: 2 * 1024 * 1024
     });
-    const changedPaths = changedRaw.split("\0").filter((s) => s.length > 0);
+    if (changedRes.error || changedRes.status !== 0) {
+      const detail = String(changedRes.stderr || changedRes.error?.message || "git diff --name-only failed").trim();
+      throw new Error(`Failed to list git changes for '${ref}': ${detail}`);
+    }
+    const changedPaths = String(changedRes.stdout || "").split("\0").filter((s) => s.length > 0);
     const safeDiffPaths = [];
     for (const rel of changedPaths) {
       const abs = path.resolve(gitRoot, rel);
       const label = rel.replace(/\\/g, "/");
+      if (!matchesScope(label)) continue;
       if (isProtectedPackSourcePath(abs, callerConvId)) {
         skipped.push({ label, reason: "protected" });
         continue;
       }
       const realAbs = realOrNull(abs);
-      if (isSkippablePackPath(label) === "secret_file" || (realAbs && isSkippablePackPath(realAbs) === "secret_file")) {
-        skipped.push({ label, reason: "secret_file" });
+      const pathSkip = isSkippablePackPath(label) || (realAbs && isSkippablePackPath(realAbs));
+      if (pathSkip) {
+        skipped.push({ label, reason: pathSkip });
         continue;
       }
       if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) continue;
@@ -1822,23 +1873,92 @@ function handlePackCommand(rest) {
       safeDiffPaths.push(rel);
     }
     if (safeDiffPaths.length > 0) {
-      const diffOut = execFileSync("git", ["-c", "core.safecrlf=false", "diff", ref, "--", ...safeDiffPaths], {
-        cwd: gitRoot, encoding: "utf8", maxBuffer: PX_MAX_TOTAL_SOURCE_BYTES
-      });
+      // Chunk pathspecs below ~6 KiB per invocation to avoid Windows 32 KiB CreateProcess argv overflow
+      // and cap accumulated diff bytes cleanly before hitting PX_MAX_TOTAL_SOURCE_BYTES.
+      const diffChunks = [];
+      let curChunk = [];
+      let curLen = 0;
+      for (const rel of safeDiffPaths) {
+        const nextLen = Buffer.byteLength(rel, "utf8") + 4;
+        if (curChunk.length > 0 && curLen + nextLen > 6000) {
+          diffChunks.push(curChunk);
+          curChunk = [];
+          curLen = 0;
+        }
+        curChunk.push(rel);
+        curLen += nextLen;
+      }
+      if (curChunk.length > 0) diffChunks.push(curChunk);
+
+      const diffParts = [];
+      let diffBytes = 0;
+      let diffTruncated = false;
+      const diffBaseArgs = hasCommitRef
+        ? ["-c", "core.safecrlf=false", "diff", ref, "--"]
+        : ["-c", "core.safecrlf=false", "diff", "--cached", "--"];
+      for (const chunk of diffChunks) {
+        const remBytes = PX_MAX_TOTAL_SOURCE_BYTES - totalBytes - diffBytes;
+        if (remBytes <= 0) {
+          diffTruncated = true;
+          break;
+        }
+        const diffRes = spawnSync("git", [...diffBaseArgs, ...chunk], {
+          cwd: gitRoot, encoding: "utf8", maxBuffer: Math.max(64 * 1024, remBytes + 64 * 1024)
+        });
+        if (diffRes.error?.code === "ENOBUFS") {
+          diffTruncated = true;
+          const partial = String(diffRes.stdout || "");
+          if (partial.trim()) {
+            const clipped = Buffer.from(partial, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
+            if (clipped.trim()) {
+              diffParts.push(clipped);
+              diffBytes += Buffer.byteLength(clipped, "utf8");
+            }
+          }
+          break;
+        }
+        if (diffRes.error || diffRes.status !== 0) {
+          const detail = String(diffRes.stderr || diffRes.error?.message || "git diff failed").trim();
+          throw new Error(`Failed to compute git diff for '${ref}': ${detail}`);
+        }
+        const out = String(diffRes.stdout || "");
+        if (!out) continue;
+        const outBytes = Buffer.byteLength(out, "utf8");
+        if (outBytes > remBytes) {
+          const clipped = Buffer.from(out, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
+          if (clipped.trim()) {
+            diffParts.push(clipped);
+            diffBytes += Buffer.byteLength(clipped, "utf8");
+          }
+          diffTruncated = true;
+          break;
+        }
+        diffParts.push(out);
+        diffBytes += outBytes;
+      }
+      if (diffTruncated) {
+        notices.push(`Git diff truncated at ${Math.round(PX_MAX_TOTAL_SOURCE_BYTES / 1024)} KB source cap; pass positional paths or --include/--exclude to narrow.`);
+      }
+      const diffOut = diffParts.join("");
       if (diffOut.trim()) {
-        entries.push({ label: `git-diff:${ref}`, content: diffOut });
+        entries.push({ label: hasCommitRef ? `git-diff:${ref}` : "git-diff:staged", content: diffOut });
         totalBytes += Buffer.byteLength(diffOut, "utf8");
       }
     }
     if (opts.git) {
-      const untrackedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "ls-files", "--others", "--exclude-standard", "-z"], {
-        cwd: gitRoot, encoding: "utf8", maxBuffer: 512 * 1024
+      const untrackedRes = spawnSync("git", ["-c", "core.safecrlf=false", "ls-files", "--others", "--exclude-standard", "-z"], {
+        cwd: gitRoot, encoding: "utf8", maxBuffer: 2 * 1024 * 1024
       });
-      const untracked = untrackedRaw.split("\0").filter((s) => s.length > 0);
+      if (untrackedRes.error || untrackedRes.status !== 0) {
+        const detail = String(untrackedRes.stderr || untrackedRes.error?.message || "git ls-files failed").trim();
+        throw new Error(`Failed to list untracked files: ${detail}`);
+      }
+      const untracked = String(untrackedRes.stdout || "").split("\0").filter((s) => s.length > 0);
       const safeUntracked = [];
       for (const rel of untracked) {
         const abs = path.resolve(gitRoot, rel);
         const label = rel.replace(/\\/g, "/");
+        if (!matchesScope(label)) continue;
         if (isProtectedPackSourcePath(abs, callerConvId)) {
           skipped.push({ label, reason: "protected" });
           continue;
