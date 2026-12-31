@@ -4,7 +4,7 @@
 
 <h1 align="center">Agy-Context-Saver</h1>
 
-<p align="center"><strong>Keep Google Antigravity sessions lean, bounded, and under control.</strong></p>
+<p align="center"><strong>Zero-MCP Context Guardrail, Visual Context Pack &amp; Transcript Recall Plugin for Google Antigravity</strong></p>
 
 <p align="center">
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/blob/main/CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/paragon-ux/Agy-Context-Saver?label=version&amp;sort=semver&amp;style=flat-square&amp;color=38BDF8&amp;labelColor=0F172A" alt="version"></a>
