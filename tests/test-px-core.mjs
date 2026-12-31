@@ -410,6 +410,37 @@ try {
   assert.ok(Buffer.byteLength(boundedSummary, "utf8") <= 4000, `Whole summary must stay <= 4000 B (got ${Buffer.byteLength(boundedSummary, "utf8")} B)`);
   assert.ok(boundedSummary.includes("full page list in"), "Overflowing page list must direct reader to manifest.json");
 
+  // 15. Round-3 Greptile regressions: bounded skipped examples (no spread crash) + manifest link preserved despite huge skipped labels
+  const manyAssetsDir = path.join(tmpRoot, "many-assets-fixture");
+  fs.mkdirSync(manyAssetsDir, { recursive: true });
+  for (let i = 0; i < 80; i++) fs.writeFileSync(path.join(manyAssetsDir, `img-${String(i).padStart(3, "0")}.png`), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(path.join(manyAssetsDir, "app.js"), "export const REAL_CODE = 12345;\n".repeat(40));
+  const manyRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", manyAssetsDir, "--force", "--out-dir", path.join(tmpRoot, "many-assets-out"), "--json"],
+    { cwd: tmpRoot, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(manyRes.applied, true);
+  assert.ok(manyRes.manifest.skipped.length <= 66, `Skipped examples must stay bounded (got ${manyRes.manifest.skipped.length})`);
+  assert.ok(manyRes.manifest.skipped.some((s) => s.reason === "skipped_overflow"), "Overflowed skipped assets must record summary count");
+
+  const hugeSkippedPack = {
+    ...packed,
+    pagePaths: [`${longDir}page-001.png`],
+    factsheetPath: `${longDir}factsheet.txt`,
+    manifestPath: `${longDir}manifest.json`,
+    manifest: {
+      ...packed.manifest,
+      skipped: Array.from({ length: 8 }, (_, i) => ({ label: `${"x".repeat(980)}-${i}.png`, reason: "binary" }))
+    }
+  };
+  const hugeSkipSummary = formatVisualPackSummary(hugeSkippedPack, { maxInlineBytes: 9100, kind: "code" });
+  assert.ok(Buffer.byteLength(hugeSkipSummary, "utf8") <= 9100);
+  assert.ok(
+    hugeSkipSummary.includes(hugeSkippedPack.pagePaths[0]) || hugeSkipSummary.includes(hugeSkippedPack.manifestPath),
+    "Summary with huge skipped paths must still include page or manifest output link"
+  );
+
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

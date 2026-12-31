@@ -1517,6 +1517,7 @@ function resolveVisualOutBaseDir(explicitOutDir) {
 
 const MAX_PACK_FILES = 256;
 const MAX_PACK_DEPTH = 16;
+const MAX_PACK_SKIPPED_EXAMPLES = 64;
 
 function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null, baseDir = process.cwd() } = {}) {
   const files = [];
@@ -1525,6 +1526,15 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
   let omittedByFileCap = 0;
   let omittedByDepthCap = 0;
   let depthExamples = 0;
+  let skippedOverflowCount = 0;
+
+  const recordSkip = (label, reason) => {
+    if (skipped.length < MAX_PACK_SKIPPED_EXAMPLES) {
+      skipped.push({ label, reason });
+    } else {
+      skippedOverflowCount++;
+    }
+  };
 
   const toLabel = (absPath) => {
     const rel = path.relative(baseDir, absPath);
@@ -1544,7 +1554,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     if (fromWalk) {
       const pathSkip = isSkippablePackPath(label);
       if (pathSkip) {
-        skipped.push({ label, reason: pathSkip });
+        recordSkip(label, pathSkip);
         return;
       }
       if (files.length >= MAX_PACK_FILES) {
@@ -1559,7 +1569,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     if (depth > MAX_PACK_DEPTH) {
       omittedByDepthCap++;
       if (depthExamples < 5) {
-        skipped.push({ label: toLabel(dirPath), reason: "max_depth_cap" });
+        recordSkip(toLabel(dirPath), "max_depth_cap");
         depthExamples++;
       }
       return;
@@ -1587,11 +1597,14 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     }
     let st;
     try { st = fs.statSync(resolved); } catch {
-      skipped.push({ label: rawTarget, reason: "not_found" });
+      recordSkip(rawTarget, "not_found");
       continue;
     }
     if (st.isDirectory()) walkDir(resolved);
     else if (st.isFile()) pushFile(resolved);
+  }
+  if (skippedOverflowCount > 0) {
+    skipped.push({ label: `+${skippedOverflowCount} more skipped file(s)`, reason: "skipped_overflow" });
   }
   if (omittedByFileCap > 0) {
     skipped.push({ label: `+${omittedByFileCap} eligible file(s)`, reason: "max_file_cap" });
@@ -1675,7 +1688,7 @@ function handlePackCommand(rest) {
         safeUntracked.push(rel);
       }
       const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId, baseDir: gitRoot });
-      skipped.push(...collected.skipped);
+      for (const s of collected.skipped) skipped.push(s);
       for (const f of collected.files) {
         if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
         const opened = openRegularFile(f.absPath, { followSymlinks: true });
@@ -1696,7 +1709,7 @@ function handlePackCommand(rest) {
   } else {
     const targets = positional.length > 0 ? positional : ["."];
     const collected = collectPackFiles(targets, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId });
-    skipped.push(...collected.skipped);
+    for (const s of collected.skipped) skipped.push(s);
     if (collected.omittedByFileCap > 0 || collected.omittedByDepthCap > 0) {
       const parts = [];
       if (collected.omittedByFileCap > 0) parts.push(`${collected.omittedByFileCap} eligible file(s) beyond ${MAX_PACK_FILES}-file cap`);
