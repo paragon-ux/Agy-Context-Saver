@@ -1,6 +1,6 @@
 {
   "name": "agy-context-saver",
-  "version": "2.4.0",
+  "version": "3.0.0",
   "description": "Google Antigravity plugin: cut token burn with a session hook (RTK shell compression, Visual Context Pack bulk code PNGs, file caps, polling backoff) and local CLI transcript recall. Works standalone or with Agy-Squad and Agy-Orchestrator.",
   "main": "lib/transcript-core.mjs",
   "exports": {
@@ -75,6 +75,8 @@
     "install.ps1",
     "install.sh",
     "README.md",
+    "README.zh-CN.md",
+    "README.zh-TW.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
