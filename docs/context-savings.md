@@ -8,7 +8,7 @@ This page collects every verified measurement and deterministic ceiling in one p
 
 | Surface | Module | Measured result or enforced ceiling | Evidence type |
 | :--- | :--- | :--- | :--- |
-| 3 matched multi-file coding & audit workloads (`162 KB` to `245 KB`) | Core ACS (Visual Pack) | **`-59.6%`** non-cache input (`2.48x` fewer), **`-53.1%`** avg peak context (`-63.6%` on 8-file read), **`-33.9%`** combined input + cache, **`-35.0%`** est. billable tokens (`1 : 0.1 : 5`), `33/33` rubric parity; `+107.3%` output tokens and `2.13x` duration on short runs | Alternating-order matched campaign (`3` ACS vs. `3` plugin-isolated Native on `gemini-4-neon-high`, `0` prompt hints) |
+| 3 matched multi-file coding & audit workloads (`162 KB` to `265 KB`, `N=3`) | Core ACS (Visual Pack) | **`-51.9%`** non-cache input (`2.08x` fewer, `9/9`), **`-53.2%`** avg peak context (`-64.1%` median on 8-file read, `9/9`), **`-29.0%`** combined input + cache (`9/9`), **`-27.9%`** est. billable tokens (`1 : 0.1 : 5`, `9/9`), `99/99` rubric parity; `+92.8%` output tokens and `1.98x` duration on short runs | Alternating-order matched `N=3` campaign (`9` ACS vs. `9` plugin-isolated Native on `gemini-4-neon-high`, `0` prompt hints) |
 | 4 matched transcript workloads | ACS-Transcript + Core ACS | **`-81.9%`** combined input + cache (`5.54x` fewer), **`-48.8%`** non-cache input, **`-84.2%`** cache reads, **`-71.5%`** turns, **`0` vs. `54`** spills, **`1.59x`** end-to-end faster | Alternating-order matched campaign (`4` ACS vs. `4` plugin-isolated Native, `4/4` blinded rubric pass) |
 | Full 5-workload suite (incl. 1 routine coding pair) | Core ACS + ACS-Transcript | **`-80.4%`** combined input + cache (`5.09x` fewer), **`-46.8%`** non-cache input, **`-82.8%`** cache reads, **`-23.7%`** output, **`1.48x`** faster | Alternating-order matched campaign (`5` ACS vs. `5` Native, `5/5` blinded rubric pass) |
 | 1 routine repo edit & async test (`N=1`) | Core ACS only | **`-54.0%`** bytes (`32.4 KB` vs. `70.3 KB`), **`-6.6%`** non-cache input (after Turn-1 prompt cost); **`+14.0%`** combined input + cache, **`+59.6%`** output, `8` vs. `4` turns, `77.9 s` vs. `56.0 s` | Single matched pair (see break-even note below) |
@@ -20,43 +20,44 @@ This page collects every verified measurement and deterministic ceiling in one p
 
 ---
 
-## 1. Matched Core ACS Visual Context Pack benchmark (multi-file coding & audits)
+## 1. Matched Core ACS Visual Context Pack benchmark (`N=3`, multi-file coding & audits)
 
-To evaluate Core ACS outside of transcript forensics, we ran 3 matched multi-file workloads (`162 KB` to `245 KB` across 5 to 8 real repository source files) sequentially in alternating order on `gemini-4-neon-high` (`3` ACS vs. `3` plugin-isolated Native runs via `agy plugin disable/enable agy-context-saver` with `agy-context` stripped from `PATH`, `agy --no-server -p --output-format json --dangerously-skip-permissions`). None of the prompts mentioned `agy-context pack`; the ACS arm discovered and invoked `agy-context pack` spontaneously from `rules/AGENTS.md` on 3 of 3 runs (`0/3` on Native).
+To evaluate Core ACS outside of transcript forensics, we ran 3 matched multi-file workloads (`162 KB` to `265 KB` across 5 to 8 real repository source files) sequentially for `N=3` full iterations (`9` ACS vs. `9` plugin-isolated Native runs, `18` total runs) in alternating order on `gemini-4-neon-high` (iteration 2 flipped the run order across all 3 workloads; strict isolation via `agy plugin disable/enable agy-context-saver` with `agy-context` stripped from `PATH`, `agy --no-server -p --output-format json --dangerously-skip-permissions`). None of the prompts mentioned `agy-context pack`; the ACS arm discovered and invoked `agy-context pack` spontaneously from `rules/AGENTS.md` on **9 of 9 runs** (`0/9` on Native).
 
 On the same model, a Turn-1 flip probe (`Reply with one word: OK`) measured the exact always-loaded overhead of `rules/AGENTS.md` (`3,392 B`) plus skill metadata at **`+1,257` initial input tokens** (`17,193` ACS vs. `15,936` Native, `0` MCP schemas).
 
-### Aggregate provider token, context, cost, and latency results
+### Aggregate provider token, context, cost, and latency results (`N=3`, 18 runs)
 
-| Metric | Core ACS Visual Pack (3 runs) | Native Antigravity (3 runs) | Delta (wins) |
-| :--- | ---: | ---: | :--- |
-| **Non-cache fresh input tokens** | `115,159` | `285,083` | **`-59.6%`** (`2.48x` fewer, `3/3`) |
-| **Cache-read tokens** | `236,168` | `246,337` | **`-4.1%`** (`2/3`) |
-| **Combined input + cache** | `351,327` | `531,420` | **`-33.9%`** (`3/3`) |
-| **Average peak context occupancy** | `35,193` | `74,963` | **`-53.1%`** (`2.13x` smaller, `3/3`) |
-| **Output tokens (total)** | `18,251` | `8,806` | `+107.3%` (`0/3`) |
-| **Thinking tokens (subset of output)** | `13,195` | `6,026` | `+119.0%` (`0/3`) |
-| **Est. net billable tokens (`1 : 0.1 : 5`)** | `230,031` eq | `353,747` eq | **`-35.0%`** (`3/3`) |
-| **Est. net billable tokens (`1 : 0.1 : 8`)** | `284,784` eq | `380,165` eq | **`-25.1%`** (`3/3`) |
-| **Automated rubric score** | `33 / 33` | `33 / 33` | Parity (`100%`) |
-| **Tool turns / End-to-end duration** | `11` / `158.3 s` | `7` / `74.2 s` | `+4` turns / `2.13x` slower |
+| Metric | Core ACS Visual Pack (9 runs) | Native Antigravity (9 runs) | Pooled delta (wins) | `N=3` suite median (ACS vs. Native) |
+| :--- | ---: | ---: | :--- | :--- |
+| **Non-cache fresh input tokens** | `361,995` | `752,698` | **`-51.9%`** (`2.08x` fewer, `9/9`) | `116,941` vs. `237,293` (**`-50.7%`**) |
+| **Cache-read tokens** | `784,769` | `863,214` | **`-9.1%`** (`7/9`) | `260,895` vs. `302,901` (**`-13.9%`**) |
+| **Combined input + cache** | `1,146,764` | `1,615,912` | **`-29.0%`** (`1.41x` fewer, `9/9`) | `377,836` vs. `533,223` (**`-29.1%`**) |
+| **Average peak context occupancy** | `35,692` | `76,262` | **`-53.2%`** (`2.14x` smaller, `9/9`) | `35,193` vs. `75,409` (**`-53.3%`**) |
+| **Output tokens (total)** | `52,469` | `27,211` | `+92.8%` (`0/9`) | `17,418` vs. `8,966` (`+94.3%`) |
+| **Thinking tokens (subset of output)** | `37,045` | `18,396` | `+101.4%` (`0/9`) | `12,273` vs. `6,080` (`+101.9%`) |
+| **Est. net billable tokens (`1 : 0.1 : 5`)** | `702,817` eq | `975,074` eq | **`-27.9%`** (`9/9`) | `230,121` vs. `315,886` (**`-27.2%`**) |
+| **Est. net billable tokens (`1 : 0.1 : 8`)** | `860,224` eq | `1,056,707` eq | **`-18.6%`** (`8/9`) | `284,784` vs. `344,203` (**`-17.3%`**) |
+| **Automated rubric score** | `99 / 99` | `99 / 99` | Parity (`100%`) | `33/33` across every run |
+| **Tool turns / End-to-end duration** | `36` / `467.1 s` | `21` / `236.0 s` | `+15` turns / `1.98x` slower | `12` / `158.3 s` vs. `7` / `80.2 s` (`1.97x`) |
 
-### Per-workload breakdown
+### Per-workload `N=3` median breakdown
 
-| Workload (order) | Arm | Rubric | Non-cache input | Cache read | Peak context | Output (`thinking`) | Tool turns | Duration |
-| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **1. 6-file security & governance audit (`167 KB`, Native -> ACS)** | **ACS** | `14/14` | `36,836` | `57,143` | `34,340` | `7,206` (`5,518`) | `3` | `66.2 s` |
-| | Native | `14/14` | `67,687` | `75,094` | `67,686` | `3,829` (`2,954`) | `2` | `27.3 s` |
-| **2. 5-file comprehension + edit & verify (`162 KB`, ACS -> Native)** | **ACS** | `5/5` | `39,871` | `123,131` | `35,335` | `5,339` (`3,590`) | `5` | `46.8 s` |
-| | Native | `5/5` | `118,624` | `71,040` | `58,432` | `2,226` (`1,264`) | `3` | `24.3 s` |
-| **3. 8-file cross-module limits trace (`245 KB`, Native -> ACS)** | **ACS** | `14/14` | `38,452` | `55,894` | `35,905` | `5,706` (`4,087`) | `3` | `45.3 s` |
-| | Native | `14/14` | `98,772` | `100,203` | `98,771` | `2,751` (`1,808`) | `2` | `22.6 s` |
+| Workload (`N=3` alternating order) | Arm | Rubric (`3` runs) | Median non-cache in | Median cache read | Median peak context | Median output (`thinking`) | Est. billable (`1:0.1:5`) | Median turns / dur |
+| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **1. 6-file security & governance audit (`167` to `169 KB`)** | **ACS** | `42/42` | `36,836` (`-45.6%`) | `70,728` | `34,285` (`-49.3%`) | `7,093` (`5,378`) | `78,745` (`-17.4%`) | `4` / `58.3 s` |
+| | Native | `42/42` | `67,691` | `75,149` | `67,690` | `4,019` (`3,095`) | `95,301` | `2` / `30.4 s` |
+| **2. 5-file comprehension + edit & verify (`162` to `163 KB`)** | **ACS** | `15/15` | `39,871` (`-42.5%`) | `123,131` | `35,632` (`-39.1%`) | `4,950` (`3,167`) | `77,228` (`-18.7%`) | `5` / `48.3 s` |
+| | Native | `15/15` | `69,358` | `127,372` | `58,481` | `2,226` (`1,230`) | `94,936` | `3` / `25.6 s` |
+| **3. 8-file cross-module limits trace (`245` to `265 KB`)** | **ACS** | `42/42` | `38,486` (`-61.5%`) | `55,894` | `35,939` (`-64.1%`) | `5,706` (`4,087`) | `74,048` (`-40.1%`) | `3` / `45.8 s` |
+| | Native | `42/42` | `100,027` | `100,380` | `100,026` | `2,751` (`1,755`) | `123,592` | `2` / `23.4 s` |
 
 ### Why Visual Context Pack works (and where its trade-offs sit)
 
-- **Full-body comprehension without skeleton blindness:** On Workload 2, the ACS agent read the single edited file (`lib/backoff.mjs`) directly as verbatim text in parallel with running `agy-context pack` on the 4 context files (`6` PNG pages), then loaded all 6 PNGs in parallel via native `read_file` (`MediaResolution: "high"`), reused the exact existing helpers with zero duplicated logic, and passed `check-syntax.mjs`, functional assertions, and `test-px-core.mjs` on the first edit.
-- **Code-tuned factsheet closes dense-pixel failure modes:** In an earlier blind pure-pixel test with no factsheet (`85.6 KB` across 3 files on `gemini-4-neon-xhigh`), pixel-only reading scored `24/28` exact hits, missing one un-factsheeted numeric constant (`15` vs. `30`), two dense regex literals, and one `<` vs. `<=` loop bound. Binding `[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, and `[UNICODE_VERBATIM]` directly inside `lib/px-core.mjs`'s factsheet (`1.3 KB` inline) closed all 4 misses, yielding `33/33` exact rubric parity across all 3 matched workloads.
-- **Honest speed vs. token trade-off:** Packing adds one shell turn before `read_file`, and reading dense `5x8` pixels roughly doubles model thinking tokens (`13,195` vs. `6,026`) and wall-clock time (`158.3 s` vs. `74.2 s`) on short 2 to 5 turn tasks. Use plain text `read_file` when reading small files (`< 24 KiB`) or optimizing purely for latency on short 1-turn lookups; use Visual Context Pack on multi-file comprehension (`>= 24 KiB`) and long coding sessions where cutting peak context by `2.1x` to `2.8x` preserves headroom before compaction and cuts billable token burn by `25%` to `35%+`.
+- **Full-body comprehension without skeleton blindness:** Across all 3 iterations of Workload 2, the ACS agent read the single edited file (`lib/backoff.mjs`) directly as verbatim text in parallel with running `agy-context pack` on the 4 context files (`6` to `7` PNG pages), then loaded all PNGs in parallel via native `read_file` (`MediaResolution: "high"`), reused the exact existing helpers with zero duplicated logic, and passed `check-syntax.mjs`, functional assertions, and `test-px-core.mjs` on the first edit (`15/15` across `3/3` runs).
+- **Savings scale with context size:** Moving from 5 to 6 files (`162` to `169 KB`) up to 8 files (`245` to `265 KB`), median fresh-input reduction rises from `-42.5%` / `-45.6%` to **`-61.5%`**, peak context reduction rises to **`-64.1%`** (`35,939` vs. `100,026`), and net estimated billable savings rise to **`-40.1%`** (`1 : 0.1 : 5`) and **`-31.9%`** (`1 : 0.1 : 8`).
+- **Code-tuned factsheet closes dense-pixel failure modes:** In an earlier blind pure-pixel test with no factsheet (`85.6 KB` across 3 files on `gemini-4-neon-xhigh`), pixel-only reading scored `24/28` exact hits, missing one un-factsheeted numeric constant (`15` vs. `30`), two dense regex literals, and one `<` vs. `<=` loop bound. Binding `[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, and `[UNICODE_VERBATIM]` directly inside `lib/px-core.mjs`'s factsheet (`1.3 KB` inline) closed all 4 misses, yielding `99/99` exact rubric parity across all 18 matched runs.
+- **Honest speed vs. token trade-off:** Packing adds one shell turn before `read_file`, and reading dense `5x8` pixels roughly doubles model thinking tokens (`37,045` vs. `18,396`, `+101.4%`) and wall-clock time (`467.1 s` vs. `236.0 s`, `1.98x`) on short 2 to 5 turn tasks. Use plain text `read_file` when reading small files (`< 24 KiB`) or optimizing purely for latency on short 1-turn lookups; use Visual Context Pack on multi-file comprehension (`>= 24 KiB`) and long coding sessions where cutting peak context by `2.1x` to `2.8x` preserves headroom before compaction and cuts billable token burn by `18%` to `40%`.
 - **Zero-MCP design rationale:** A live Antigravity CLI probe confirmed that MCP `type: "image"` tool responses are offloaded to disk (`.system_generated/steps/<N>/media_0.png`) anyway, requiring a second `read_file` turn. Keeping Visual Context Pack CLI-first eliminates resident MCP processes, keeps Turn-1 MCP schemas at `0`, and relies on locally allowlisted native `read_file` (`MediaResolution: "high"`, zero cloud safety review latency).
 
 ---
@@ -174,7 +175,7 @@ In a matched 214-step live forensic audit (`~1.4 MB` raw log, `18,765` lines) us
 
 ## 6. Methodology, caveats, and open benchmarks
 
-- **Headless execution and sample size (Sections 1 and 2):** All 6 runs in the Core ACS Visual Context Pack campaign (Section 1, on `gemini-4-neon-high`) and all 10 runs in the 5-workload transcript campaign (Section 2) executed sequentially in alternating order via headless CLI (`agy -p --output-format json --dangerously-skip-permissions`, auto-approving `force_ask` confirmation prompts so interactive approval latency is excluded) at `N=1` per workload pair with strict plugin toggling (`agy plugin disable/enable agy-context-saver`) and `PATH` isolation.
+- **Headless execution and sample size (Sections 1 and 2):** All 18 runs in the Core ACS Visual Context Pack campaign (Section 1, `N=3` iterations across 3 workloads on `gemini-4-neon-high`, flipping run order on iteration 2; iteration 1 ran prior to a small hardening commit that added ~20 KB to Workload 3's 8-file fixture, with both arms always reading the identical fixture snapshot within each pair) and all 10 runs in the 5-workload transcript campaign (Section 2, `N=1` per workload pair) executed sequentially in alternating order via headless CLI (`agy -p --output-format json --dangerously-skip-permissions`, auto-approving `force_ask` confirmation prompts so interactive approval latency is excluded) with strict plugin toggling (`agy plugin disable/enable agy-context-saver`) and `PATH` isolation.
 - **Token provenance:** Provider `input_tokens`, `cache_read_tokens`, `output_tokens`, and `thinking_tokens` in Sections 1 and 2 come from Antigravity CLI JSON output (`usage.*`) cross-checked against `transcript.jsonl` via `agy-context transcript health --json` (peak context occupancy in Section 1 uses `peakContextTokens` from `transcript health --json`). Command-level RTK smoke tests (Section 3) report serialized stdout/stderr bytes, not provider tokens.
 - **Open benchmark:** A multi-run (`N >= 3`) heavy-build and noisy-test-suite coding benchmark measuring cumulative Core ACS tokens across multi-turn feature implementations (combining RTK test compression, file bounds, and background waits) is tracked as a follow-up benchmark using `agy-context transcript health` telemetry.
 

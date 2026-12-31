@@ -14,7 +14,7 @@
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql"><img src="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql/badge.svg" alt="CodeQL"></a>
 </p>
 
-Long Google Antigravity sessions hit compaction early when four context leaks compound across turns: verbose build and test output, full-file dumps, status-polling doomloops, and raw log reads. **Agy-Context-Saver** plugs all four with zero MCP servers and zero wire proxies. In matched multi-file coding and audit benchmarks (`162 KB` to `245 KB` across 5 to 8 files), Core ACS Visual Context Pack cut fresh non-cache input tokens by **59.6%** and average peak context occupancy by **53.1%** (up to **63.6%** smaller on 8-file reads) at **33/33** rubric accuracy. Across 4 matched transcript workloads, ACS-Transcript cut combined input and cache tokens by **81.9%** (48.8% less non-cache input, 84.2% fewer cache reads) and ran **1.59x faster** end-to-end; on a 214-step forensic audit, its tool phase finished **7.06x faster** before final report write (47 s vs. 332 s).
+Long Google Antigravity sessions hit compaction early when four context leaks compound across turns: verbose build and test output, full-file dumps, status-polling doomloops, and raw log reads. **Agy-Context-Saver** plugs all four with zero MCP servers and zero wire proxies. In matched `N=3` multi-file coding and audit benchmarks (`162 KB` to `265 KB` across 5 to 8 files; 18 runs), Core ACS Visual Context Pack cut fresh non-cache input tokens by **51.9%** and average peak context occupancy by **53.2%** (up to **64.1%** median reduction on 8-file reads) with **9/9** pair wins at **99/99** rubric accuracy. Across 4 matched transcript workloads, ACS-Transcript cut combined input and cache tokens by **81.9%** (48.8% less non-cache input, 84.2% fewer cache reads) and ran **1.59x faster** end-to-end; on a 214-step forensic audit, its tool phase finished **7.06x faster** before final report write (47 s vs. 332 s).
 
 One install ships two modules. **Core ACS** combines live-session guardrails, [RTK](https://github.com/rtk-ai/rtk), and pure-Node Visual Context Packing (`agy-context pack`). **ACS-Transcript** is a local transcript engine for log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, visual timeline indexes (`export --visual`), and Markdown exports that stay out of model context.
 
@@ -67,21 +67,22 @@ On a ~1.4 MB (18,765-line) Antigravity log pair with the same reasoning model, A
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
 
-### Matched Core ACS Visual Pack benchmark (multi-file coding & audits)
+### Matched Core ACS Visual Pack benchmark (`N=3`, multi-file coding & audits)
 
-We ran 3 matched multi-file workloads (`162 KB` to `245 KB`, 5 to 8 real files each) in alternating order on `gemini-4-neon-high` (3 ACS vs. 3 plugin-isolated native runs, `N=1` per pair, headless). None of the prompts mentioned `agy-context pack`; the ACS arm selected `agy-context pack` spontaneously on 3 of 3 workloads (including reading the edited target file as text alongside packed PNGs for the 4 context files in the feature-edit task). Both arms scored **33/33** across automated functional and exact-value rubric checks:
+We ran 3 matched multi-file workloads (`162 KB` to `265 KB`, 5 to 8 real files each) for `N=3` iterations in alternating order on `gemini-4-neon-high` (9 ACS vs. 9 plugin-isolated native runs, headless; iteration 2 flipped run order across all 3 workloads). None of the prompts mentioned `agy-context pack`; the ACS arm selected `agy-context pack` spontaneously on **9/9** runs (`0/9` on native), including reading the edited target file as text alongside packed PNGs for the 4 context files in the feature-edit task. Both arms scored **99/99** across automated functional and exact-value rubric checks:
 
-| Metric | Native Antigravity | Core ACS Visual Pack | Delta |
+| Metric (pooled across 9 ACS vs. 9 Native runs) | Native Antigravity | Core ACS Visual Pack | Delta (`N=3` suite median / wins) |
 | :--- | ---: | ---: | :--- |
-| Non-cache fresh input tokens | `285,083` | `115,159` | **`-59.6%`** (`2.48x` fewer, `3/3`) |
-| Average peak context occupancy | `74,963` | `35,193` | **`-53.1%`** (`2.13x` smaller; `-63.6%` on 8-file read) |
-| Combined input + cache tokens | `531,420` | `351,327` | **`-33.9%`** (`3/3`) |
-| Output tokens (total / thinking) | `8,806` / `6,026` | `18,251` / `13,195` | `+107.3%` / `+119.0%` |
-| Est. net billable tokens (`1 : 0.1 : 5`) | `353,747` eq | `230,031` eq | **`-35.0%`** (`-25.1%` at `1 : 0.1 : 8`) |
-| Automated rubric score | `33 / 33` | `33 / 33` | Parity (`100%`) |
-| End-to-end duration (short 2 to 5 turn tasks) | `74.2 s` | `158.3 s` | `2.13x` slower |
+| Non-cache fresh input tokens | `752,698` | `361,995` | **`-51.9%`** (`2.08x` fewer; median `-50.7%`, `9/9`) |
+| Average peak context occupancy | `76,262` | `35,692` | **`-53.2%`** (`2.14x` smaller; `-64.1%` median on 8-file read, `9/9`) |
+| Combined input + cache tokens | `1,615,912` | `1,146,764` | **`-29.0%`** (median `-29.1%`, `9/9`) |
+| Output tokens (total / thinking) | `27,211` / `18,396` | `52,469` / `37,045` | `+92.8%` / `+101.4%` (`0/9`) |
+| Est. net billable tokens (`1 : 0.1 : 5`) | `975,074` eq | `702,817` eq | **`-27.9%`** (`-40.1%` median on 8-file read, `9/9`) |
+| Est. net billable tokens (`1 : 0.1 : 8`) | `1,056,707` eq | `860,224` eq | **`-18.6%`** (`-31.9%` median on 8-file read, `8/9`) |
+| Automated rubric score | `99 / 99` | `99 / 99` | Parity (`100%`) |
+| End-to-end duration (short 2 to 5 turn tasks) | `236.0 s` | `467.1 s` | `1.98x` slower (median `158.3 s` vs. `80.2 s`) |
 
-Honest trade-off: decoding dense `5x8` pixels adds one packing turn and roughly doubles thinking tokens and wall-clock time on short 2 to 5 turn tasks. Even on those short runs, cutting fresh input by `59.6%` yields an estimated `35.0%` net cost drop (at `1 : 0.1 : 5`), and keeping peak context `2.1x` to `2.8x` smaller delays compaction and compounds cache savings across longer coding sessions. Supported Tier-1 vision profiles cover Gemini 4, Gemini Helium, Gemini 3.6 to 3.8 Flash, Claude Opus 5.6 (spaced), and Claude Fable 5; weaker vision models stay on plain text unless `--force` is passed.
+Honest trade-off: decoding dense `5x8` pixels adds one packing turn and roughly doubles thinking tokens and wall-clock time on short 2 to 5 turn tasks. Even on those short runs, cutting fresh input by `51.9%` yields an estimated `27.9%` net cost drop at `1 : 0.1 : 5` (`9/9` wins, scaling to `-40.1%` median on the 8-file trace) and `18.6%` at `1 : 0.1 : 8` (`8/9` wins), while keeping peak context `2.1x` to `2.8x` smaller delays compaction and compounds cache savings across longer coding sessions. Supported Tier-1 vision profiles cover Gemini 4, Gemini Helium, Gemini 3.6 to 3.8 Flash, Claude Opus 5.6 (spaced), and Claude Fable 5; weaker vision models stay on plain text unless `--force` is passed.
 
 ### Matched transcript benchmark (provider tokens & prompt cache)
 
