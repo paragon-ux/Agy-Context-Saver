@@ -291,7 +291,7 @@ try {
   });
   assert.equal(conflictVisualHook.decision, "deny", "shell-guard must deny conflicting --visual --user-export");
 
-  // 13. Greptile/CodeQL regressions: preserve unrelated pack-backup dir, reject symlinked outBaseDir, >500 post-checkpoint steps
+  // 13. Scratch-dir hygiene & checkpoint slicing: preserve unrelated pack-backup dir, reject symlinked outBaseDir, >500 post-checkpoint steps
   const userOut = path.join(tmpRoot, "user-out-preserve");
   const unrelatedDir = path.join(userOut, "pack-backup");
   fs.mkdirSync(unrelatedDir, { recursive: true });
@@ -367,7 +367,7 @@ try {
   assert.ok(!gitPackRes.factsheet.includes("SKIP_TOKEN"), "--git must honor --exclude globs");
   assert.ok(gitPackRes.manifest.skipped.some((s) => s.reason === "protected"), "--git must record skipped protected path");
 
-  // 14. Round-2 Greptile regressions: existing --out-dir perms preserved, --git from subfolder + trailing-space filenames, directory scan cap notice, and whole-summary maxInlineBytes bound
+  // 14. Output permission & CLI scan bounds: existing --out-dir perms preserved, --git from subfolder + trailing-space filenames, directory scan cap notice, and whole-summary maxInlineBytes bound
   if (process.platform !== "win32") {
     const sharedOut = path.join(tmpRoot, "shared-out-0755");
     fs.mkdirSync(sharedOut, { recursive: true, mode: 0o755 });
@@ -418,7 +418,7 @@ try {
   assert.ok(Buffer.byteLength(boundedSummary, "utf8") <= 4000, `Whole summary must stay <= 4000 B (got ${Buffer.byteLength(boundedSummary, "utf8")} B)`);
   assert.ok(boundedSummary.includes("full page list in"), "Overflowing page list must direct reader to manifest.json");
 
-  // 15. Round-3 Greptile regressions: bounded skipped examples (no spread crash) + manifest link preserved despite huge skipped labels
+  // 15. Bounded skipped metadata: cap skipped examples (no spread crash) + preserve manifest link despite huge skipped labels
   const manyAssetsDir = path.join(tmpRoot, "many-assets-fixture");
   fs.mkdirSync(manyAssetsDir, { recursive: true });
   for (let i = 0; i < 80; i++) fs.writeFileSync(path.join(manyAssetsDir, `img-${String(i).padStart(3, "0")}.png`), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -449,7 +449,7 @@ try {
     "Summary with huge skipped paths must still include page or manifest output link"
   );
 
-  // 16. WP-1 security hardening: secret exclusions, .gitignore respect, symlink containment, <symlink>/sub, self-only pack --out-dir, uninstall cache cleanup
+  // 16. Security hardening: secret exclusions, .gitignore respect, symlink containment, <symlink>/sub, self-only pack --out-dir, uninstall cache cleanup
   assert.equal(classifyPackFile(".env", Buffer.from("API_KEY=secret123\n"), atlas).reason, "secret_file");
   assert.equal(classifyPackFile("config/.env.production", Buffer.from("DB_PASS=secret\n"), atlas).reason, "secret_file");
   assert.equal(classifyPackFile("certs/tls.pem", Buffer.from("PRIVATE KEY\n"), atlas).reason, "secret_file");
@@ -585,7 +585,7 @@ try {
   });
   assert.equal(fs.existsSync(path.join(isoHome, ".gemini", "cache", "agy-context-px")), false, "uninstall must remove ~/.gemini/cache/agy-context-px");
 
-  // 17. WP-2 control plane: AGY_PX_MODE=off/manual/auto, --model propagation, transcript-tail fallback, fail-closed auto-pack
+  // 17. Control plane: AGY_PX_MODE=off/manual/auto, --model propagation, transcript-tail fallback, fail-closed auto-pack
   assert.equal(resolveAgyPxMode("off"), "off");
   assert.equal(resolveAgyPxMode("OFF"), "off");
   assert.equal(resolveAgyPxMode("0"), "off");
@@ -748,7 +748,7 @@ try {
   assert.equal(weakCliJson.applied, false);
   assert.equal(weakCliJson.reason, "unsupported_model", "Bare CLI pack in weak-model session must decline via transcript-tail model");
 
-  // 18. Milestone 1 audit regressions: SSH/tfstate denylist, in-workspace secret symlink, symlinked cwd .gitignore, tracked .env in --git,
+  // 18. Deep security & shell-guard regressions: SSH/tfstate denylist, in-workspace secret symlink, symlinked cwd .gitignore, tracked .env in --git,
   //     shell-guard alias/non-canonical/cd-tracker/wrapper/quoted-display-name/redirect hardening, empty wsRoot fail-closed, uninstall symlink safety, status --json
   assert.equal(isSkippablePackPath("keys/id_ed25519_prod"), "secret_file", "Suffixed SSH private key must be skipped");
   assert.equal(isSkippablePackPath("keys/id_rsa-deploy"), "secret_file", "Hyphenated SSH private key must be skipped");
@@ -929,7 +929,7 @@ try {
   assert.equal(statusJson.details?.visualPack?.mode, "manual", "status --json must report AGY_PX_MODE=MANUAL as 'manual'");
   assert.equal(statusJson.details?.visualPack?.atlasPresent, true, "status --json must report atlasPresent=true");
 
-  // 19. WP-3 engine & CLI fidelity: factsheet cap invariant + counts.dropped, multi-language extractors,
+  // 19. Engine & CLI fidelity: factsheet cap invariant + counts.dropped, multi-language extractors,
   //     Python/YAML indentation preservation, 2-bit/4-bit PLTE pixel decode, --diff/positional/lockfile/unborn HEAD,
   //     --no-line-numbers, --max-pages truncation, not_profitable, and backslash glob matching.
 
@@ -1156,7 +1156,7 @@ try {
   assert.equal(globRes.applied, true);
   assert.deepEqual(globRes.manifest.entries.map((e) => e.label), ["src/first.js"], "Backslash --include glob must match normalized paths");
 
-  // 20. WP-4 & WP-5 parity/calibration: pinned atlas SHA-256, 64 KiB auto-pack floor vs 24 KiB explicit CLI floor
+  // 20. Packaging parity & floor calibration: pinned atlas SHA-256, 64 KiB auto-pack floor vs 24 KiB explicit CLI floor
   const actualAtlasSha = crypto.createHash("sha256")
     .update(fs.readFileSync(path.join(rootDir, "assets", "spleen-5x8-gray.bin.gz")))
     .digest("hex");
@@ -1180,7 +1180,7 @@ try {
   ));
   assert.equal(midCliRes.applied, true, "Explicit CLI pack must still accept >= 24 KiB batches");
 
-  // 21. Milestone 2 audit regressions: --literal-pathspecs (glob denylist bypass + bracketed routes),
+  // 21. Git pathspec & multi-segment regressions: --literal-pathspecs (glob denylist bypass + bracketed routes),
   //     branch/path ref collision + range diff, unborn HEAD staged diff, out-of-repo positional rejection,
   //     mixed .py+.js segments with right-aligned Python line numbers
   const literalRepo = path.join(tmpRoot, "literal-pathspec-repo");
@@ -1250,6 +1250,70 @@ try {
   ], { model: "gemini-4-neon", force: true });
   assert.equal(mixedPack.applied, true);
   assert.ok(mixedPack.pages[0].rows >= 33 && mixedPack.pages[0].rows < 45, `Mixed .js+.py pack must compact JS while preserving 30 Python rows (got ${mixedPack.pages[0].rows})`);
+
+  // 22. Cross-seam security regressions: intermediate symlink dir escape, chained literal+alias pack bypass,
+  //     restricted child edit_file guard on lib/px-core.mjs, env -C self-only check, and CLI --visual AGY_PX_MODE=off
+  if (process.platform !== "win32") {
+    const siblingRepo = path.join(tmpRoot, "outside-sibling-repo");
+    fs.mkdirSync(path.join(siblingRepo, "sub"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: siblingRepo });
+    fs.writeFileSync(path.join(siblingRepo, "sub", "leaked.js"), "export const SIBLING_SECRET = 98765;\n".repeat(40));
+    execFileSync("git", [...gitCfg, "add", "."], { cwd: siblingRepo });
+    execFileSync("git", [...gitCfg, "commit", "-q", "-m", "sibling"], { cwd: siblingRepo });
+    const escapeDirLink = path.join(secRepo, "escape-dir");
+    fs.symlinkSync(siblingRepo, escapeDirLink);
+    const interEscapeRun = spawnSync(
+      process.execPath,
+      [cliPath, "pack", "escape-dir/sub", "--force", "--json"],
+      { cwd: secRepo, encoding: "utf8", env: isoEnv }
+    );
+    assert.notEqual(interEscapeRun.status, 0, "Intermediate symlink directory escape (<ws>/escape-dir/sub) must be refused");
+    assert.match(String(interEscapeRun.stderr || ""), /symlink escaping workspace root/i);
+  }
+
+  const chainedAliasSelfOnly = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack --help; C=agy-context; $C pack lib/ --out-dir ./outside-alias" } }
+  });
+  assert.equal(chainedAliasSelfOnly.decision, "deny", "Chained literal + aliased agy-context pack must still enforce self-only --out-dir");
+
+  const chainedAliasOff = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack --help && C=agy-context && $C pack lib/" } }
+  }, { AGY_PX_MODE: "off" });
+  assert.equal(chainedAliasOff.decision, "deny", "Chained literal + aliased agy-context pack must still enforce AGY_PX_MODE=off");
+
+  const envCSelfOnlyDeny = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: `env -C ${JSON.stringify(os.tmpdir())} agy-context pack ${JSON.stringify(path.join(rootDir, "lib"))} --out-dir ./scratch/px-out` } }
+  });
+  assert.equal(envCSelfOnlyDeny.decision, "deny", "env -C <outside> agy-context pack --out-dir ./scratch/... must be denied in self-only mode");
+
+  const childEditPxCore = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "edit_file", args: { Path: path.join(rootDir, "lib", "px-core.mjs"), Target: "x", Replacement: "y" } }
+  });
+  assert.equal(childEditPxCore.decision, "deny", "Restricted child session must be denied editing lib/px-core.mjs");
+
+  const topLevelEditPxCore = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    toolCall: { name: "edit_file", args: { Path: path.join(rootDir, "lib", "px-core.mjs"), Target: "x", Replacement: "y" } }
+  });
+  assert.equal(topLevelEditPxCore.decision, "allow", "Unrestricted top-level session must remain allowed to edit lib/px-core.mjs");
+
+  const offVisualCli = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "transcript", "export", isoConv, "--visual", "--pre-compaction", "--json"],
+    { cwd: rootDir, encoding: "utf8", env: { ...isoEnv, AGY_PX_MODE: "off" } }
+  ));
+  assert.equal(offVisualCli.applied, false, "Direct CLI transcript export --visual under AGY_PX_MODE=off must decline cleanly");
+  assert.equal(offVisualCli.reason, "disabled_by_env");
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

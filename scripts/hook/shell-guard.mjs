@@ -3046,7 +3046,7 @@ export async function handleRunCommand(ctx) {
   }
 
   let agyPackCheck = !agyTranscriptCheck.matched ? checkAgyContextPackCommand(segments, convId, ctx) : { matched: false, allowed: false };
-  if (!agyTranscriptCheck.matched && !agyPackCheck.matched) {
+  if (!agyTranscriptCheck.matched && (!agyPackCheck.matched || agyPackCheck.allowed)) {
     const expanded = expandStaticAgyAliases(rawCmd);
     if (expanded !== rawCmd) {
       const aliasPackCheck = checkAgyContextPackCommand(splitShellSegments(expanded), convId, ctx);

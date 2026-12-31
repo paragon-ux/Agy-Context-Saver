@@ -1706,19 +1706,19 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       continue;
     }
     const isSymlink = lst.isSymbolicLink();
+    const realTarget = realOrNull(resolved);
+    if (!realTarget) {
+      recordSkip(rawTarget, "not_found");
+      continue;
+    }
+    if (isProtectedPackSourcePath(realTarget, callerConvId)) {
+      throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${rawTarget}'.`);
+    }
+    if (isTargetUnderRoot(resolved) && !isContainedInDir(realTarget, effectiveRoot)) {
+      throw new Error(`Refusing symlink escaping workspace root: '${rawTarget}' -> '${realTarget}'.`);
+    }
     let st = lst;
     if (isSymlink) {
-      const realTarget = realOrNull(resolved);
-      if (!realTarget) {
-        recordSkip(rawTarget, "not_found");
-        continue;
-      }
-      if (isProtectedPackSourcePath(realTarget, callerConvId)) {
-        throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${rawTarget}'.`);
-      }
-      if (isTargetUnderRoot(resolved) && !isContainedInDir(realTarget, effectiveRoot)) {
-        throw new Error(`Refusing symlink escaping workspace root: '${rawTarget}' -> '${realTarget}'.`);
-      }
       try { st = fs.statSync(resolved); } catch {
         recordSkip(rawTarget, "not_found");
         continue;

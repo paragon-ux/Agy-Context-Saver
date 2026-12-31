@@ -27,6 +27,10 @@
     <pattern id="vpDotGrid" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="1" cy="1" r="0.85" fill="var(--grid-dot)"/>
     </pattern>
+    <filter id="vpGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
 
     <!-- Long smooth paths spanning from file cards -> pack engine -> PNG stack & factsheet -->
     <path id="vp-rail-in-1" d="M 376 147 C 396 147, 396 212, 412 212"/>
@@ -34,6 +38,8 @@
     <path id="vp-rail-in-3" d="M 376 279 C 396 279, 396 242, 412 242"/>
     <path id="vp-rail-out-1" d="M 500 214 C 516 214, 518 176, 536 176"/>
     <path id="vp-rail-out-2" d="M 500 242 C 516 242, 518 271, 536 271"/>
+    <path id="vp-flow-top" d="M 376 147 C 396 147, 396 212, 412 212 L 500 214 C 516 214, 518 176, 536 176"/>
+    <path id="vp-flow-bot" d="M 376 279 C 396 279, 396 242, 412 242 L 500 242 C 516 242, 518 271, 536 271"/>
   </defs>
   <style>
     :root {
@@ -123,28 +129,6 @@
     .kpi-sub { font-family: var(--font-mono); font-size: 10.5px; fill: var(--fg); }
     .kpi-meta { font-size: 10px; fill: var(--muted); }
     .foot { font-size: 10px; fill: var(--muted); text-anchor: middle; }
-
-    /* Calm, Frame-0-complete funnel animation (static readable benchmark bars) */
-    @keyframes vpRailFlow {
-      from { stroke-dashoffset: 32; }
-      to { stroke-dashoffset: 0; }
-    }
-    @keyframes vpPixelWave {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.35; }
-    }
-    .rail-anim { stroke-dasharray: 6 10; animation: vpRailFlow 2.2s linear infinite; }
-    .px-a { animation: vpPixelWave 2.4s ease-in-out 0.0s infinite; }
-    .px-b { animation: vpPixelWave 2.4s ease-in-out 0.5s infinite; }
-    .px-c { animation: vpPixelWave 2.4s ease-in-out 1.0s infinite; }
-    .px-d { animation: vpPixelWave 2.4s ease-in-out 1.5s infinite; }
-
-    @media (prefers-reduced-motion: reduce) {
-      .rail-anim, .px-a, .px-b, .px-c, .px-d {
-        animation: none !important;
-      }
-      .motion-orb { display: none !important; }
-    }
   </style>
 
   <!-- Self-contained adaptive canvas -->
@@ -356,7 +340,7 @@
     <text class="meter-unit" x="783" y="366">peak (-64.1%)</text>
   </g>
 
-  <!-- CENTER TRANSFORMATION PIPELINE (drawn above panels so traveling orbs glide cleanly across boundaries) -->
+  <!-- CENTER TRANSFORMATION PIPELINE (pure SMIL animations, calm & always live in <img>) -->
   <g id="vp-bridge">
     <!-- Base rails -->
     <use href="#vp-rail-in-1" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
@@ -365,38 +349,58 @@
     <use href="#vp-rail-out-1" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
     <use href="#vp-rail-out-2" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
 
-    <!-- Animated flow overlays -->
-    <use href="#vp-rail-in-1" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
-    <use href="#vp-rail-in-2" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
-    <use href="#vp-rail-in-3" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
-    <use href="#vp-rail-out-1" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.4" stroke-linecap="round"/>
-    <use href="#vp-rail-out-2" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.4" stroke-linecap="round"/>
-
-    <!-- Calm Funnel Signal Orbs -->
-    <g class="motion-orb">
-      <circle r="3.4" fill="var(--accent)"><animateMotion dur="2.8s" begin="0.0s" repeatCount="indefinite"><mpath href="#vp-rail-in-2"/></animateMotion></circle>
-      <circle r="3.6" fill="var(--purple)"><animateMotion dur="2.6s" begin="0.9s" repeatCount="indefinite"><mpath href="#vp-rail-out-1"/></animateMotion></circle>
-      <circle r="3.6" fill="var(--green)"><animateMotion dur="2.6s" begin="1.8s" repeatCount="indefinite"><mpath href="#vp-rail-out-2"/></animateMotion></circle>
-    </g>
+    <!-- Pure SMIL flowing dashed overlays -->
+    <path d="M 376 147 C 396 147, 396 212, 412 212" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 10">
+      <animate attributeName="stroke-dashoffset" from="32" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
+    <path d="M 376 227 C 394 227, 396 227, 412 227" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 10">
+      <animate attributeName="stroke-dashoffset" from="32" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
+    <path d="M 376 279 C 396 279, 396 242, 412 242" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 10">
+      <animate attributeName="stroke-dashoffset" from="32" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
+    <path d="M 500 214 C 516 214, 518 176, 536 176" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="6 10">
+      <animate attributeName="stroke-dashoffset" from="32" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
+    <path d="M 500 242 C 516 242, 518 271, 536 271" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="6 10">
+      <animate attributeName="stroke-dashoffset" from="32" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
 
     <!-- Renderer Pill -->
     <rect x="412" y="176" width="88" height="104" rx="10" fill="var(--card)" stroke="var(--purple)" stroke-width="1.6"/>
-    <!-- Animated 3x3 pixel-grid glyph icon -->
+    <!-- Pure SMIL 3x3 pixel-grid glyph icon -->
     <g transform="translate(445, 188)">
-      <rect class="px-a" x="0" y="0" width="5" height="5" rx="1" fill="var(--accent)"/>
-      <rect class="px-b" x="8" y="0" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect class="px-c" x="16" y="0" width="5" height="5" rx="1" fill="var(--accent)"/>
-      <rect class="px-b" x="0" y="8" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect class="px-d" x="8" y="8" width="5" height="5" rx="1" fill="var(--green)"/>
-      <rect class="px-a" x="16" y="8" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect class="px-c" x="0" y="16" width="5" height="5" rx="1" fill="var(--accent)"/>
-      <rect class="px-a" x="8" y="16" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect class="px-d" x="16" y="16" width="5" height="5" rx="1" fill="var(--green)"/>
+      <rect x="0" y="0" width="5" height="5" rx="1" fill="var(--accent)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="0.0s" repeatCount="indefinite"/></rect>
+      <rect x="8" y="0" width="5" height="5" rx="1" fill="var(--purple)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="0.45s" repeatCount="indefinite"/></rect>
+      <rect x="16" y="0" width="5" height="5" rx="1" fill="var(--accent)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="0.9s" repeatCount="indefinite"/></rect>
+      <rect x="0" y="8" width="5" height="5" rx="1" fill="var(--purple)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="0.45s" repeatCount="indefinite"/></rect>
+      <rect x="8" y="8" width="5" height="5" rx="1" fill="var(--green)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="1.35s" repeatCount="indefinite"/></rect>
+      <rect x="16" y="8" width="5" height="5" rx="1" fill="var(--purple)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="0.0s" repeatCount="indefinite"/></rect>
+      <rect x="0" y="16" width="5" height="5" rx="1" fill="var(--accent)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="0.9s" repeatCount="indefinite"/></rect>
+      <rect x="8" y="16" width="5" height="5" rx="1" fill="var(--purple)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="0.0s" repeatCount="indefinite"/></rect>
+      <rect x="16" y="16" width="5" height="5" rx="1" fill="var(--green)"><animate attributeName="opacity" values="1;0.3;1" dur="2.2s" begin="1.35s" repeatCount="indefinite"/></rect>
     </g>
     <text class="mono" x="456" y="226" font-size="10" font-weight="700" text-anchor="middle" style="fill:var(--purple)">agy-context</text>
     <text class="mono" x="456" y="240" font-size="11" font-weight="700" text-anchor="middle">pack</text>
     <text x="456" y="256" font-size="10" text-anchor="middle" style="fill:var(--muted)">Spleen 5x8</text>
     <text x="456" y="270" font-size="10" text-anchor="middle" style="fill:var(--muted)">Node zlib</text>
+
+    <!-- Calm Glowing Funnel Orbs (negative begin starts every orb in-motion at t=0, zero (0,0) ghost dot) -->
+    <circle r="4.2" fill="#38bdf8" filter="url(#vpGlow)">
+      <animateMotion dur="2.6s" begin="0s" repeatCount="indefinite"><mpath href="#vp-rail-in-1"/></animateMotion>
+    </circle>
+    <circle r="4.2" fill="#38bdf8" filter="url(#vpGlow)">
+      <animateMotion dur="2.6s" begin="-0.9s" repeatCount="indefinite"><mpath href="#vp-rail-in-2"/></animateMotion>
+    </circle>
+    <circle r="4.2" fill="#38bdf8" filter="url(#vpGlow)">
+      <animateMotion dur="2.6s" begin="-1.8s" repeatCount="indefinite"><mpath href="#vp-rail-in-3"/></animateMotion>
+    </circle>
+    <circle r="4.5" fill="#a78bfa" filter="url(#vpGlow)">
+      <animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite"><mpath href="#vp-rail-out-1"/></animateMotion>
+    </circle>
+    <circle r="4.5" fill="#34d399" filter="url(#vpGlow)">
+      <animateMotion dur="2.4s" begin="-1.4s" repeatCount="indefinite"><mpath href="#vp-rail-out-2"/></animateMotion>
+    </circle>
   </g>
 
   <!-- BOTTOM KPI STRIP: POOLED N=3 BENCHMARK ACROSS ALL 3 WORKLOADS -->
