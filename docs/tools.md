@@ -3,7 +3,7 @@
 `Agy-Context-Saver` ships two CLI and runtime surfaces through `bin/agy-context.mjs` (installed to `~/.gemini/antigravity/bin/agy-context`):
 
 - **ACS-Transcript (`agy-context transcript`, Sections 1 to 7):** Local transcript discovery, health checks, search, line-bounded step extraction, bounded `jq` analysis, Markdown exports, and optional parent-to-child access policies. For benchmarks and workflow guidance against native Antigravity JSONL logs, see [ACS-Transcript vs. Native Antigravity](transcript-cli.md).
-- **Core ACS (`agy-context` + `PreToolUse` hook + RTK `>= 1.1.0`, Workspace File Bounds below and Section 8):** The single global `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`), and lifecycle commands (`status`, `setup`, `uninstall`, `restore-backups`).
+- **Core ACS (`agy-context` + `PreToolUse` hook + RTK `>= 1.1.0`, Workspace File Bounds below and Section 8):** The single global `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`), Visual Context Pack (`agy-context pack` and `read_many_files` auto-pack; `AGY_PX_MODE=off` to opt out), and lifecycle commands (`status`, `setup`, `uninstall`, `restore-backups`).
 
 ![Agy-Context-Saver and RTK execution topology](assets/architecture-overview.svg)
 
@@ -16,7 +16,7 @@ Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace p
 | Target | Enforced Guardrail |
 | :--- | :--- |
 | **Workspace files (`<= 800L` & `<= 45 KiB`) & media** | Files `<= 800` lines and `<= 45 KiB`, safe multimodal media (`.png`, `.jpg`, `.webp`, `.pdf`, audio/video), and Antigravity special files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, customization rules/skills, Antigravity MCP files, permitted brain artifacts, own non-symlink `.system_generated/swarm/plan.json`, `swarm_view/`, `.gemini/config/`) need no line bounds. |
-| **Large workspace files (`> 800L` or `> 45 KiB`)** | Omitted bounds are denied; pass explicit `StartLine` and/or `EndLine` (`<= 800` lines, EOF-clamped via `1 MiB` newline scan, single-bound supported) to `read_file` / `view_file` (batch parallel `<= 800L` slices in one turn when full coverage is needed). `read_many_files` is denied. Ordinary files require line bounds when using `ByteOffset`. |
+| **Large workspace files (`> 800L` or `> 45 KiB`) & bulk reads** | Omitted bounds are denied; pass explicit `StartLine` and/or `EndLine` (`<= 800` lines, EOF-clamped via `1 MiB` newline scan, single-bound supported) to `read_file` / `view_file` (batch parallel `<= 800L` slices in one turn when full coverage is needed). For `>= 24 KiB` multi-file comprehension, use `agy-context pack <paths>` (or let `read_many_files` auto-pack on Tier-1 vision models; disable with `AGY_PX_MODE=off`), then load the emitted PNGs via `read_file` (`MediaResolution: "high"`); always read edited files as verbatim text before `edit_file`. Ordinary files require line bounds when using `ByteOffset`. |
 | **Spillovers & completed task logs** | Own non-symlink `.system_generated/steps/<step>/output.txt` spillovers and `COMPLETED` `tasks/<taskId>.log` files allow single-shot `read_file` with omitted bounds when `<= 800` lines and `<= 45 KiB` (no `ByteOffset`), bounded `read_file` slices spanning at most 800 lines on larger files, or single unchained `rtk read <path>` (`cat` and single unquoted forward-slash `head -n <N>` / `tail -n <N>` auto-rewrite via `rtk`; `--head-lines 800` / `--tail-lines 800` required above `45 KiB`; `RUNNING` task logs are always denied). Without RTK, use `read_file` or a single bounded `head -n 800` or `tail -n 800` command. |
 
 ---
@@ -223,7 +223,8 @@ Supports two mutually exclusive export modes:
 | :--- | :---: | :---: | :--- |
 | `[<id>]` / `--id` | `<uuid[,uuid...]>` | Active / auto | One or more conversation UUIDs (positional, comma-separated, or repeatable `--id`). |
 | `--parent` | `<uuid \| current>` | `(none)` | Export all child sessions belonging to `<uuid>`. |
-| `--sanitized` | `(none)` | Required for index | Explicit sanitization opt-in for agent-safe summary exports. Mutually exclusive with `--user-export`. |
+| `--sanitized` | `(none)` | Required for index | Explicit sanitization opt-in for agent-safe summary exports. Mutually exclusive with `--user-export` and `--visual`. |
+| `--visual` | `(none)` | `false` | Render a sanitized visual PNG timeline index (`page_NNN.png` + `factsheet.txt` + `manifest.json`) for multi-step session navigation, optionally starting before the latest compaction checkpoint (`--pre-compaction`) with `--model`, `--max-pages`, `--out-dir`, or `--force`. Mutually exclusive with `--sanitized` and `--user-export`. |
 | `--user-export` | `[dir]` | `~/.gemini/transcripts` | User-only readable Markdown export writing non-overwriting indexed `<convId>[-N].md` files (in chat, locked to `<profileHome>/.gemini/transcripts`, auto-created `0700` on first approved export; standalone custom dirs must already exist). Mutually exclusive with `--sanitized`, `--out`/`--output`, `--full`, and `--max-chars`. |
 | `--level` | `<1\|2\|3>` | `2` (`Context`) | Detail level for `--user-export` only (rejected on `--sanitized` and other subcommands): `1`=`Conversation`, `2`=`Context` (default), `3`=`Full`. Exact string `"1"`, `"2"`, or `"3"` only. |
 | `--include-thinking` | `(none)` | `false` | Include model `thinking` blocks in `--user-export` Markdown files across all detail levels (rejected on `--sanitized`). |
@@ -271,11 +272,12 @@ See [Lifecycle Governance](governance.md#parent-transcript-access-control) for f
 
 ---
 
-## 8. `agy-context status`, `setup`, `uninstall` & `restore-backups`
+## 8. `agy-context pack`, `status`, `setup`, `uninstall` & `restore-backups`
 
-Audits, synchronizes, removes, or restores validated non-clobbering backups for the plugin link, single global `PreToolUse` hook, CLI shims, RTK configuration, and stale MCP entries (reload Antigravity Desktop IDE or start a new session after `setup` or `uninstall` so hook registrations activate or clear from memory cleanly):
+Packs multi-file workspace code (or `git diff` via `--git` / `--diff <ref>`) into line-numbered `1568x720` Spleen `5x8` PNG pages plus a deterministic verbatim factsheet (`[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[UNICODE_VERBATIM]`, `[TOKENS]`) using Node's built-in `zlib`, and manages the plugin installation lifecycle:
 
 ```bash
+agy-context pack <path...> [--include <glob>] [--exclude <glob>] [--git|--diff <ref>] [--model <name>] [--max-pages <N>] [--out-dir <dir>] [--force] [--json]
 agy-context status [--json]
 agy-context setup [--check] [--allow-degraded]
 agy-context uninstall [--restore-backups]

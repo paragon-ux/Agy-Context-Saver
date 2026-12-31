@@ -6,9 +6,10 @@ Core ACS (`agy-context` + hook + RTK) protects active Google Antigravity session
 
 ## Measured savings and enforced ceilings
 
-- **Idle prompt & on-demand reference pages:** `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for `3,394 B` `rules/AGENTS.md` + skill metadata, `-40.0%` vs. `v2.1.x`) and **`-53.9%`** median lookup bytes vs. `v2.1.x` monolithic files across `10` pages (`<= 5 KiB` each).
+- **Visual Context Pack (`3` matched multi-file coding & audit workloads, `162 KB` to `245 KB` on `gemini-4-neon-high`):** **`-59.6%`** fresh non-cache input tokens (`115,159` vs. `285,083`), **`-53.1%`** average peak context (`35,193` vs. `74,963`; **`-63.6%`** on the 8-file `245 KB` trace), **`-33.9%`** combined input + cache, **`-35.0%`** estimated net billable tokens (`1 : 0.1 : 5`), and `33/33` rubric parity (trade-off: `+107.3%` output tokens and `2.13x` duration on short 2 to 5 turn tasks).
+- **Idle prompt & on-demand reference pages:** `0` MCP tool schemas (`+1,228` to `+1,257` measured Turn-1 input tokens for `3,392 B` `rules/AGENTS.md` + skill metadata, `-40.0%` vs. `v2.1.x`) and **`-53.9%`** median lookup bytes vs. `v2.1.x` monolithic files across `11` pages (`<= 5 KiB` each).
 - **RTK shell compression (`rtk 1.1.0` smoke fixtures, `364 B` to `1.2 KB` raw):** **`-60.4%`** (`git status`, `737 B -> 292 B`), **`-95.3%`** (`git pull`, `364 B -> 17 B`), **`-96.0%`** (`cargo test` pass, `998 B -> 40 B`), and **`-68.3%`** (`cargo test` fail, `1,177 B -> 373 B`, keeping panic diff and exit `101`); `rg` stays untouched.
-- **Deterministic ceilings:** Direct reads cap at `<= 800` lines / `<= 45 KiB` (`read_many_files` blocked); background waits use `0`-turn waits (ending turns until completion wakeup) plus exponential backoff.
+- **Deterministic ceilings:** Direct reads cap at `<= 800` lines / `<= 45 KiB` (`read_many_files` auto-packs `>= 24 KiB` workspace code on Tier-1 vision models or falls back to bounded reads); background waits use `0`-turn waits (ending turns until completion wakeup) plus exponential backoff.
 
 On short, clean 4-turn edits over small files, Core ACS's `+1,228`-token Turn-1 prompt cost does not pay back immediately (see Workload 1 in [Context savings and benchmarks](../context-savings.md)); it pays off on longer multi-turn sessions, noisy test/build suites, large files (`> 800` lines), and async waits.
 
@@ -18,9 +19,13 @@ On short, clean 4-turn edits over small files, Core ACS's `+1,228`-token Turn-1 
 
 Core ACS routes noisy test, build, lint, container, and git sync commands through [RTK](https://github.com/rtk-ai/rtk) (1.1.0 or newer). Inspection commands such as `rg`, `git diff`, and `ls`, along with piped commands, redirects, and machine-readable JSON or verbose reporter outputs, stay untouched so results remain lossless. Set `AGY_RTK_MODE=off` to bypass RTK rewriting while keeping all other Core ACS guardrails active. Non-daemon commands that omit a wait timeout default to a 10-second synchronous window (`AGY_MAX_WAIT_MS` overrides that ceiling) so short commands finish in one turn.
 
+### Visual Context Pack for bulk multi-file reads
+
+When a task needs holistic understanding across `>= 24 KiB` of workspace source code, `agy-context pack <paths>` (and automatic `PreToolUse` packing on `read_many_files`) renders full line-numbered source code into `1568x720` Spleen `5x8` PNG pages plus a code-tuned verbatim factsheet (`[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[UNICODE_VERBATIM]`, `[TOKENS]`) using Node's built-in `zlib` and a `5.4 KB` gzipped atlas. The agent loads the pages in one parallel native `read_file` turn (`MediaResolution: "high"`, zero MCP schemas, zero API proxy) and keeps targeted verbatim text `read_file` before `edit_file`. Set `AGY_PX_MODE=off` to disable `read_many_files` auto-packing while keeping explicit `agy-context pack`.
+
 ### Bounded file reads and workspace search
 
-Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace paths while staying blocked on internal `.system_generated/` and runtime state directories. Ordinary workspace files up to `800` lines and `45 KiB` (plus safe media files and Antigravity rules or skills) read in a single call. Larger files require explicit line ranges up to `800` lines, and `read_many_files` is denied so one call cannot dump multiple large files into context. Own step spillovers and `COMPLETED` task logs follow the same `800`-line / `45 KiB` read bounds, while `RUNNING` task logs stay blocked until the task finishes.
+Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace paths while staying blocked on internal `.system_generated/` and runtime state directories. Ordinary workspace files up to `800` lines and `45 KiB` (plus safe media files and Antigravity rules or skills) read in a single call. Larger files require explicit line ranges up to `800` lines, and `read_many_files` is intercepted so one call cannot dump raw multi-file payloads into context (workspace code packs `>= 24 KiB` auto-pack on Tier-1 vision models; otherwise it falls back to bounded text reads). Own step spillovers and `COMPLETED` task logs follow the same `800`-line / `45 KiB` read bounds, while `RUNNING` task logs stay blocked until the task finishes.
 
 ### Background-task and subagent timer pacing
 
@@ -32,7 +37,7 @@ When a background command or subagent is already running, Core ACS stops repeate
 
 ## How the agent loads guidance without prompt bloat
 
-Always-loaded `rules/AGENTS.md` carries only core execution bounds, batching discipline, and transcript routing cues. Deeper operational references live in the bundled `context-governance` skill as `10` topic pages under `skills/context-governance/references/` (`4` for Core ACS timers, RTK/lifecycle, file/config guards, and access policies; `6` for ACS-Transcript), verified by automated offline and live legibility checks so Antigravity opens only the page it needs.
+Always-loaded `rules/AGENTS.md` carries only core execution bounds, batching discipline, visual-pack routing, and transcript cues. Deeper operational references live in the bundled `context-governance` skill as `11` topic pages under `skills/context-governance/references/` (`5` for Core ACS timers, RTK/lifecycle, file/config guards, visual packing, and access policies; `6` for ACS-Transcript), verified by automated offline and live legibility checks so Antigravity opens only the page it needs.
 
 ## Safety boundaries and child access controls
 

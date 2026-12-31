@@ -14,9 +14,9 @@
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql"><img src="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql/badge.svg" alt="CodeQL"></a>
 </p>
 
-Long Google Antigravity sessions hit compaction early when four context leaks compound across turns: verbose build and test output, full-file dumps, status-polling doomloops, and raw log reads. **Agy-Context-Saver** plugs all four. In early results across 4 matched transcript workloads, it cut combined input and cache tokens by **81.9%** (48.8% less non-cache input, 84.2% fewer cache reads) and ran **1.59x faster** end-to-end. On a 214-step forensic audit, its tool phase finished **7.06x faster** before final report write (47 s vs. 332 s).
+Long Google Antigravity sessions hit compaction early when four context leaks compound across turns: verbose build and test output, full-file dumps, status-polling doomloops, and raw log reads. **Agy-Context-Saver** plugs all four with zero MCP servers and zero wire proxies. In matched multi-file coding and audit benchmarks (`162 KB` to `245 KB` across 5 to 8 files), Core ACS Visual Context Pack cut fresh non-cache input tokens by **59.6%** and average peak context occupancy by **53.1%** (up to **63.6%** smaller on 8-file reads) at **33/33** rubric accuracy. Across 4 matched transcript workloads, ACS-Transcript cut combined input and cache tokens by **81.9%** (48.8% less non-cache input, 84.2% fewer cache reads) and ran **1.59x faster** end-to-end; on a 214-step forensic audit, its tool phase finished **7.06x faster** before final report write (47 s vs. 332 s).
 
-One install ships two modules. **Core ACS** combines live-session guardrails with [RTK](https://github.com/rtk-ai/rtk). **ACS-Transcript** is a local transcript engine for log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context.
+One install ships two modules. **Core ACS** combines live-session guardrails, [RTK](https://github.com/rtk-ai/rtk), and pure-Node Visual Context Packing (`agy-context pack`). **ACS-Transcript** is a local transcript engine for log tracing, cross-surface search, token and compaction telemetry, post-compaction recall, visual timeline indexes (`export --visual`), and Markdown exports that stay out of model context.
 
 ## Quickstart
 
@@ -45,7 +45,7 @@ Other plugins' hooks, third-party MCP servers, and pre-existing user RTK binarie
 
 **What you type:** Nothing new. Chat and run builds or tests normally while Core ACS guards tool calls. Ask for prior work ("what command did I run before compaction?", "export this conversation as Markdown") and the model runs `agy-context transcript` automatically. You can also run the 6 standalone commands directly in a terminal (for example, `agy-context transcript list`), while 2 more handle in-session `jq` analysis and live child access governance.
 
-**What your agent sees:** Always-loaded `rules/AGENTS.md` (3.4 KB), 10 on-demand reference pages (4 Core ACS, 6 ACS-Transcript), and short hints on oversized reads or polling loops. For transcripts, it receives structured summaries with step/line pointers, masked exit-0 error detection, and token/compaction telemetry instead of raw JSONL.
+**What your agent sees:** Always-loaded `rules/AGENTS.md` (3.4 KB), 11 on-demand reference pages (5 Core ACS, 6 ACS-Transcript), and short hints on oversized reads or polling loops. For bulk code reads (`>= 24 KiB`), it packs source files into line-numbered PNG pages plus a verbatim factsheet (`agy-context pack`). For transcripts, it receives structured summaries with step/line pointers, masked exit-0 error detection, and token/compaction telemetry instead of raw JSONL.
 
 ## What you get over native Antigravity
 
@@ -56,7 +56,7 @@ Core ACS runs as an application-layer `PreToolUse` guardrail (not an OS security
 ![Default Antigravity session vs. Antigravity with Agy-Context-Saver](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/default-vs-context-saver.svg)
 
 - Core ACS routes noisy test runners, linters, package installs, `cargo`, `go`, `docker`, `kubectl`, and `git status/push/pull/fetch` through RTK (>= 1.1.0), cutting small local `git` and `cargo test` smoke fixtures by 60% to 96%. Precision inspection tools (`rg`, `grep`, `find`, `ls`, `wc`, `diff`, `git diff/show/log`), pipes, and machine-readable flags (`--json`, `--porcelain`) pass through untouched. Set `AGY_RTK_MODE=off` to bypass RTK while keeping other guards active.
-- Ordinary workspace files up to 800 lines and 45 KiB open in a single read. Larger files require explicit slices of up to 800 lines (and `read_many_files` is blocked) so one full-file dump cannot flood the session.
+- Ordinary workspace files up to 800 lines and 45 KiB open in a single read. Larger files require explicit slices of up to 800 lines. For bulk multi-file comprehension (`>= 24 KiB`), `agy-context pack <paths>` (and automatic `read_many_files` packing on Tier-1 vision models; disable with `AGY_PX_MODE=off`) renders full line-numbered source code into `1568x720` Spleen 5x8 PNG pages plus a deterministic verbatim factsheet (`[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[UNICODE_VERBATIM]`, `[TOKENS]`) using Node's built-in `zlib` and a 5.4 KB gzipped atlas. Unlike AST skeletons, every function body and helper stays on the page, while edits still use targeted text `read_file` before `edit_file`. No MCP server or API proxy is used.
 - Repeated polls of a running background task hit an exponential backoff floor (0s, 30s, 75s, 188s, 469s, capped at 600s), keeping agents waiting for completion notices instead of spinning in polling loops. Direct subagents allow one initial expected-completion timer (>= 30s) bound to a strict subagent UUID, after which repeat stall watchdogs step at 180s, 450s, and 600s. Reading raw `RUNNING` task logs stays blocked, and five cumulative premature denials trigger confirmation.
 - Protected edits stop accidental modifications to hook files, state files, `hooks.json`, and Antigravity conversation databases. Edits under `benchmarks/` or `scoring/` prompt for confirmation unless `AGY_DISABLE_BENCHMARK_GUARD=1` is set. When JSONL logs lack a host-internal detail (HTTP 429s, rewritten args, or pre-fork rows), unrestricted top-level sessions can run read-only SQLite diagnostics (`mode=ro`); Core ACS denies mutations, bulk copies, and non-read-only opens.
 - Parent sessions can inspect child cohorts (`agy-context transcript health --parent`, reporting child status, errors, and token summaries) and restrict which transcripts child subagents and `/swarm` workers may read using `agy-context transcript access` (`open`, `allowlist`, `self-only`, or `deny`) or a first-line directive in the child's prompt.
@@ -66,6 +66,22 @@ Core ACS runs as an application-layer `PreToolUse` guardrail (not an OS security
 On a ~1.4 MB (18,765-line) Antigravity log pair with the same reasoning model, ACS-Transcript ran the forensic tool phase **7.06x faster** (47 s vs. 332 s before final report write; N=1 final run, prior N=3 median 78 s / 4.26x). It finished in **85% fewer turns** (6 tool turns / 7 total vs. 47), delivered **65% less output** (131.3 KB vs. 372.9 KB), and triggered **0 vs. 25 stdout spillovers** above Antigravity's ~10 KB inline cutoff.
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
+
+### Matched Core ACS Visual Pack benchmark (multi-file coding & audits)
+
+We ran 3 matched multi-file workloads (`162 KB` to `245 KB`, 5 to 8 real files each) in alternating order on `gemini-4-neon-high` (3 ACS vs. 3 plugin-isolated native runs, `N=1` per pair, headless). None of the prompts mentioned `agy-context pack`; the ACS arm selected `agy-context pack` spontaneously on 3 of 3 workloads (including reading the edited target file as text alongside packed PNGs for the 4 context files in the feature-edit task). Both arms scored **33/33** across automated functional and exact-value rubric checks:
+
+| Metric | Native Antigravity | Core ACS Visual Pack | Delta |
+| :--- | ---: | ---: | :--- |
+| Non-cache fresh input tokens | `285,083` | `115,159` | **`-59.6%`** (`2.48x` fewer, `3/3`) |
+| Average peak context occupancy | `74,963` | `35,193` | **`-53.1%`** (`2.13x` smaller; `-63.6%` on 8-file read) |
+| Combined input + cache tokens | `531,420` | `351,327` | **`-33.9%`** (`3/3`) |
+| Output tokens (total / thinking) | `8,806` / `6,026` | `18,251` / `13,195` | `+107.3%` / `+119.0%` |
+| Est. net billable tokens (`1 : 0.1 : 5`) | `353,747` eq | `230,031` eq | **`-35.0%`** (`-25.1%` at `1 : 0.1 : 8`) |
+| Automated rubric score | `33 / 33` | `33 / 33` | Parity (`100%`) |
+| End-to-end duration (short 2 to 5 turn tasks) | `74.2 s` | `158.3 s` | `2.13x` slower |
+
+Honest trade-off: decoding dense `5x8` pixels adds one packing turn and roughly doubles thinking tokens and wall-clock time on short 2 to 5 turn tasks. Even on those short runs, cutting fresh input by `59.6%` yields an estimated `35.0%` net cost drop (at `1 : 0.1 : 5`), and keeping peak context `2.1x` to `2.8x` smaller delays compaction and compounds cache savings across longer coding sessions. Supported Tier-1 vision profiles cover Gemini 4, Gemini Helium, Gemini 3.6 to 3.8 Flash, Claude Opus 5.6 (spaced), and Claude Fable 5; weaker vision models stay on plain text unless `--force` is passed.
 
 ### Matched transcript benchmark (provider tokens & prompt cache)
 
@@ -87,7 +103,7 @@ Early results (`N=1` per workload pair, headless): discounted cache reads mean A
 - **Turn batching compounds token savings:** Every model turn re-sends the growing prefix from cache, so cumulative cache reads scale with `turns x total accumulated prefix`. Batching structured lookups (`4.31` vs. `1.41` tools/turn) cuts tool turns to `0.28x` while capping inline responses at `<= 9.2 KB` (preventing all `54` spillovers) halves total accumulated input (`0.51x`). Multiplying those two gains (`~0.28 x ~0.51 ≈ 0.15`) drives the measured `-84.2%` cache-read drop.
 - **Same reasoning depth, less parsing chatter:** Model thinking tokens stayed flat (`79.5k` vs. `82.2k`, `-3.3%`). The `-27.1%` total output drop came from **non-thinking output** falling `-54.1%`: native spent `88` extra tool turns writing ad-hoc Python and shell parsers for raw JSONL and SQLite logs, while ACS issued short batched `agy-context transcript` calls.
 - **Fewer model round-trips drive speed:** Model round-trips, not shell speed, dominate wall clock. On the 214-step forensic audit, ACS-Transcript ran `31` structured calls locally in `7 s` across `6` tool turns (`7` total turns; `40 s` think + host gaps = `47 s` before final report write), eliminating `40` model round-trips.
-- **Fixed prompt footprint:** Registers `0` MCP tool schemas (`+1,228` measured Turn-1 input tokens for always-loaded `rules/AGENTS.md` + skill metadata). Short, clean 4-turn edits over small files do not pay back that upfront cost immediately; Core ACS targets multi-turn sessions, noisy test/build suites, large files, and async waits.
+- **Fixed prompt footprint:** Registers `0` MCP tool schemas (`+1,228` to `+1,257` measured Turn-1 input tokens for always-loaded `rules/AGENTS.md` + skill metadata). Short, clean 4-turn edits over small files do not pay back that upfront cost immediately; Core ACS targets multi-turn sessions, noisy test/build suites, large files, and async waits.
 
 Full tables and methodology: [Why the benchmark numbers move together](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/#why-the-benchmark-numbers-move-together).
 
