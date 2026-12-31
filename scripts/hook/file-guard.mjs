@@ -454,37 +454,43 @@ export async function handleInspectionTool(ctx) {
   // When >=24 KiB of safe workspace code is requested on a Tier-1 vision model, auto-pack into
   // dense Spleen 5x8 PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off disables).
   if (toolName === "read_many_files") {
-    if (process.env.AGY_PX_MODE !== "off" && allCandidates.length >= 2) {
+    if (process.env.AGY_PX_MODE !== "off" && allCandidates.length >= 2 && allCandidates.length <= 64) {
       try {
-        const pxEligible = [];
-        let totalRawBytes = 0;
-        let canAutoPack = true;
-        for (const cand of allCandidates) {
-          if (safeHarborCandidates.has(cand) || isAntigravitySpecialFile(cand, cwd) || SAFE_MULTIMODAL_MEDIA_RE.test(cand)) {
-            canAutoPack = false;
-            break;
+        const px = await import("../../lib/px-core.mjs");
+        const profile = px.resolvePxModelProfile(ctx?.modelName || "");
+        if (profile.supported) {
+          const pxEligible = [];
+          let totalRawBytes = 0;
+          let canAutoPack = true;
+          for (const cand of allCandidates) {
+            if (safeHarborCandidates.has(cand) || isAntigravitySpecialFile(cand, cwd) || SAFE_MULTIMODAL_MEDIA_RE.test(cand)) {
+              canAutoPack = false;
+              break;
+            }
+            const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(cand)), cwd);
+            if (!resolved || isProtectedInternalStatePath(resolved, cwd) || isNativeConversationDbPath(resolved, cwd, ctx)) {
+              canAutoPack = false;
+              break;
+            }
+            const opened = openRegularFile(resolved, { followSymlinks: true });
+            if (!opened) { canAutoPack = false; break; }
+            try {
+              const rawBuf = readBoundedFile(opened, px.PX_MAX_FILE_BYTES);
+              if (totalRawBytes + rawBuf.length > px.PX_MAX_TOTAL_SOURCE_BYTES) {
+                canAutoPack = false;
+                break;
+              }
+              totalRawBytes += rawBuf.length;
+              // Copy tightly when readBoundedFile returns a slice backed by a larger slab buffer
+              const ownedBuf = rawBuf.buffer.byteLength > rawBuf.byteLength * 2 ? Buffer.from(rawBuf) : rawBuf;
+              const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
+              const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
+              pxEligible.push({ label, buf: ownedBuf });
+            } finally {
+              fs.closeSync(opened.fd);
+            }
           }
-          const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(cand)), cwd);
-          if (!resolved || isProtectedInternalStatePath(resolved, cwd) || isNativeConversationDbPath(resolved, cwd, ctx)) {
-            canAutoPack = false;
-            break;
-          }
-          const opened = openRegularFile(resolved, { followSymlinks: true });
-          if (!opened) { canAutoPack = false; break; }
-          try {
-            const buf = readBoundedFile(opened, 1024 * 1024);
-            totalRawBytes += buf.length;
-            const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
-            const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
-            pxEligible.push({ label, buf });
-          } finally {
-            fs.closeSync(opened.fd);
-          }
-        }
-        if (canAutoPack && totalRawBytes >= 24 * 1024) {
-          const px = await import("../../lib/px-core.mjs");
-          const profile = px.resolvePxModelProfile(ctx?.modelName || "");
-          if (profile.supported) {
+          if (canAutoPack && totalRawBytes >= px.PX_MIN_PACK_BYTES) {
             const atlas = px.loadSpleenAtlas();
             const entries = [];
             const skipped = [];
@@ -502,10 +508,11 @@ export async function handleInspectionTool(ctx) {
                 const matched = bDirs.find((b) => fs.existsSync(path.join(b, convId))) || bDirs[0];
                 if (matched) outBaseDir = path.join(matched, convId, "scratch", "px");
               }
-              if (!outBaseDir) outBaseDir = path.join(os.tmpdir(), "agy-context-px");
+              if (!outBaseDir) outBaseDir = path.join(getProfileHomeDir(), ".gemini", "cache", "agy-context-px");
               const packed = px.packEntriesToVisual(entries, {
                 model: ctx?.modelName || "",
                 outBaseDir,
+                prune: true,
                 skipped
               });
               if (packed.applied) {

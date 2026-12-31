@@ -6,7 +6,7 @@ Pack dense multi-file source code or pre-compaction transcripts into WYSIWYG `15
 
 - **Use `agy-context pack`** when ingesting `>= 24 KiB` of dense multi-file code (`>= 3` files or a large unfamiliar module) for **comprehension, architecture tracing, review, or finding existing helpers**.
 - **Use plain text `read_file`** for small files (`< 24 KiB` total), exact regex/boundary inspection, and **always before `edit_file`** (indentation, quotes, and single-pixel pairs such as `0`/`8` are not byte-safe off pixels alone).
-- **Use `agy-context transcript export --visual`** for broad post-compaction recovery or fresh-session visual handoffs (`--pre-compaction` auto-slices up to the latest `CHECKPOINT`). Every rendered page keeps `[Step N]` headers so you can fetch any exact command, diff, or error via `agy-context transcript step <N>`.
+- **Use `agy-context transcript export --visual`** to pack a **sanitized visual timeline index** for broad post-compaction orientation or cross-session handoffs (`--pre-compaction` finds the latest `CHECKPOINT` before applying `--limit`). Raw tool payloads and secrets stay excluded for transcript isolation; every rendered row keeps `[Step N]` headers so you can fetch full step payloads via `agy-context transcript step <N>`.
 
 ## Commands
 

@@ -303,8 +303,8 @@ const SUBCOMMAND_HELP = {
     usage: "agy-context transcript export [<id>] (--sanitized | --visual | --user-export [dir])",
     body: [
       "  --sanitized            Required for index export: redact tool payload bodies and secrets",
-      "  --visual               Render sanitized transcript into dense 1568x720 PNGs + factsheet",
-      "  --pre-compaction       With --visual, pack steps up to latest CHECKPOINT compaction step",
+      "  --visual               Render sanitized step index into dense 1568x720 PNGs + factsheet",
+      "  --pre-compaction       With --visual, slice up to latest CHECKPOINT before applying --limit",
       "  --model <id>           Model profile for --visual (default: gemini-4; claude-opus-5-6)",
       "  --max-pages <N>        Page ceiling for --visual (default: 16, max: 32)",
       "  --out-dir <dir>        Safe output base dir for --visual (default: own scratch/px/)",
@@ -1249,24 +1249,21 @@ const TRANSCRIPT_HANDLERS = {
       pendingErrorGrantContext = null;
       const res = await exportSanitizedTranscript({
         conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, sanitized: true,
-        startStep, endStep, limit: parsedLimit ?? 500,
+        startStep, endStep, preCompaction: Boolean(opts["pre-compaction"]), limit: parsedLimit ?? 500,
         maxOutputChars: MAX_DEEP_OUTPUT_CHARS, allowDeep: true, outputFormat: "both", allowExternalPaths: false
       });
       if (res.isError) emitError(res.text || res.error, asJson, res.candidates ? { candidates: res.candidates } : {});
       const sessions = Array.isArray(res.sessions) ? res.sessions : [];
       const entries = [];
+      const notices = [];
       let compactionCutoff = null;
       for (const s of sessions) {
-        let rows = Array.isArray(s.rows) ? s.rows : [];
-        if (opts["pre-compaction"] && endStep === undefined) {
-          let lastCpIdx = -1;
-          for (let i = rows.length - 1; i >= 0; i--) {
-            if (rows[i]?.role === "CHECKPOINT" || rows[i]?.type === "CHECKPOINT" || rows[i]?.compactionKind) { lastCpIdx = i; break; }
-          }
-          if (lastCpIdx >= 0) {
-            compactionCutoff = rows[lastCpIdx].step;
-            rows = rows.slice(0, lastCpIdx + 1);
-          }
+        const rows = Array.isArray(s.rows) ? s.rows : [];
+        if (s.preCompactionCutoff !== undefined) compactionCutoff = s.preCompactionCutoff;
+        if (s.truncatedSteps && s.matchingSteps > rows.length) {
+          const firstShown = rows[0]?.step;
+          const lastShown = rows[rows.length - 1]?.step;
+          notices.push(`Session ${s.convId}: showed ${rows.length} of ${s.matchingSteps} matching steps (${firstShown}..${lastShown}); pass --start/--end to inspect omitted ranges.`);
         }
         const bodyLines = rows.map((r) => {
           const role = r.role || r.type || "STEP";
@@ -1282,26 +1279,30 @@ const TRANSCRIPT_HANDLERS = {
           const lastS = rows[rows.length - 1].step;
           entries.push({
             label: `transcript:${s.convId}`,
-            header: `=== Transcript ${s.convId} (Steps ${firstS}..${lastS}, ${rows.length} rows${compactionCutoff !== null ? `, pre-compaction <= ${compactionCutoff}` : ""}) ===`,
+            header: `=== Sanitized Transcript Index ${s.convId} (Steps ${firstS}..${lastS}, ${rows.length}/${s.matchingSteps} rows${s.preCompactionCutoff !== undefined ? `, pre-compaction <= ${s.preCompactionCutoff}` : ""}) ===`,
             content: bodyLines.join("\n")
           });
         }
       }
+      if (opts["pre-compaction"] && compactionCutoff === null && endStep === undefined) {
+        notices.push("No CHECKPOINT compaction step found in selected transcript; packed full sanitized step index.");
+      }
       if (entries.length === 0) {
         emitError("No transcript steps matched the requested selection for '--visual' export.", asJson);
       }
-      const outBaseDir = resolveVisualOutBaseDir(opts["out-dir"]);
+      const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
       const packed = packEntriesToVisual(entries, {
         model: opts.model || "",
         maxPages,
         outBaseDir,
+        prune: isManaged,
         lineNumbers: false,
         minBytes: opts.force ? 0 : 12 * 1024,
         force: Boolean(opts.force)
       });
       if (!packed.applied) {
         if (asJson) {
-          console.log(JSON.stringify({ applied: false, reason: packed.reason, detail: packed.detail, fallbackText: res.text.slice(0, INLINE_SAFE_CHARS) }));
+          console.log(JSON.stringify({ applied: false, reason: packed.reason, detail: packed.detail, preCompactionCutoff: compactionCutoff, notices, fallbackText: res.text.slice(0, INLINE_SAFE_CHARS) }));
         } else {
           console.log(`[Visual Pack Skipped: ${packed.reason}] ${packed.detail}\n\n${res.text.slice(0, INLINE_SAFE_CHARS - 240)}`);
         }
@@ -1311,6 +1312,7 @@ const TRANSCRIPT_HANDLERS = {
         console.log(JSON.stringify({
           applied: true,
           preCompactionCutoff: compactionCutoff,
+          notices,
           outDir: packed.outDir,
           pagePaths: packed.pagePaths,
           factsheetPath: packed.factsheetPath,
@@ -1319,7 +1321,7 @@ const TRANSCRIPT_HANDLERS = {
           factsheet: packed.factsheet.text
         }, null, 2));
       } else {
-        console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "transcript" }));
+        console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "transcript", notices }));
       }
       return;
     }
@@ -1410,32 +1412,44 @@ function parseLifecycleCmd(cmdLabel, rest, booleans = []) {
 
 const PACK_SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", "target", "site", ".cache", ".system_generated", "scratch", "wt"]);
 
-function globToRegExp(pattern) {
-  const norm = String(pattern || "").replace(/\\/g, "/").replace(/^\.\//, "");
-  let re = "^";
-  for (let i = 0; i < norm.length; i++) {
-    const ch = norm[i];
-    if (ch === "*" && norm[i + 1] === "*") {
-      if (norm[i + 2] === "/") { re += "(?:.*/)?"; i += 2; }
-      else { re += ".*"; i += 1; }
-    } else if (ch === "*") {
-      re += "[^/]*";
-    } else if (ch === "?") {
-      re += "[^/]";
-    } else if (".+^${}()|[]\\".includes(ch)) {
-      re += "\\" + ch;
-    } else {
-      re += ch;
-    }
+/** RegExp-free linear-time glob matcher supporting '*', '**', and '?' (zero regex injection / ReDoS). */
+function matchSimpleGlobSegment(pat, str) {
+  let p = 0, s = 0, star = -1, match = 0;
+  while (s < str.length) {
+    if (p < pat.length && (pat[p] === "?" || pat[p] === str[s])) { p++; s++; }
+    else if (p < pat.length && pat[p] === "*") { star = p++; match = s; }
+    else if (star !== -1) { p = star + 1; s = ++match; }
+    else return false;
   }
-  return new RegExp(re + "$", process.platform === "win32" ? "i" : "");
+  while (p < pat.length && pat[p] === "*") p++;
+  return p === pat.length;
+}
+
+function matchPathSegmentsGlob(patSegs, pathSegs) {
+  const memo = new Map();
+  const dp = (pi, si) => {
+    const key = (pi << 10) | si;
+    if (memo.has(key)) return memo.get(key);
+    let ok = false;
+    if (pi === patSegs.length) ok = si === pathSegs.length;
+    else if (patSegs[pi] === "**") {
+      ok = dp(pi + 1, si) || (si < pathSegs.length && dp(pi, si + 1));
+    } else if (si < pathSegs.length && matchSimpleGlobSegment(patSegs[pi], pathSegs[si])) {
+      ok = dp(pi + 1, si + 1);
+    }
+    memo.set(key, ok);
+    return ok;
+  };
+  return dp(0, 0);
 }
 
 function matchPackGlob(pattern, relPath) {
-  const normPath = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
-  const normPat = String(pattern || "").replace(/\\/g, "/");
-  const target = normPat.includes("/") ? normPath : path.posix.basename(normPath);
-  return globToRegExp(normPat).test(target);
+  const fold = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+  const normPath = fold(relPath.replace(/\\/g, "/").replace(/^\.\//, ""));
+  const normPat = fold(String(pattern || "").replace(/\\/g, "/").replace(/^\.\//, ""));
+  if (!normPat) return false;
+  if (!normPat.includes("/")) return matchSimpleGlobSegment(normPat, path.posix.basename(normPath));
+  return matchPathSegmentsGlob(normPat.split("/"), normPath.split("/"));
 }
 
 function isProtectedPackSourcePath(absPath, callerConvId) {
@@ -1490,14 +1504,14 @@ function resolveVisualOutBaseDir(explicitOutDir) {
         throw new Error(`Refusing '--out-dir' inside Antigravity brain directory outside own scratch/: '${canon}'.`);
       }
     }
-    return canon;
+    return { outBaseDir: canon, isManaged: false };
   }
   if (callerId && STRICT_UUID_RE.test(callerId)) {
     const bDirs = getBrainDirs();
     const matched = bDirs.find((b) => fs.existsSync(path.join(b, callerId))) || bDirs[0];
-    if (matched) return path.join(matched, callerId, "scratch", "px");
+    if (matched) return { outBaseDir: path.join(matched, callerId, "scratch", "px"), isManaged: true };
   }
-  return path.join(os.tmpdir(), "agy-context-px");
+  return { outBaseDir: path.join(getProfileHomeDir(), ".gemini", "cache", "agy-context-px"), isManaged: true };
 }
 
 function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null } = {}) {
@@ -1585,19 +1599,48 @@ function handlePackCommand(rest) {
   if (opts.git || opts.diff !== undefined) {
     const ref = opts.diff !== undefined ? String(opts.diff).trim() : "HEAD";
     if (!ref || ref.startsWith("-")) throw new Error(`Invalid git diff ref '${ref}'.`);
-    const diffOut = execFileSync("git", ["-c", "core.safecrlf=false", "diff", ref], {
-      cwd: process.cwd(), encoding: "utf8", maxBuffer: PX_MAX_TOTAL_SOURCE_BYTES
+    const includes = opts.include || [];
+    const excludes = opts.exclude || [];
+    const changedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref], {
+      cwd: process.cwd(), encoding: "utf8", maxBuffer: 512 * 1024
     });
-    if (diffOut.trim()) {
-      entries.push({ label: `git-diff:${ref}`, content: diffOut });
-      totalBytes += Buffer.byteLength(diffOut, "utf8");
+    const changedPaths = changedRaw.split("\0").map((s) => s.trim()).filter(Boolean);
+    const safeDiffPaths = [];
+    for (const rel of changedPaths) {
+      const abs = path.resolve(process.cwd(), rel);
+      const label = rel.replace(/\\/g, "/");
+      if (isProtectedPackSourcePath(abs, callerConvId)) {
+        skipped.push({ label, reason: "protected" });
+        continue;
+      }
+      if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) continue;
+      if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) continue;
+      safeDiffPaths.push(rel);
+    }
+    if (safeDiffPaths.length > 0) {
+      const diffOut = execFileSync("git", ["-c", "core.safecrlf=false", "diff", ref, "--", ...safeDiffPaths], {
+        cwd: process.cwd(), encoding: "utf8", maxBuffer: PX_MAX_TOTAL_SOURCE_BYTES
+      });
+      if (diffOut.trim()) {
+        entries.push({ label: `git-diff:${ref}`, content: diffOut });
+        totalBytes += Buffer.byteLength(diffOut, "utf8");
+      }
     }
     if (opts.git) {
-      const untrackedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "ls-files", "--others", "--exclude-standard"], {
+      const untrackedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "ls-files", "--others", "--exclude-standard", "-z"], {
         cwd: process.cwd(), encoding: "utf8", maxBuffer: 512 * 1024
       });
-      const untracked = untrackedRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      const collected = collectPackFiles(untracked, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId });
+      const untracked = untrackedRaw.split("\0").map((s) => s.trim()).filter(Boolean);
+      const safeUntracked = [];
+      for (const rel of untracked) {
+        const abs = path.resolve(process.cwd(), rel);
+        if (isProtectedPackSourcePath(abs, callerConvId)) {
+          skipped.push({ label: rel.replace(/\\/g, "/"), reason: "protected" });
+          continue;
+        }
+        safeUntracked.push(rel);
+      }
+      const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId });
       skipped.push(...collected.skipped);
       for (const f of collected.files) {
         if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
@@ -1642,11 +1685,12 @@ function handlePackCommand(rest) {
     emitError(`No eligible source files to pack${skipped.length ? ` (skipped ${skipped.length}: ${skipped.slice(0, 5).map((s) => `${s.label}=${s.reason}`).join(", ")})` : ""}.`, asJson);
   }
 
-  const outBaseDir = resolveVisualOutBaseDir(opts["out-dir"]);
+  const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
   const packed = packEntriesToVisual(entries, {
     model: opts.model || "",
     maxPages,
     outBaseDir,
+    prune: isManaged,
     lineNumbers: !opts["no-line-numbers"],
     force: Boolean(opts.force),
     skipped

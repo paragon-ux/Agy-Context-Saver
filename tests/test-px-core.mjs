@@ -130,10 +130,12 @@ try {
   assert.ok(summary.includes("REMOTE_CI_BUCKET_TTL_MS = 15 * 60 * 1000"));
   assert.ok(summary.includes("MediaResolution: \"high\""));
 
-  // 8. Unicode spillover preserves non-ASCII lines verbatim into factsheet
-  const uniSample = "const GREETING = 'hello';\n// 日本語コメント: 保持テスト\n" + "const filler = 123456;\n".repeat(1200);
+  // 8. Unicode spillover preserves non-ASCII, combining marks, and zero-width chars verbatim
+  const uniSample = "const GREETING = 'hello';\n// 日本語コメント: 保持テスト\nconst cafe\u0301 = 'accent';\nconst zw\u200Bvar = 1;\n" + "const filler = 123456;\n".repeat(1200);
   const uniRender = renderTextToPngPages(uniSample, { model: "gemini-4-neon" });
   assert.ok(uniRender.unicodeSpillover.some((l) => l.includes("日本語コメント")), "Unicode line should spill into factsheet");
+  assert.ok(uniRender.unicodeSpillover.some((l) => l.includes("cafe\u0301")), "Combining mark line must spill verbatim");
+  assert.ok(uniRender.unicodeSpillover.some((l) => l.includes("zw\u200Bvar")), "Zero-width char line must spill verbatim");
 
   // 9. Claude spaced profile increases row height (+2px -> fewer rows per page)
   const spaced = packEntriesToVisual(realEntries, { model: "claude-opus-5-6" });
@@ -280,6 +282,82 @@ try {
     toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual --user-export" } }
   });
   assert.equal(conflictVisualHook.decision, "deny", "shell-guard must deny conflicting --visual --user-export");
+
+  // 13. Greptile/CodeQL regressions: preserve unrelated pack-backup dir, reject symlinked outBaseDir, >500 post-checkpoint steps
+  const userOut = path.join(tmpRoot, "user-out-preserve");
+  const unrelatedDir = path.join(userOut, "pack-backup");
+  fs.mkdirSync(unrelatedDir, { recursive: true });
+  fs.writeFileSync(path.join(unrelatedDir, "keep.txt"), "important");
+  const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  fs.utimesSync(unrelatedDir, oldTime, oldTime);
+  execFileSync(process.execPath, [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "--out-dir", userOut, "--include", "**/*.mjs"], { cwd: rootDir, encoding: "utf8", env: isoEnv });
+  assert.equal(fs.existsSync(path.join(unrelatedDir, "keep.txt")), true, "Unrelated pack-backup dir in --out-dir must never be deleted");
+
+  if (process.platform !== "win32") {
+    const symTarget = path.join(tmpRoot, "sym-real");
+    const symOut = path.join(tmpRoot, "sym-out");
+    fs.mkdirSync(symTarget, { recursive: true });
+    fs.symlinkSync(symTarget, symOut);
+    assert.throws(
+      () => packEntriesToVisual(realEntries, { model: "gemini-4-neon", outBaseDir: symOut }),
+      /symlink/i,
+      "Symlinked outBaseDir must be refused"
+    );
+  }
+
+  // >500 post-checkpoint steps: --pre-compaction must still locate checkpoint before limit slicing
+  const bigConv = "66666666-6666-4666-8666-666666666666";
+  const bigLogDir = path.join(isoBrain, bigConv, ".system_generated", "logs");
+  fs.mkdirSync(bigLogDir, { recursive: true });
+  const bigRecs = [
+    { step_index: 0, type: "USER_INPUT", status: "DONE", content: "Start long pre-compaction session" },
+    ...Array.from({ length: 130 }, (_, idx) => ({
+      step_index: idx + 1, type: "GENERIC", status: "DONE",
+      content: `Early pre-compaction record ${idx + 1} with marker PRE_COMPACT_OK_${idx}`
+    })),
+    { step_index: 131, type: "CHECKPOINT", status: "DONE", content: "Compaction boundary at 131" },
+    ...Array.from({ length: 520 }, (_, idx) => ({
+      step_index: 132 + idx, type: "GENERIC", status: "DONE",
+      content: `Post-compaction step ${132 + idx} must NOT hide checkpoint 131`
+    }))
+  ];
+  const bigJsonl = bigRecs.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  fs.writeFileSync(path.join(bigLogDir, "transcript.jsonl"), bigJsonl);
+  fs.writeFileSync(path.join(bigLogDir, "transcript_full.jsonl"), bigJsonl);
+  const bigVis = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "transcript", "export", bigConv, "--visual", "--pre-compaction", "--force", "--json"],
+    { encoding: "utf8", env: { ...isoEnv, ANTIGRAVITY_CONVERSATION_ID: bigConv } }
+  ));
+  assert.equal(bigVis.applied, true);
+  assert.equal(bigVis.preCompactionCutoff, 131, "--pre-compaction must find checkpoint 131 even with 520 post-checkpoint steps");
+
+  // --git must filter out tracked protected paths and honor --exclude globs
+  const gitTmp = path.join(tmpRoot, "git-filter-repo");
+  fs.mkdirSync(path.join(gitTmp, ".system_generated", "logs"), { recursive: true });
+  fs.mkdirSync(path.join(gitTmp, "src"), { recursive: true });
+  const gitCfg = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.safecrlf=false"];
+  execFileSync("git", ["init", "-q"], { cwd: gitTmp });
+  fs.writeFileSync(path.join(gitTmp, "src", "keep.js"), "export const KEEP_TOKEN = 1;\n");
+  fs.writeFileSync(path.join(gitTmp, "src", "skip.test.js"), "export const SKIP_TOKEN = 1;\n");
+  fs.writeFileSync(path.join(gitTmp, ".system_generated", "logs", "transcript.jsonl"), "{\"secret\":\"v1\"}\n");
+  execFileSync("git", [...gitCfg, "add", "-A"], { cwd: gitTmp });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "init"], { cwd: gitTmp });
+  fs.writeFileSync(path.join(gitTmp, "src", "keep.js"), "export const KEEP_TOKEN = 2;\n" + "// line\n".repeat(400));
+  fs.writeFileSync(path.join(gitTmp, "src", "extra.js"), "export const EXTRA_LIMIT = 9000;\n");
+  fs.writeFileSync(path.join(gitTmp, "src", "skip.test.js"), "export const SKIP_TOKEN = 9999;\n");
+  fs.writeFileSync(path.join(gitTmp, ".system_generated", "logs", "transcript.jsonl"), "{\"secret\":\"LEAK_DO_NOT_PACK\"}\n");
+  const gitPackRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--git", "--exclude", "**/*.test.js", "--force", "--out-dir", path.join(tmpRoot, "git-pack-out"), "--json"],
+    { cwd: gitTmp, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(gitPackRes.applied, true);
+  assert.ok(gitPackRes.manifest.entries.some((f) => f.label === "git-diff:HEAD"), "--git must include git-diff:HEAD");
+  assert.ok(gitPackRes.factsheet.includes("EXTRA_LIMIT = 9000"), "--git must include eligible untracked code");
+  assert.ok(!gitPackRes.factsheet.includes("LEAK_DO_NOT_PACK"), "--git must exclude protected .system_generated paths");
+  assert.ok(!gitPackRes.factsheet.includes("SKIP_TOKEN"), "--git must honor --exclude globs");
+  assert.ok(gitPackRes.manifest.skipped.some((s) => s.reason === "protected"), "--git must record skipped protected path");
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {
