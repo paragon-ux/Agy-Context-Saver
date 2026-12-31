@@ -7,11 +7,38 @@
  * context health diagnostics, and lifecycle management.
  */
 
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractConvId, validateSafeExportOutPath } from "../lib/path-guards.mjs";
+import {
+  extractConvId,
+  getBrainDirs,
+  getProfileHomeDir,
+  getUserExportFixedDir,
+  isContainedInAnyBrainDir,
+  isContainedInDir,
+  isProtectedBenchmarkPath,
+  isProtectedBrainSubpath,
+  isProtectedGeminiConfigFile,
+  isProtectedInternalOutPath,
+  openRegularFile,
+  readBoundedFile,
+  resolveRealOrAncestorPath,
+  validateSafeExportOutPath
+} from "../lib/path-guards.mjs";
+import { getCanonicalStateDir } from "../scripts/state-dir.mjs";
+import {
+  PX_MAX_FILE_BYTES,
+  PX_MAX_PAGES_HARD,
+  PX_MAX_TOTAL_SOURCE_BYTES,
+  classifyPackFile,
+  formatVisualPackSummary,
+  loadSpleenAtlas,
+  packEntriesToVisual
+} from "../lib/px-core.mjs";
 import {
   consumeTranscriptAccessGrant,
   manageTranscriptAccessPolicy,
@@ -74,8 +101,11 @@ Transcript Commands:
   transcript analyze <id>      Filter, project, count, or join one authorized transcript
   transcript health [id]       Audit turns, tokens, timing, compactions, errors, RTK, polling (stats)
   transcript list [pat]        Discover/search sessions (--top-level, --query, --lineage; alias: ls)
-  transcript export [id]       Export sanitized index (--sanitized) or readable .md (--user-export)
+  transcript export [id]       Export index (--sanitized), PNGs (--visual), or .md (--user-export)
   transcript access            Manage child transcript access policy (alias: policy)
+
+Visual Pack Command:
+  pack [paths...]              Render dense code/diffs (>=24 KiB) to Spleen 5x8 PNGs + factsheet
 
 Lifecycle Commands:
   status [--json]              Audit plugin link, hook, CLI shims, RTK, and access policy
@@ -270,9 +300,15 @@ const SUBCOMMAND_HELP = {
   },
   export: {
     title: "transcript export (alias: dump)",
-    usage: "agy-context transcript export [<id>] (--sanitized | --user-export [dir]) [options]",
+    usage: "agy-context transcript export [<id>] (--sanitized | --visual | --user-export [dir])",
     body: [
       "  --sanitized            Required for index export: redact tool payload bodies and secrets",
+      "  --visual               Render sanitized transcript into dense 1568x720 PNGs + factsheet",
+      "  --pre-compaction       With --visual, pack steps up to latest CHECKPOINT compaction step",
+      "  --model <id>           Model profile for --visual (default: gemini-4; claude-opus-5-6)",
+      "  --max-pages <N>        Page ceiling for --visual (default: 16, max: 32)",
+      "  --out-dir <dir>        Safe output base dir for --visual (default: own scratch/px/)",
+      "  --force                Override profitability floor or model gate on --visual",
       "  --user-export [dir]    User-only readable Markdown export (indexed filenames, default --level 2;",
       "                         in chat, ~/.gemini/transcripts (auto-created on approval); no --out/--full)",
       "  --level <1|2|3>        Detail level for --user-export: 1=Conversation, 2=Context (default), 3=Full",
@@ -287,9 +323,31 @@ const SUBCOMMAND_HELP = {
     ],
     examples: [
       "agy-context transcript export --sanitized --out ./transcript-export.md",
-      "agy-context transcript dump --parent current --sanitized --json",
+      "agy-context transcript export current --visual --pre-compaction",
       "agy-context transcript export current --user-export --level 2"
     ]
+  },
+  pack: {
+    title: "pack (visual bulk code read)",
+    usage: "agy-context pack [paths...] [options]",
+    body: [
+      "  --include <glob>       Include only files matching glob (repeatable, e.g. '*.mjs')",
+      "  --exclude <glob>       Exclude files matching glob (repeatable, e.g. '*.test.mjs')",
+      "  --git                  Pack uncommitted 'git diff HEAD' plus untracked text files",
+      "  --diff <ref>           Pack 'git diff <ref>'",
+      "  --model <id>           Vision profile (default: gemini-4; claude-opus-5-6; rejects weak)",
+      "  --max-pages <N>        Maximum PNG pages to emit (default: 16, max: 32)",
+      "  --out-dir <dir>        Safe output base directory (default: own brain scratch/px/)",
+      "  --no-line-numbers      Omit '<N>|' line-number prefixes in rendered source pages",
+      "  --force                Bypass 24 KiB profitability floor or unsupported-model gate",
+      "  --json                 Emit structured JSON manifest + page paths + factsheet"
+    ],
+    examples: [
+      "agy-context pack lib/access-policy.mjs lib/backoff.mjs scripts/hook/task-guard.mjs",
+      "agy-context pack lib/ --include '*.mjs' --exclude '*.test.mjs'",
+      "agy-context pack --git"
+    ],
+    footer: "Load emitted PNGs with parallel read_file (MediaResolution=high); text read_file before edit_file."
   },
   access: {
     title: "transcript access (alias: policy)",
@@ -1112,14 +1170,15 @@ const TRANSCRIPT_HANDLERS = {
 
   async export(sub, rest) {
     const { opts, positional } = parseTranscriptSubcommand(sub, rest, {
-      booleans: ["sanitized", "full", "json", "include-thinking", "redact", "redact-paths"],
-      values: ["parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file"],
+      booleans: ["sanitized", "visual", "pre-compaction", "force", "full", "json", "include-thinking", "redact", "redact-paths"],
+      values: ["parent", "start", "end", "limit", "level", "max-chars", "out", "output", "file", "model", "max-pages", "out-dir"],
       multiValues: ["id"],
       optionalMultiValues: ["user-export"]
     });
     if ((!opts.id || opts.id.length === 0) && !opts.parent && !opts.file && positional.length >= 1) opts.id = [positional.shift()];
     const userExportVals = opts["user-export"] || [];
     const isUserExport = userExportVals.length > 0;
+    const isVisual = Boolean(opts.visual);
     assertNoExtraPositionals(sub, positional);
     if (opts.parent !== undefined && !String(opts.parent).trim()) {
       throw new Error("Flag '--parent' must be a non-empty conversation ID or 'current'.");
@@ -1137,8 +1196,8 @@ const TRANSCRIPT_HANDLERS = {
         if (!trimmedDir) throw new Error("Flag '--user-export' requires a non-empty destination directory (or omit the value to use ~/.gemini/transcripts).");
         if (trimmedDir.startsWith("-")) throw new Error(`Invalid '--user-export' directory '${rawUserExportDir}': missing destination path before flag.`);
       }
-      if (opts.sanitized !== undefined || opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
-        throw new Error("Conflicting flags: '--user-export' writes unclamped indexed <convId>[-N].md files into a directory and cannot be combined with '--sanitized', '--out'/'--output', '--full', or '--max-chars'.");
+      if (opts.sanitized !== undefined || isVisual || opts["pre-compaction"] !== undefined || opts.model !== undefined || opts["max-pages"] !== undefined || opts["out-dir"] !== undefined || opts.force !== undefined || opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
+        throw new Error("Conflicting flags: '--user-export' writes unclamped indexed <convId>[-N].md files into a directory and cannot be combined with '--sanitized', '--visual', '--out'/'--output', '--full', or '--max-chars'.");
       }
       const rawLevel = opts.level === undefined ? "2" : String(opts.level);
       if (rawLevel !== "1" && rawLevel !== "2" && rawLevel !== "3") throw new Error(`Invalid '--level' value '${opts.level}': expected 1 (Conversation), 2 (Context), or 3 (Full).`);
@@ -1177,6 +1236,97 @@ const TRANSCRIPT_HANDLERS = {
     }
     if (opts.level !== undefined) throw new Error("Flag '--level' on 'transcript export' is only supported with '--user-export [dir]'.");
     if (opts.redact !== undefined || opts["redact-paths"] !== undefined) throw new Error("Flag '--redact'/'--redact-paths' on 'transcript export' is only supported with '--user-export [dir]'.");
+
+    if (isVisual) {
+      if (opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
+        throw new Error("Conflicting flags: '--visual' writes PNG pages + factsheet.txt to a directory ('--out-dir') and cannot be combined with '--out'/'--output', '--full', or '--max-chars'.");
+      }
+      const maxPages = parsePositiveInt(opts["max-pages"], "max-pages");
+      if (maxPages !== undefined && maxPages > PX_MAX_PAGES_HARD) {
+        throw new Error(`Flag '--max-pages' cannot exceed ${PX_MAX_PAGES_HARD} (received '${opts["max-pages"]}').`);
+      }
+      const explicitFile = opts.file !== undefined ? String(opts.file).trim() : undefined;
+      pendingErrorGrantContext = null;
+      const res = await exportSanitizedTranscript({
+        conversationIds: opts.id || [], parentId: opts.parent, filePath: explicitFile, sanitized: true,
+        startStep, endStep, limit: parsedLimit ?? 500,
+        maxOutputChars: MAX_DEEP_OUTPUT_CHARS, allowDeep: true, outputFormat: "both", allowExternalPaths: false
+      });
+      if (res.isError) emitError(res.text || res.error, asJson, res.candidates ? { candidates: res.candidates } : {});
+      const sessions = Array.isArray(res.sessions) ? res.sessions : [];
+      const entries = [];
+      let compactionCutoff = null;
+      for (const s of sessions) {
+        let rows = Array.isArray(s.rows) ? s.rows : [];
+        if (opts["pre-compaction"] && endStep === undefined) {
+          let lastCpIdx = -1;
+          for (let i = rows.length - 1; i >= 0; i--) {
+            if (rows[i]?.role === "CHECKPOINT" || rows[i]?.type === "CHECKPOINT" || rows[i]?.compactionKind) { lastCpIdx = i; break; }
+          }
+          if (lastCpIdx >= 0) {
+            compactionCutoff = rows[lastCpIdx].step;
+            rows = rows.slice(0, lastCpIdx + 1);
+          }
+        }
+        const bodyLines = rows.map((r) => {
+          const role = r.role || r.type || "STEP";
+          const statusTag = r.status && r.status !== "OK" && r.status !== "DONE" ? ` [${r.status}]` : "";
+          const toolsRaw = Array.isArray(r.tools) ? r.tools.join(", ") : String(r.tools || "").trim();
+          const tools = toolsRaw && toolsRaw !== "—" ? ` | tools: ${toolsRaw}` : "";
+          const previewRaw = String(r.summary || r.preview || r.content || "").replace(/\s+/g, " ").trim();
+          const preview = previewRaw && previewRaw !== "—" ? previewRaw : "";
+          return `[Step ${r.step} | ${role}${statusTag}]${tools}${preview ? ` :: ${preview}` : ""}`;
+        });
+        if (bodyLines.length > 0) {
+          const firstS = rows[0].step;
+          const lastS = rows[rows.length - 1].step;
+          entries.push({
+            label: `transcript:${s.convId}`,
+            header: `=== Transcript ${s.convId} (Steps ${firstS}..${lastS}, ${rows.length} rows${compactionCutoff !== null ? `, pre-compaction <= ${compactionCutoff}` : ""}) ===`,
+            content: bodyLines.join("\n")
+          });
+        }
+      }
+      if (entries.length === 0) {
+        emitError("No transcript steps matched the requested selection for '--visual' export.", asJson);
+      }
+      const outBaseDir = resolveVisualOutBaseDir(opts["out-dir"]);
+      const packed = packEntriesToVisual(entries, {
+        model: opts.model || "",
+        maxPages,
+        outBaseDir,
+        lineNumbers: false,
+        minBytes: opts.force ? 0 : 12 * 1024,
+        force: Boolean(opts.force)
+      });
+      if (!packed.applied) {
+        if (asJson) {
+          console.log(JSON.stringify({ applied: false, reason: packed.reason, detail: packed.detail, fallbackText: res.text.slice(0, INLINE_SAFE_CHARS) }));
+        } else {
+          console.log(`[Visual Pack Skipped: ${packed.reason}] ${packed.detail}\n\n${res.text.slice(0, INLINE_SAFE_CHARS - 240)}`);
+        }
+        return;
+      }
+      if (asJson) {
+        console.log(JSON.stringify({
+          applied: true,
+          preCompactionCutoff: compactionCutoff,
+          outDir: packed.outDir,
+          pagePaths: packed.pagePaths,
+          factsheetPath: packed.factsheetPath,
+          manifestPath: packed.manifestPath,
+          manifest: packed.manifest,
+          factsheet: packed.factsheet.text
+        }, null, 2));
+      } else {
+        console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "transcript" }));
+      }
+      return;
+    }
+
+    if (opts["pre-compaction"] !== undefined || opts.model !== undefined || opts["max-pages"] !== undefined || opts["out-dir"] !== undefined || opts.force !== undefined) {
+      throw new Error("Flags '--pre-compaction', '--model', '--max-pages', '--out-dir', and '--force' on 'transcript export' require '--visual'.");
+    }
     const { explicitFile, rawOut, safeOutPath, allowDeep, effectiveMaxChars } = parseOutputOptions(opts);
     pendingErrorGrantContext = null;
     const res = await exportSanitizedTranscript({
@@ -1258,6 +1408,271 @@ function parseLifecycleCmd(cmdLabel, rest, booleans = []) {
   return opts;
 }
 
+const PACK_SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", "target", "site", ".cache", ".system_generated", "scratch", "wt"]);
+
+function globToRegExp(pattern) {
+  const norm = String(pattern || "").replace(/\\/g, "/").replace(/^\.\//, "");
+  let re = "^";
+  for (let i = 0; i < norm.length; i++) {
+    const ch = norm[i];
+    if (ch === "*" && norm[i + 1] === "*") {
+      if (norm[i + 2] === "/") { re += "(?:.*/)?"; i += 2; }
+      else { re += ".*"; i += 1; }
+    } else if (ch === "*") {
+      re += "[^/]*";
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else if (".+^${}()|[]\\".includes(ch)) {
+      re += "\\" + ch;
+    } else {
+      re += ch;
+    }
+  }
+  return new RegExp(re + "$", process.platform === "win32" ? "i" : "");
+}
+
+function matchPackGlob(pattern, relPath) {
+  const normPath = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normPat = String(pattern || "").replace(/\\/g, "/");
+  const target = normPat.includes("/") ? normPath : path.posix.basename(normPath);
+  return globToRegExp(normPat).test(target);
+}
+
+function isProtectedPackSourcePath(absPath, callerConvId) {
+  const canon = resolveRealOrAncestorPath(absPath);
+  const norm = canon.replace(/\\/g, "/");
+  if (isProtectedInternalOutPath(canon) || isProtectedBrainSubpath(canon) || isProtectedGeminiConfigFile(norm)) return true;
+  if (isContainedInDir(canon, getCanonicalStateDir())) return true;
+  if (isContainedInDir(canon, getUserExportFixedDir())) return true;
+  if (/\/\.gemini\/antigravity(?:-cli|-ide)?\/(?:conversations|annotations|chapter_titles)\//i.test(norm)) return true;
+  if (/\/\.gemini\/antigravity(?:-cli|-ide)?\/[^/]*conversation_summaries\.db/i.test(norm)) return true;
+  if (/\/\.gemini\/config(?:\/|$)/i.test(norm)) return true;
+  const brainDirs = getBrainDirs();
+  const matchedBrain = isContainedInAnyBrainDir(canon, brainDirs);
+  if (matchedBrain) {
+    const targetConv = extractConvId(canon, { strictBrainContainment: true, brainDir: matchedBrain });
+    if (!callerConvId || targetConv !== callerConvId) return true;
+  }
+  return false;
+}
+
+function resolveVisualOutBaseDir(explicitOutDir) {
+  let callerId = null;
+  try { callerId = resolveCallerEnvId(); } catch {}
+  if (explicitOutDir !== undefined && explicitOutDir !== null && String(explicitOutDir).trim() !== "") {
+    const raw = String(explicitOutDir).trim();
+    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw)) {
+      throw new Error(`Invalid '--out-dir' '${raw}': path traversal ('..') is prohibited.`);
+    }
+    const resolved = path.resolve(process.cwd(), raw);
+    const canon = resolveRealOrAncestorPath(resolved);
+    const norm = canon.replace(/\\/g, "/");
+    if (
+      isProtectedInternalOutPath(canon) ||
+      isProtectedBrainSubpath(canon) ||
+      isProtectedGeminiConfigFile(norm) ||
+      isProtectedBenchmarkPath(canon) ||
+      isContainedInDir(canon, getCanonicalStateDir()) ||
+      isContainedInDir(canon, getUserExportFixedDir()) ||
+      /\/\.gemini\/config(?:\/|$)/i.test(norm) ||
+      /\/\.gemini\/antigravity(?:-cli|-ide)?\/(?:conversations|annotations|chapter_titles)\//i.test(norm)
+    ) {
+      throw new Error(`Refusing '--out-dir' inside protected internal, governance, or benchmark directory: '${canon}'.`);
+    }
+    const bDirs = getBrainDirs();
+    const matchedBrain = isContainedInAnyBrainDir(canon, bDirs);
+    if (matchedBrain) {
+      const targetConv = extractConvId(canon, { strictBrainContainment: true, brainDir: matchedBrain });
+      const ownScratch = callerId && targetConv === callerId
+        ? resolveRealOrAncestorPath(path.join(matchedBrain, callerId, "scratch"))
+        : "";
+      if (!ownScratch || !isContainedInDir(canon, ownScratch, { allowEqual: true })) {
+        throw new Error(`Refusing '--out-dir' inside Antigravity brain directory outside own scratch/: '${canon}'.`);
+      }
+    }
+    return canon;
+  }
+  if (callerId && STRICT_UUID_RE.test(callerId)) {
+    const bDirs = getBrainDirs();
+    const matched = bDirs.find((b) => fs.existsSync(path.join(b, callerId))) || bDirs[0];
+    if (matched) return path.join(matched, callerId, "scratch", "px");
+  }
+  return path.join(os.tmpdir(), "agy-context-px");
+}
+
+function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null } = {}) {
+  const cwd = process.cwd();
+  const files = [];
+  const skipped = [];
+  const seen = new Set();
+
+  const pushFile = (absPath) => {
+    const canon = resolveRealOrAncestorPath(absPath);
+    if (seen.has(canon)) return;
+    seen.add(canon);
+    if (isProtectedPackSourcePath(absPath, callerConvId)) {
+      throw new Error(`Refusing to pack protected Antigravity internal/state/config path: '${absPath}'.`);
+    }
+    const rel = path.relative(cwd, absPath);
+    const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(absPath);
+    if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) return;
+    if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) return;
+    files.push({ absPath, label });
+  };
+
+  const walkDir = (dirPath, depth = 0) => {
+    if (depth > 16 || files.length >= 256) return;
+    let ents = [];
+    try { ents = fs.readdirSync(dirPath, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of ents) {
+      if (files.length >= 256) break;
+      if (ent.isSymbolicLink()) continue;
+      const full = path.join(dirPath, ent.name);
+      if (ent.isDirectory()) {
+        if (PACK_SKIP_DIRS.has(ent.name)) continue;
+        walkDir(full, depth + 1);
+      } else if (ent.isFile()) {
+        if (isProtectedPackSourcePath(full, callerConvId)) continue;
+        pushFile(full);
+      }
+    }
+  };
+
+  for (const rawTarget of targets) {
+    const resolved = path.resolve(cwd, rawTarget);
+    if (isProtectedPackSourcePath(resolved, callerConvId)) {
+      throw new Error(`Refusing to pack protected Antigravity internal/state/config path: '${rawTarget}'.`);
+    }
+    let st;
+    try { st = fs.statSync(resolved); } catch {
+      skipped.push({ label: rawTarget, reason: "not_found" });
+      continue;
+    }
+    if (st.isDirectory()) walkDir(resolved);
+    else if (st.isFile()) pushFile(resolved);
+  }
+  return { files, skipped };
+}
+
+function handlePackCommand(rest) {
+  const { opts, positional } = parseFlags(rest, {
+    booleans: ["git", "force", "json", "no-line-numbers"],
+    values: ["diff", "model", "max-pages", "out-dir"],
+    multiValues: ["include", "exclude"]
+  });
+  if (opts.help) {
+    assertCleanHelp(opts, positional);
+    printSubcommandHelp("pack");
+    process.exit(0);
+  }
+  const asJson = Boolean(opts.json);
+  const maxPages = parsePositiveInt(opts["max-pages"], "max-pages");
+  if (maxPages !== undefined && maxPages > PX_MAX_PAGES_HARD) {
+    throw new Error(`Flag '--max-pages' cannot exceed ${PX_MAX_PAGES_HARD} (received '${opts["max-pages"]}').`);
+  }
+  if (opts.git && opts.diff !== undefined) {
+    throw new Error("Conflicting flags: pass either '--git' or '--diff <ref>', not both.");
+  }
+
+  let callerConvId = null;
+  try { callerConvId = resolveCallerEnvId(); } catch {}
+  const atlas = loadSpleenAtlas();
+  const entries = [];
+  const skipped = [];
+  let totalBytes = 0;
+
+  if (opts.git || opts.diff !== undefined) {
+    const ref = opts.diff !== undefined ? String(opts.diff).trim() : "HEAD";
+    if (!ref || ref.startsWith("-")) throw new Error(`Invalid git diff ref '${ref}'.`);
+    const diffOut = execFileSync("git", ["-c", "core.safecrlf=false", "diff", ref], {
+      cwd: process.cwd(), encoding: "utf8", maxBuffer: PX_MAX_TOTAL_SOURCE_BYTES
+    });
+    if (diffOut.trim()) {
+      entries.push({ label: `git-diff:${ref}`, content: diffOut });
+      totalBytes += Buffer.byteLength(diffOut, "utf8");
+    }
+    if (opts.git) {
+      const untrackedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "ls-files", "--others", "--exclude-standard"], {
+        cwd: process.cwd(), encoding: "utf8", maxBuffer: 512 * 1024
+      });
+      const untracked = untrackedRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const collected = collectPackFiles(untracked, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId });
+      skipped.push(...collected.skipped);
+      for (const f of collected.files) {
+        if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
+        const opened = openRegularFile(f.absPath, { followSymlinks: true });
+        if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
+        try {
+          const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
+          const cls = classifyPackFile(f.label, buf, atlas);
+          if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
+          entries.push({ label: f.label, content: cls.text });
+          totalBytes += buf.length;
+        } catch {
+          skipped.push({ label: f.label, reason: "oversized" });
+        } finally {
+          fs.closeSync(opened.fd);
+        }
+      }
+    }
+  } else {
+    const targets = positional.length > 0 ? positional : ["."];
+    const collected = collectPackFiles(targets, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId });
+    skipped.push(...collected.skipped);
+    for (const f of collected.files) {
+      if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
+      const opened = openRegularFile(f.absPath, { followSymlinks: true });
+      if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
+      try {
+        const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
+        const cls = classifyPackFile(f.label, buf, atlas);
+        if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
+        entries.push({ label: f.label, content: cls.text });
+        totalBytes += buf.length;
+      } catch {
+        skipped.push({ label: f.label, reason: "oversized" });
+      } finally {
+        fs.closeSync(opened.fd);
+      }
+    }
+  }
+
+  if (entries.length === 0) {
+    emitError(`No eligible source files to pack${skipped.length ? ` (skipped ${skipped.length}: ${skipped.slice(0, 5).map((s) => `${s.label}=${s.reason}`).join(", ")})` : ""}.`, asJson);
+  }
+
+  const outBaseDir = resolveVisualOutBaseDir(opts["out-dir"]);
+  const packed = packEntriesToVisual(entries, {
+    model: opts.model || "",
+    maxPages,
+    outBaseDir,
+    lineNumbers: !opts["no-line-numbers"],
+    force: Boolean(opts.force),
+    skipped
+  });
+
+  if (!packed.applied) {
+    if (asJson) console.log(JSON.stringify({ applied: false, reason: packed.reason, detail: packed.detail, skipped }, null, 2));
+    else console.log(`[Visual Pack Skipped: ${packed.reason}] ${packed.detail}`);
+    return;
+  }
+
+  if (asJson) {
+    console.log(JSON.stringify({
+      applied: true,
+      outDir: packed.outDir,
+      pagePaths: packed.pagePaths,
+      factsheetPath: packed.factsheetPath,
+      manifestPath: packed.manifestPath,
+      manifest: packed.manifest,
+      factsheet: packed.factsheet.text
+    }, null, 2));
+  } else {
+    console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "code" }));
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
@@ -1275,6 +1690,7 @@ async function main() {
   const [cmd, ...rest] = argv;
 
   if (cmd === "transcript") return handleTranscriptCommand(rest);
+  if (cmd === "pack") return handlePackCommand(rest);
   if (cmd === "status" || cmd === "--status") {
     const opts = parseLifecycleCmd("status", rest, ["json"]);
     const status = runStatus({ silent: Boolean(opts.json) });

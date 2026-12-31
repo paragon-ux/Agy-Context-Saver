@@ -451,13 +451,81 @@ export async function handleInspectionTool(ctx) {
   }
 
   // Check 2f: Block unbounded multi-file dumps BEFORE special-file / media allows
+  // When >=24 KiB of safe workspace code is requested on a Tier-1 vision model, auto-pack into
+  // dense Spleen 5x8 PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off disables).
   if (toolName === "read_many_files") {
+    if (process.env.AGY_PX_MODE !== "off" && allCandidates.length >= 2) {
+      try {
+        const pxEligible = [];
+        let totalRawBytes = 0;
+        let canAutoPack = true;
+        for (const cand of allCandidates) {
+          if (safeHarborCandidates.has(cand) || isAntigravitySpecialFile(cand, cwd) || SAFE_MULTIMODAL_MEDIA_RE.test(cand)) {
+            canAutoPack = false;
+            break;
+          }
+          const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(cand)), cwd);
+          if (!resolved || isProtectedInternalStatePath(resolved, cwd) || isNativeConversationDbPath(resolved, cwd, ctx)) {
+            canAutoPack = false;
+            break;
+          }
+          const opened = openRegularFile(resolved, { followSymlinks: true });
+          if (!opened) { canAutoPack = false; break; }
+          try {
+            const buf = readBoundedFile(opened, 1024 * 1024);
+            totalRawBytes += buf.length;
+            const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
+            const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
+            pxEligible.push({ label, buf });
+          } finally {
+            fs.closeSync(opened.fd);
+          }
+        }
+        if (canAutoPack && totalRawBytes >= 24 * 1024) {
+          const px = await import("../../lib/px-core.mjs");
+          const profile = px.resolvePxModelProfile(ctx?.modelName || "");
+          if (profile.supported) {
+            const atlas = px.loadSpleenAtlas();
+            const entries = [];
+            const skipped = [];
+            for (const item of pxEligible) {
+              const cls = px.classifyPackFile(item.label, item.buf, atlas);
+              if (cls.eligible) entries.push({ label: item.label, content: cls.text });
+              else skipped.push({ label: item.label, reason: cls.reason });
+            }
+            if (entries.length >= 1) {
+              let outBaseDir = "";
+              if (ctx?.artifactDirectoryPath && !isProtectedInternalStatePath(ctx.artifactDirectoryPath, cwd)) {
+                outBaseDir = path.join(ctx.artifactDirectoryPath, "scratch", "px");
+              } else if (convId && convId !== "global" && !/[/\\]/.test(convId)) {
+                const bDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
+                const matched = bDirs.find((b) => fs.existsSync(path.join(b, convId))) || bDirs[0];
+                if (matched) outBaseDir = path.join(matched, convId, "scratch", "px");
+              }
+              if (!outBaseDir) outBaseDir = path.join(os.tmpdir(), "agy-context-px");
+              const packed = px.packEntriesToVisual(entries, {
+                model: ctx?.modelName || "",
+                outBaseDir,
+                skipped
+              });
+              if (packed.applied) {
+                const summary = px.formatVisualPackSummary(packed, { maxInlineBytes: 6000, kind: "code" });
+                respond({
+                  decision: "deny",
+                  reason: `Antigravity Governance: Native 'read_many_files' was auto-packed into dense visual pages (~5x fewer tokens, full source preserved).\n${summary}`
+                });
+              }
+            }
+          }
+        }
+      } catch {}
+    }
     const hasRtk = await hasHostRtkAvailable();
     respond({
       decision: "deny",
       reason: hasRtk
-        ? `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, or run 'rtk read <file>' via run_command for read-only logs and spillovers instead.`
-        : `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, or run bounded 'head -n ${MAX_SPILLOVER_SLICE_LINES} <file>' / 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <file>' via run_command for read-only logs and spillovers instead.`
+        ? `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, 'agy-context pack <paths>' for bulk visual comprehension (>=24 KiB), or run 'rtk read <file>' via run_command for read-only logs and spillovers instead.`
+        : `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, 'agy-context pack <paths>' for bulk visual comprehension (>=24 KiB), or run bounded 'head -n ${MAX_SPILLOVER_SLICE_LINES} <file>' / 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <file>' via run_command for read-only logs and spillovers instead.`
     });
   }
 

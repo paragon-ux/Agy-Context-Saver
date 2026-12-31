@@ -108,7 +108,9 @@ try {
     cwd: typeof rawCwd === "string" ? rawCwd.trim() : "",
     workspacePath: typeof payload.workspacePath === "string" ? payload.workspacePath.trim() : "",
     hasExplicitCwd: typeof payload.cwd === "string" && payload.cwd === payload.cwd.trim() && path.isAbsolute(payload.cwd),
-    transcriptPath: typeof payload.transcriptPath === "string" ? payload.transcriptPath.trim() : ""
+    transcriptPath: typeof payload.transcriptPath === "string" ? payload.transcriptPath.trim() : "",
+    artifactDirectoryPath: typeof payload.artifactDirectoryPath === "string" ? payload.artifactDirectoryPath.trim() : "",
+    modelName: typeof payload.modelName === "string" ? payload.modelName.trim() : ""
   };
 
   if (toolName === "run_command") {
