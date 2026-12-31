@@ -113,7 +113,8 @@ Running `agy-context setup` makes seven scoped changes on your machine:
 5. Installs `agy-context` and `agy-context-saver` shims into `~/.gemini/antigravity/bin/` (plus a managed `rtk` shim when a local plugin-bundled `rtk` binary is provisioned and no compatible `rtk` is on `PATH`), and cleans up any legacy managed Windows `node.cmd` wrapper (restoring `node.cmd.bak` if present).
 6. Reuses an existing `rtk >= 1.1.0` binary on `PATH` (making zero network calls) or downloads pinned `rtk v1.1.0` from GitHub into `~/.gemini/config/plugins/agy-context-saver/bin/` (`npx` installs) or `<repo>/bin/` (writable local checkouts), failing closed on any SHA-256 checksum mismatch (this is the only network request setup ever makes), and sets `suppress_hook_warning = true` in RTK's `config.toml` without changing global Git settings.
 7. Stores hook backoff timers, one-shot confirmation overrides (capability grants), the RTK environment cache, and transcript access policies in `$XDG_STATE_HOME/agy-context-saver` (POSIX, defaulting to `~/.local/state/agy-context-saver`) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
-8. When Visual Context Pack (`agy-context pack`, `transcript export --visual`, or `read_many_files` auto-pack) runs, it writes content-addressed `pack-<hash>/` PNG pages, `factsheet.txt`, and `manifest.json` (`0700` dirs / `0600` files, auto-pruned past `20` packs or `24` hours) into `<ownBrainDir>/scratch/px/` during active Antigravity sessions, or into `~/.gemini/cache/agy-context-px/` during standalone terminal runs.
+
+At runtime, Visual Context Pack (`agy-context pack`, `transcript export --visual`, or `read_many_files` auto-pack) writes content-addressed `pack-<hash>/` PNG pages, `factsheet.txt`, and `manifest.json` (`0700` dirs / `0600` files, auto-pruned past `20` packs or `24` hours) into `<ownBrainDir>/scratch/px/` during active Antigravity sessions, or into `~/.gemini/cache/agy-context-px/` during standalone terminal runs.
 
 ### What uninstall leaves untouched
 
@@ -145,6 +146,7 @@ Checking Agy-Context-Saver installation status...
 - Execution Governor Hook (agy-context-saver): ACTIVE (global hooks.json)
 - CLI Shim (agy-context): INSTALLED (~/.gemini/antigravity/bin)
 - RTK Command Optimizer (>= 1.1.0): INSTALLED (rtk 1.1.0)
+- Visual Context Pack: AUTO (AGY_PX_MODE=auto; atlas OK)
 - MCP Cleanup: CLEAN (0 duplicate MCP configs/schemas)
 - Plugin Enabled (config.json): ENABLED
 - Transcript Access Policy: OPEN (default)

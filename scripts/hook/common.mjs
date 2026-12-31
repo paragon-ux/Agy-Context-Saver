@@ -877,10 +877,16 @@ export function resolveAgyPxMode(raw = process.env.AGY_PX_MODE) {
   return "auto";
 }
 
-const SAFE_INJECT_MODEL_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
+const SAFE_UNQUOTED_MODEL_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
+const SAFE_QUOTED_MODEL_RE = /^[A-Za-z0-9._:/()[\] -]{1,96}$/;
 
-export function isSafeInjectModelId(modelId) {
-  return typeof modelId === "string" && SAFE_INJECT_MODEL_RE.test(modelId);
+export function formatSafeModelFlag(modelId) {
+  if (typeof modelId !== "string") return "";
+  const trimmed = modelId.trim();
+  if (!trimmed) return "";
+  if (SAFE_UNQUOTED_MODEL_RE.test(trimmed)) return `--model ${trimmed}`;
+  if (SAFE_QUOTED_MODEL_RE.test(trimmed)) return `--model "${trimmed}"`;
+  return "";
 }
 
 export function resolveEffectiveHookModel(ctx = {}, convId = "global") {

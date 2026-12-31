@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Unit & Invariant Tests for lib/px-core.mjs (Visual Context Pack Engine). */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +15,7 @@ import {
   renderTextToPngPages,
   buildCodeFactsheet,
   classifyPackFile,
+  isSkippablePackPath,
   packEntriesToVisual,
   formatVisualPackSummary,
   resolveAgyPxMode
@@ -740,6 +741,187 @@ try {
   ));
   assert.equal(weakCliJson.applied, false);
   assert.equal(weakCliJson.reason, "unsupported_model", "Bare CLI pack in weak-model session must decline via transcript-tail model");
+
+  // 18. Milestone 1 audit regressions: SSH/tfstate denylist, in-workspace secret symlink, symlinked cwd .gitignore, tracked .env in --git,
+  //     shell-guard alias/non-canonical/cd-tracker/wrapper/quoted-display-name/redirect hardening, empty wsRoot fail-closed, uninstall symlink safety, status --json
+  assert.equal(isSkippablePackPath("keys/id_ed25519_prod"), "secret_file", "Suffixed SSH private key must be skipped");
+  assert.equal(isSkippablePackPath("keys/id_rsa-deploy"), "secret_file", "Hyphenated SSH private key must be skipped");
+  assert.equal(isSkippablePackPath("keys/id_ed25519_prod.pub"), null, "Public SSH key (.pub) must remain allowed");
+  assert.equal(isSkippablePackPath("infra/terraform.tfstate.1700.backup"), "secret_file", "Rotated tfstate backup must be skipped");
+
+  // Tracked .env in --git must still be skipped as secret_file while packing legitimate modified files
+  fs.appendFileSync(path.join(secRepo, "src", "app.js"), "export const EXTRA_PUBLIC = 9999;\n");
+  execFileSync("git", [...gitCfg, "add", "-f", ".env"], { cwd: secRepo });
+  const gitTrackedSecret = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--git", "--force", "--out-dir", path.join(tmpRoot, "git-secret-out"), "--json"],
+    { cwd: secRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(gitTrackedSecret.applied, true);
+  assert.ok(gitTrackedSecret.manifest.entries.some((f) => f.label === "git-diff:HEAD"), "--git must still pack legitimate diff for src/app.js");
+  assert.ok(!String(gitTrackedSecret.factsheet || "").includes("STRIPE_SECRET_KEY"), "Tracked .env in --git must never leak into factsheet");
+  assert.ok(
+    (gitTrackedSecret.manifest?.skipped || []).some((s) => s.label === ".env" && s.reason === "secret_file"),
+    "Tracked .env in --git must be excluded as secret_file"
+  );
+  execFileSync("git", ["reset", "-q", "HEAD", ".env"], { cwd: secRepo });
+  execFileSync("git", ["checkout", "--", "src/app.js"], { cwd: secRepo });
+
+  if (process.platform !== "win32") {
+    // In-workspace symlink pointing to .env (harmless.txt -> .env) must be skipped by BOTH CLI and read_many_files
+    const harmlessLink = path.join(secRepo, "harmless.txt");
+    fs.symlinkSync(path.join(secRepo, ".env"), harmlessLink);
+    const cliHarmlessRes = JSON.parse(execFileSync(
+      process.execPath,
+      [cliPath, "pack", "harmless.txt", "src/app.js", "--force", "--out-dir", path.join(tmpRoot, "harmless-link-out"), "--json"],
+      { cwd: secRepo, encoding: "utf8", env: isoEnv }
+    ));
+    assert.ok(!String(cliHarmlessRes.factsheet || "").includes("STRIPE_SECRET_KEY"), "In-workspace symlink to .env must not leak into CLI pack");
+    assert.ok(cliHarmlessRes.manifest.skipped.some((s) => s.label === "harmless.txt" && s.reason === "secret_file"), "In-workspace symlink to .env must be recorded as secret_file");
+
+    const rmfHarmlessHook = runHook({
+      conversationId: isoConv,
+      cwd: secRepo,
+      workspacePath: secRepo,
+      modelName: "gemini-4-neon-xhigh",
+      toolCall: { name: "read_many_files", args: { paths: ["harmless.txt", "src/app.js"] } }
+    });
+    assert.equal(rmfHarmlessHook.decision, "deny");
+    assert.doesNotMatch(rmfHarmlessHook.reason, /STRIPE_SECRET_KEY/, "read_many_files must never pack in-workspace symlink targeting .env");
+
+    // Symlinked workspace root alias must still honor .gitignore and reject workspace escapes
+    const secRepoLink = path.join(tmpRoot, "sec-repo-symlink");
+    fs.symlinkSync(secRepo, secRepoLink);
+    const symCwdRes = JSON.parse(execFileSync(
+      process.execPath,
+      [cliPath, "pack", ".", "--force", "--out-dir", path.join(tmpRoot, "sym-cwd-out"), "--json"],
+      { cwd: secRepoLink, encoding: "utf8", env: isoEnv }
+    ));
+    assert.equal(symCwdRes.applied, true);
+    assert.ok(!symCwdRes.factsheet.includes("IGNORED_CONST"), "Symlinked workspace root must still respect .gitignore");
+    assert.ok(!symCwdRes.factsheet.includes("STRIPE_SECRET_KEY"), "Symlinked workspace root must still exclude .env");
+
+    // Symlinked ~/.gemini/cache/agy-context-px must NOT be followed or wiped on uninstall
+    const victimDir = path.join(tmpRoot, "uninstall-victim");
+    fs.mkdirSync(victimDir, { recursive: true });
+    fs.writeFileSync(path.join(victimDir, "keep.txt"), "do-not-delete\n");
+    const pxCacheLink = path.join(isoHome, ".gemini", "cache", "agy-context-px");
+    fs.mkdirSync(path.dirname(pxCacheLink), { recursive: true });
+    fs.symlinkSync(victimDir, pxCacheLink);
+    execFileSync(process.execPath, [cliPath, "uninstall"], {
+      cwd: rootDir,
+      encoding: "utf8",
+      env: { ...isoEnv, AGY_TEST_PROFILE_DIR: isoHome }
+    });
+    assert.equal(fs.existsSync(path.join(victimDir, "keep.txt")), true, "uninstall must never follow symlinked ~/.gemini/cache/agy-context-px");
+  }
+
+  // Empty wsRoot in read_many_files must fail closed (never auto-pack)
+  const emptyWsHook = runHook({
+    conversationId: isoConv,
+    cwd: "",
+    workspacePath: "",
+    workspacePaths: [],
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_many_files", args: { paths: [path.join(rootDir, "lib", "access-policy.mjs"), path.join(rootDir, "lib", "backoff.mjs")] } }
+  });
+  assert.equal(emptyWsHook.decision, "deny");
+  assert.doesNotMatch(emptyWsHook.reason, /auto-packed/i, "Empty wsRoot must fail closed and never auto-pack");
+
+  // shell-guard hardening: static alias expansion, non-canonical binary path, cd CWD tracking, wrapper non-corruption, quoted display name, redirect placement
+  const aliasSelfOnlyDeny = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: "C=agy-context; $C pack lib/ --out-dir ./outside-alias" } }
+  });
+  assert.equal(aliasSelfOnlyDeny.decision, "deny", "Static variable alias to agy-context pack must still enforce self-only --out-dir");
+
+  const nonCanonSelfOnlyDeny = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: "node ./bin/../bin/agy-context.mjs pack lib/ --out-dir ./outside-noncanon" } }
+  });
+  assert.equal(nonCanonSelfOnlyDeny.decision, "deny", "Non-canonical agy-context path must still enforce self-only --out-dir");
+
+  const nonCanonOffDeny = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "node ./bin/../bin/agy-context.mjs pack lib/" } }
+  }, { AGY_PX_MODE: "off" });
+  assert.equal(nonCanonOffDeny.decision, "deny", "Non-canonical agy-context path must still enforce AGY_PX_MODE=off");
+
+  const cdEscapeSelfOnlyDeny = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: `cd ${JSON.stringify(os.tmpdir())} && agy-context pack ${JSON.stringify(path.join(rootDir, "lib"))} --out-dir ./scratch/px-out` } }
+  });
+  assert.equal(cdEscapeSelfOnlyDeny.decision, "deny", "cd /tmp && agy-context pack --out-dir ./scratch/... must be denied in self-only mode");
+
+  const bashWrapperNoCorrupt = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "claude-opus-5-6",
+    toolCall: { name: "run_command", args: { CommandLine: "bash -c 'agy-context pack lib/access-policy.mjs lib/backoff.mjs'" } }
+  });
+  assert.equal(bashWrapperNoCorrupt.decision, "allow");
+  assert.equal(bashWrapperNoCorrupt.overwrite?.CommandLine, undefined, "bash -c wrapped agy-context pack must not be corrupted by --model rewrite");
+
+  const substNoCorrupt = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "claude-opus-5-6",
+    toolCall: { name: "run_command", args: { CommandLine: "echo $(agy-context pack lib/access-policy.mjs lib/backoff.mjs)" } }
+  });
+  assert.equal(substNoCorrupt.decision, "allow");
+  assert.equal(substNoCorrupt.overwrite?.CommandLine, undefined, "Command substitution $(agy-context pack ...) must not be corrupted by --model rewrite");
+
+  const quotedDisplayNameHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "Claude Opus 5.6",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs" } }
+  });
+  assert.equal(quotedDisplayNameHook.decision, "allow");
+  assert.match(String(quotedDisplayNameHook.overwrite?.CommandLine || ""), /--model "Claude Opus 5\.6"/, "Display-name model with spaces must be injected double-quoted");
+
+  const quotedWeakDisplayHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "Claude Sonnet 5.5",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs" } }
+  });
+  assert.equal(quotedWeakDisplayHook.decision, "allow");
+  assert.match(String(quotedWeakDisplayHook.overwrite?.CommandLine || ""), /--model "Claude Sonnet 5\.5"/, "Unsupported display-name model must also be propagated so CLI declines");
+  assert.equal(resolvePxModelProfile("Claude Sonnet 5.5").supported, false);
+
+  const packRedirInject = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "claude-opus-5-6",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs 2>/dev/null" } }
+  });
+  assert.equal(packRedirInject.decision, "allow");
+  assert.match(String(packRedirInject.overwrite?.CommandLine || ""), /--model claude-opus-5-6\s+2>\/dev\/null$/, "Pack --model must be inserted before trailing redirection");
+
+  const visualRedirInject = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "claude-opus-5-6",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual 2>/dev/null" } }
+  });
+  assert.equal(visualRedirInject.decision, "allow");
+  assert.match(String(visualRedirInject.overwrite?.CommandLine || ""), /--model claude-opus-5-6\s+2>\/dev\/null$/, "Visual export --model must be inserted before trailing redirection");
+
+  // status --json exposes visualPack mode via shared resolveAgyPxMode
+  const statusRun = spawnSync(
+    process.execPath,
+    [cliPath, "status", "--json"],
+    { cwd: rootDir, encoding: "utf8", env: { ...isoEnv, AGY_PX_MODE: "MANUAL", AGY_TEST_PROFILE_DIR: isoHome } }
+  );
+  const statusJson = JSON.parse(statusRun.stdout);
+  assert.equal(statusJson.details?.visualPack?.mode, "manual", "status --json must report AGY_PX_MODE=MANUAL as 'manual'");
+  assert.equal(statusJson.details?.visualPack?.atlasPresent, true, "status --json must report atlasPresent=true");
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

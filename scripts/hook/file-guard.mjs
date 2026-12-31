@@ -481,17 +481,22 @@ export async function handleInspectionTool(ctx) {
                 break;
               }
               const realPath = realOrNull(resolved);
-              if (!realPath || /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(realPath.replace(/\\/g, "/"))) {
-                canAutoPack = false;
-                break;
-              }
-              if (wsRoot && !isContainedInDir(realPath, wsRoot)) {
+              const realNorm = realPath ? realPath.replace(/\\/g, "/") : "";
+              if (
+                !realPath ||
+                !wsRoot ||
+                !isContainedInDir(realPath, wsRoot) ||
+                /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(realNorm) ||
+                /^\/(?:private\/)?etc\/(?:shadow|gshadow|master\.passwd)$/.test(realNorm) ||
+                /\/\.gemini\/config(?:\/|$)/i.test(realNorm) ||
+                isProtectedUserExportDirPath(realPath, cwd)
+              ) {
                 canAutoPack = false;
                 break;
               }
               const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
               const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
-              const pathSkip = px.isSkippablePackPath(label);
+              const pathSkip = px.isSkippablePackPath(label) || px.isSkippablePackPath(realPath);
               if (pathSkip === "secret_file") {
                 pxPreSkipped.push({ label, reason: pathSkip });
                 continue;

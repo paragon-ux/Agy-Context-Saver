@@ -1469,7 +1469,7 @@ function isProtectedPackSourcePath(absPath, callerConvId) {
   if (/\/\.gemini\/antigravity(?:-cli|-ide)?\/[^/]*conversation_summaries\.db/i.test(norm)) return true;
   if (/\/\.gemini\/config(?:\/|$)/i.test(norm)) return true;
   if (/(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(norm)) return true;
-  if (/^\/etc\/(?:shadow|gshadow|master\.passwd)$/.test(norm)) return true;
+  if (/^\/(?:private\/)?etc\/(?:shadow|gshadow|master\.passwd)$/.test(norm)) return true;
   const brainDirs = getBrainDirs();
   const matchedBrain = isContainedInAnyBrainDir(canon, brainDirs);
   if (matchedBrain) {
@@ -1585,12 +1585,18 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     }
   };
 
+  const realBaseDir = realOrNull(baseDir) || path.resolve(baseDir);
   const toLabel = (absPath) => {
-    const rel = path.relative(baseDir, absPath);
+    let rel = path.relative(baseDir, absPath);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      rel = path.relative(realBaseDir, realOrNull(absPath) || absPath);
+    }
     return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(absPath);
   };
 
   const effectiveRoot = containmentRoot || baseDir;
+  const isTargetUnderRoot = (absPath) =>
+    Boolean(effectiveRoot) && (isLexicallyInsideDir(absPath, effectiveRoot) || isContainedInDir(path.dirname(absPath), effectiveRoot));
 
   const pushFile = (absPath, { fromWalk = false, isSymlink = false } = {}) => {
     const realTarget = realOrNull(absPath);
@@ -1603,7 +1609,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       if (fromWalk) return;
       throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${absPath}'.`);
     }
-    if (effectiveRoot && isLexicallyInsideDir(absPath, effectiveRoot) && !isContainedInDir(realTarget, effectiveRoot)) {
+    if (isTargetUnderRoot(absPath) && !isContainedInDir(realTarget, effectiveRoot)) {
       if (fromWalk) {
         recordSkip(toLabel(absPath), "symlink_escape");
         return;
@@ -1614,7 +1620,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     const label = toLabel(absPath);
     if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) return;
     if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) return;
-    const pathSkip = isSkippablePackPath(label);
+    const pathSkip = isSkippablePackPath(label) || isSkippablePackPath(realTarget);
     if (pathSkip) {
       recordSkip(label, pathSkip);
       return;
@@ -1645,21 +1651,22 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
         if (PACK_SKIP_DIRS.has(ent.name)) continue;
         walkDir(full, depth + 1);
       } else if (ent.isFile()) {
-        if (isProtectedPackSourcePath(full, callerConvId)) continue;
         pushFile(full, { fromWalk: true, isSymlink: false });
       }
     }
   };
 
   const walkDirectoryTarget = (dirPath) => {
-    const gitRoot = detectGitRepoRoot(dirPath);
-    if (gitRoot && isContainedInDir(dirPath, gitRoot)) {
-      const gitFiles = listGitNonIgnoredFiles(gitRoot, dirPath);
+    const realDir = realOrNull(dirPath) || path.resolve(dirPath);
+    const gitRoot = detectGitRepoRoot(realDir);
+    const realGitRoot = gitRoot ? (realOrNull(gitRoot) || path.resolve(gitRoot)) : "";
+    if (realGitRoot && isContainedInDir(realDir, realGitRoot)) {
+      const gitFiles = listGitNonIgnoredFiles(realGitRoot, realDir);
       if (gitFiles) {
         const seenOverDepth = new Set();
         for (const rel of gitFiles) {
-          const full = path.resolve(gitRoot, rel);
-          const relFromTarget = path.relative(dirPath, full).replace(/\\/g, "/");
+          const full = path.resolve(realGitRoot, rel);
+          const relFromTarget = path.relative(realDir, full).replace(/\\/g, "/");
           if (!relFromTarget || relFromTarget.startsWith("..") || path.isAbsolute(relFromTarget)) continue;
           const segs = relFromTarget.split("/").filter(Boolean);
           const parentSegs = segs.slice(0, -1);
@@ -1670,7 +1677,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
               seenOverDepth.add(overflowDir);
               omittedByDepthCap++;
               if (depthExamples < 5) {
-                recordSkip(toLabel(path.join(dirPath, overflowDir)), "max_depth_cap");
+                recordSkip(toLabel(path.join(realDir, overflowDir)), "max_depth_cap");
                 depthExamples++;
               }
             }
@@ -1679,7 +1686,6 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
           let lst;
           try { lst = fs.lstatSync(full); } catch { continue; }
           if (lst.isSymbolicLink() || !lst.isFile()) continue;
-          if (isProtectedPackSourcePath(full, callerConvId)) continue;
           pushFile(full, { fromWalk: true, isSymlink: false });
         }
         return;
@@ -1709,7 +1715,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       if (isProtectedPackSourcePath(realTarget, callerConvId)) {
         throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${rawTarget}'.`);
       }
-      if (effectiveRoot && isLexicallyInsideDir(resolved, effectiveRoot) && !isContainedInDir(realTarget, effectiveRoot)) {
+      if (isTargetUnderRoot(resolved) && !isContainedInDir(realTarget, effectiveRoot)) {
         throw new Error(`Refusing symlink escaping workspace root: '${rawTarget}' -> '${realTarget}'.`);
       }
       try { st = fs.statSync(resolved); } catch {
@@ -1764,12 +1770,34 @@ function handlePackCommand(rest) {
   const notices = [];
   let totalBytes = 0;
 
+  const appendCollectedPackEntries = (collectedFiles) => {
+    for (const f of collectedFiles) {
+      if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
+      let opened;
+      try { opened = openRegularFile(f.absPath, { followSymlinks: Boolean(f.isSymlink), expectedPath: f.realPath }); } catch {
+        skipped.push({ label: f.label, reason: "unreadable" });
+        continue;
+      }
+      if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
+      try {
+        const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
+        const cls = classifyPackFile(f.label, buf, atlas);
+        if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
+        entries.push({ label: f.label, content: cls.text });
+        totalBytes += buf.length;
+      } catch (err) {
+        skipped.push({ label: f.label, reason: err?.code === "EFBIG" ? "oversized" : "unreadable" });
+      } finally {
+        fs.closeSync(opened.fd);
+      }
+    }
+  };
+
   if (opts.git || opts.diff !== undefined) {
     const ref = opts.diff !== undefined ? String(opts.diff).trim() : "HEAD";
     if (!ref || ref.startsWith("-")) throw new Error(`Invalid git diff ref '${ref}'.`);
-    const gitRoot = execFileSync("git", ["-c", "core.safecrlf=false", "rev-parse", "--show-toplevel"], {
-      cwd: process.cwd(), encoding: "utf8", maxBuffer: 64 * 1024
-    }).replace(/[\r\n]+$/, "");
+    const gitRoot = detectGitRepoRoot(process.cwd());
+    if (!gitRoot) throw new Error("Not inside a Git repository (required for '--git' and '--diff').");
     const includes = opts.include || [];
     const excludes = opts.exclude || [];
     const changedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref], {
@@ -1782,6 +1810,11 @@ function handlePackCommand(rest) {
       const label = rel.replace(/\\/g, "/");
       if (isProtectedPackSourcePath(abs, callerConvId)) {
         skipped.push({ label, reason: "protected" });
+        continue;
+      }
+      const realAbs = realOrNull(abs);
+      if (isSkippablePackPath(label) === "secret_file" || (realAbs && isSkippablePackPath(realAbs) === "secret_file")) {
+        skipped.push({ label, reason: "secret_file" });
         continue;
       }
       if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) continue;
@@ -1826,26 +1859,7 @@ function handlePackCommand(rest) {
       }
       const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId, baseDir: gitRoot, containmentRoot: gitRoot });
       for (const s of collected.skipped) skipped.push(s);
-      for (const f of collected.files) {
-        if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
-        let opened;
-        try { opened = openRegularFile(f.absPath, { followSymlinks: Boolean(f.isSymlink), expectedPath: f.realPath }); } catch {
-          skipped.push({ label: f.label, reason: "unreadable" });
-          continue;
-        }
-        if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
-        try {
-          const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
-          const cls = classifyPackFile(f.label, buf, atlas);
-          if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
-          entries.push({ label: f.label, content: cls.text });
-          totalBytes += buf.length;
-        } catch (err) {
-          skipped.push({ label: f.label, reason: err?.code === "EFBIG" ? "oversized" : "unreadable" });
-        } finally {
-          fs.closeSync(opened.fd);
-        }
-      }
+      appendCollectedPackEntries(collected.files);
     }
   } else {
     const targets = positional.length > 0 ? positional : ["."];
@@ -1858,26 +1872,7 @@ function handlePackCommand(rest) {
       if (collected.omittedByDepthCap > 0) parts.push(`${collected.omittedByDepthCap} subdir(s) beyond depth ${MAX_PACK_DEPTH}`);
       notices.push(`Directory scan truncated (${parts.join("; ")}). Pack narrower subdirectories or pass --include/--exclude to continue.`);
     }
-    for (const f of collected.files) {
-      if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
-      let opened;
-      try { opened = openRegularFile(f.absPath, { followSymlinks: Boolean(f.isSymlink), expectedPath: f.realPath }); } catch {
-        skipped.push({ label: f.label, reason: "unreadable" });
-        continue;
-      }
-      if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
-      try {
-        const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
-        const cls = classifyPackFile(f.label, buf, atlas);
-        if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
-        entries.push({ label: f.label, content: cls.text });
-        totalBytes += buf.length;
-      } catch (err) {
-        skipped.push({ label: f.label, reason: err?.code === "EFBIG" ? "oversized" : "unreadable" });
-      } finally {
-        fs.closeSync(opened.fd);
-      }
-    }
+    appendCollectedPackEntries(collected.files);
   }
 
   if (entries.length === 0) {

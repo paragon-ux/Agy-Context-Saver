@@ -29,6 +29,7 @@ import {
 import { getStateDir, removeLegacyTmpState } from "./state-dir.mjs";
 import { formatTranscriptAccessStatus } from "../lib/access-policy.mjs";
 import { openRegularFile, writeAtomicFile } from "../lib/path-guards.mjs";
+import { resolveAgyPxMode } from "../lib/px-core.mjs";
 
 export { isManagedShimFile, isManagedShimFile as isManagedAgyShimFile };
 export const MIN_NODE_MAJOR = 22;
@@ -1209,10 +1210,7 @@ export function runStatus(options = {}) {
   const policyStatus = ta.available === false
     ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
     : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (ta.launchRestrictionsError || lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
-  const rawPxMode = String(process.env.AGY_PX_MODE ?? "auto").trim().toLowerCase();
-  const pxMode = ["off", "0", "false", "none", "disabled"].includes(rawPxMode)
-    ? "off"
-    : (["manual", "explicit", "cli"].includes(rawPxMode) ? "manual" : "auto");
+  const pxMode = resolveAgyPxMode(process.env.AGY_PX_MODE);
   const pxAtlasPath = path.join(repoRoot, "assets", "spleen-5x8-gray.bin.gz");
   const pxAtlasOk = fs.existsSync(pxAtlasPath);
   existing.details.visualPack = { mode: pxMode, atlasPresent: pxAtlasOk };
