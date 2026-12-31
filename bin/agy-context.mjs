@@ -1269,12 +1269,13 @@ const TRANSCRIPT_HANDLERS = {
           const lastShown = rows[rows.length - 1]?.step;
           notices.push(`Session ${s.convId}: showed ${rows.length} of ${s.matchingSteps} matching steps (${firstShown}..${lastShown}); pass --start/--end to inspect omitted ranges.`);
         }
+        const unescapeTableCell = (s) => String(s || "").replace(/\\([|\\])/g, "$1");
         const bodyLines = rows.map((r) => {
           const role = r.role || r.type || "STEP";
           const statusTag = r.status && r.status !== "OK" && r.status !== "DONE" ? ` [${r.status}]` : "";
-          const toolsRaw = Array.isArray(r.tools) ? r.tools.join(", ") : String(r.tools || "").trim();
+          const toolsRaw = unescapeTableCell(Array.isArray(r.tools) ? r.tools.join(", ") : String(r.tools || "")).trim();
           const tools = toolsRaw && toolsRaw !== "—" ? ` | tools: ${toolsRaw}` : "";
-          const previewRaw = String(r.summary || r.preview || r.content || "").replace(/\s+/g, " ").trim();
+          const previewRaw = unescapeTableCell(String(r.summary || r.preview || r.content || "")).replace(/\s+/g, " ").trim();
           const preview = previewRaw && previewRaw !== "—" ? previewRaw : "";
           return `[Step ${r.step} | ${role}${statusTag}]${tools}${preview ? ` :: ${preview}` : ""}`;
         });
@@ -1300,7 +1301,9 @@ const TRANSCRIPT_HANDLERS = {
       const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
       const packed = packEntriesToVisual(entries, {
         model: effectiveModel,
+        requireResolvedModel: Boolean(callerIdForModel) && !opts.model,
         maxPages,
+        allowTruncated: opts["max-pages"] !== undefined,
         outBaseDir,
         prune: isManaged,
         lineNumbers: false,
@@ -1569,22 +1572,56 @@ const MAX_PACK_FILES = 256;
 const MAX_PACK_DEPTH = 16;
 const MAX_PACK_SKIPPED_EXAMPLES = 64;
 
+function createSkippedCollector(maxExamples = MAX_PACK_SKIPPED_EXAMPLES) {
+  const examples = [];
+  const capSummaries = [];
+  let totalCount = 0;
+  let capTotal = 0;
+  return {
+    add(label, reason) {
+      totalCount++;
+      if (examples.length < maxExamples) examples.push({ label, reason });
+    },
+    addCapSummary(label, reason, omittedCount = 1) {
+      const n = Math.max(1, omittedCount);
+      totalCount += n;
+      capTotal += n;
+      capSummaries.push({ label, reason });
+    },
+    merge(other) {
+      if (!other) return;
+      totalCount += other.totalCount;
+      capTotal += other.capTotal;
+      for (const item of other.examples) {
+        if (examples.length < maxExamples) examples.push(item);
+      }
+      for (const cap of other.capSummaries) capSummaries.push(cap);
+    },
+    get examples() { return examples; },
+    get capSummaries() { return capSummaries; },
+    get totalCount() { return totalCount; },
+    get capTotal() { return capTotal; },
+    toArray() {
+      const out = examples.slice();
+      const nonCapOverflow = Math.max(0, totalCount - capTotal - examples.length);
+      if (nonCapOverflow > 0) {
+        out.push({ label: `+${nonCapOverflow} more skipped file(s)`, reason: "skipped_overflow" });
+      }
+      for (const cap of capSummaries) out.push(cap);
+      return out;
+    }
+  };
+}
+
 function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null, baseDir = process.cwd(), containmentRoot = "" } = {}) {
   const files = [];
-  const skipped = [];
+  const skipCollector = createSkippedCollector(MAX_PACK_SKIPPED_EXAMPLES);
   const seen = new Set();
   let omittedByFileCap = 0;
   let omittedByDepthCap = 0;
   let depthExamples = 0;
-  let skippedOverflowCount = 0;
 
-  const recordSkip = (label, reason) => {
-    if (skipped.length < MAX_PACK_SKIPPED_EXAMPLES) {
-      skipped.push({ label, reason });
-    } else {
-      skippedOverflowCount++;
-    }
-  };
+  const recordSkip = (label, reason) => skipCollector.add(label, reason);
 
   const realBaseDir = realOrNull(baseDir) || path.resolve(baseDir);
   const toLabel = (absPath) => {
@@ -1727,13 +1764,10 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     if (st.isDirectory()) walkDirectoryTarget(resolved);
     else if (st.isFile()) pushFile(resolved, { fromWalk: false, isSymlink });
   }
-  if (skippedOverflowCount > 0) {
-    skipped.push({ label: `+${skippedOverflowCount} more skipped file(s)`, reason: "skipped_overflow" });
-  }
   if (omittedByFileCap > 0) {
-    skipped.push({ label: `+${omittedByFileCap} eligible file(s)`, reason: "max_file_cap" });
+    skipCollector.addCapSummary(`+${omittedByFileCap} eligible file(s)`, "max_file_cap", omittedByFileCap);
   }
-  return { files, skipped, omittedByFileCap, omittedByDepthCap };
+  return { files, skipCollector, omittedByFileCap, omittedByDepthCap };
 }
 
 function handlePackCommand(rest) {
@@ -1767,27 +1801,27 @@ function handlePackCommand(rest) {
   try { callerConvId = resolveCallerEnvId(); } catch {}
   const atlas = loadSpleenAtlas();
   const entries = [];
-  const skipped = [];
+  const skipCollector = createSkippedCollector(MAX_PACK_SKIPPED_EXAMPLES);
   const notices = [];
   let totalBytes = 0;
 
   const appendCollectedPackEntries = (collectedFiles) => {
     for (const f of collectedFiles) {
-      if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
+      if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipCollector.add(f.label, "total_byte_cap"); continue; }
       let opened;
       try { opened = openRegularFile(f.absPath, { followSymlinks: Boolean(f.isSymlink), expectedPath: f.realPath }); } catch {
-        skipped.push({ label: f.label, reason: "unreadable" });
+        skipCollector.add(f.label, "unreadable");
         continue;
       }
-      if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
+      if (!opened) { skipCollector.add(f.label, "unreadable"); continue; }
       try {
         const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
         const cls = classifyPackFile(f.label, buf, atlas);
-        if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
+        if (!cls.eligible) { skipCollector.add(f.label, cls.reason); continue; }
         entries.push({ label: f.label, content: cls.text });
         totalBytes += buf.length;
       } catch (err) {
-        skipped.push({ label: f.label, reason: err?.code === "EFBIG" ? "oversized" : "unreadable" });
+        skipCollector.add(f.label, err?.code === "EFBIG" ? "oversized" : "unreadable");
       } finally {
         fs.closeSync(opened.fd);
       }
@@ -1843,8 +1877,8 @@ function handlePackCommand(rest) {
     const includes = opts.include || [];
     const excludes = opts.exclude || [];
     const diffNameArgs = hasCommitRef
-      ? ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref, "--"]
-      : ["-c", "core.safecrlf=false", "diff", "--cached", "--name-only", "-z"];
+      ? ["-c", "core.safecrlf=false", "diff", "--no-renames", "--name-only", "-z", ref, "--"]
+      : ["-c", "core.safecrlf=false", "diff", "--no-renames", "--cached", "--name-only", "-z"];
     const changedRes = spawnSync("git", diffNameArgs, {
       cwd: gitRoot, encoding: "utf8", maxBuffer: 2 * 1024 * 1024
     });
@@ -1858,14 +1892,14 @@ function handlePackCommand(rest) {
       const abs = path.resolve(gitRoot, rel);
       const label = rel.replace(/\\/g, "/");
       if (!matchesScope(label)) continue;
-      if (isProtectedPackSourcePath(abs, callerConvId)) {
-        skipped.push({ label, reason: "protected" });
+      const realAbs = realOrNull(abs);
+      if (isProtectedPackSourcePath(abs, callerConvId) || (realAbs && isProtectedPackSourcePath(realAbs, callerConvId))) {
+        skipCollector.add(label, "protected");
         continue;
       }
-      const realAbs = realOrNull(abs);
       const pathSkip = isSkippablePackPath(label) || (realAbs && isSkippablePackPath(realAbs));
       if (pathSkip) {
-        skipped.push({ label, reason: pathSkip });
+        skipCollector.add(label, pathSkip);
         continue;
       }
       if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) continue;
@@ -1902,8 +1936,8 @@ function handlePackCommand(rest) {
         }
       };
       const diffBaseArgs = hasCommitRef
-        ? ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", ref, "--"]
-        : ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", "--cached", "--"];
+        ? ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", "--no-renames", ref, "--"]
+        : ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", "--no-renames", "--cached", "--"];
       for (const chunk of diffChunks) {
         const remBytes = PX_MAX_TOTAL_SOURCE_BYTES - totalBytes - diffBytes;
         if (remBytes <= 0) {
@@ -1938,13 +1972,25 @@ function handlePackCommand(rest) {
       }
       const diffOut = diffParts.join("");
       if (diffOut.trim()) {
-        entries.push({ label: hasCommitRef ? `git-diff:${ref}` : "git-diff:staged", content: diffOut });
-        totalBytes += Buffer.byteLength(diffOut, "utf8");
+        const diffLabel = hasCommitRef ? `git-diff:${ref}` : "git-diff:staged";
+        const diffCls = classifyPackFile("git-diff.patch", Buffer.from(diffOut, "utf8"), atlas);
+        if (!diffCls.eligible) {
+          skipCollector.add(diffLabel, diffCls.reason);
+        } else {
+          entries.push({
+            label: diffLabel,
+            content: diffCls.text,
+            preserveLineBreaks: true,
+            lineNumbers: false,
+            layoutCols: 2
+          });
+          totalBytes += Buffer.byteLength(diffCls.text, "utf8");
+        }
       }
     }
     if (opts.git) {
       const untrackedRes = spawnSync("git", ["-c", "core.safecrlf=false", "ls-files", "--others", "--exclude-standard", "-z"], {
-        cwd: gitRoot, encoding: "utf8", maxBuffer: 2 * 1024 * 1024
+        cwd: gitRoot, encoding: "utf8", maxBuffer: 8 * 1024 * 1024
       });
       if (untrackedRes.error || untrackedRes.status !== 0) {
         const detail = String(untrackedRes.stderr || untrackedRes.error?.message || "git ls-files failed").trim();
@@ -1952,37 +1998,57 @@ function handlePackCommand(rest) {
       }
       const untracked = String(untrackedRes.stdout || "").split("\0").filter((s) => s.length > 0);
       const safeUntracked = [];
+      let untrackedOmitted = 0;
       for (const rel of untracked) {
         const abs = path.resolve(gitRoot, rel);
         const label = rel.replace(/\\/g, "/");
         if (!matchesScope(label)) continue;
+        if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) continue;
+        if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) continue;
         if (isProtectedPackSourcePath(abs, callerConvId)) {
-          skipped.push({ label, reason: "protected" });
+          skipCollector.add(label, "protected");
           continue;
         }
+        let realTarget = null;
         try {
-          if (fs.lstatSync(abs).isSymbolicLink()) {
-            const realTarget = realOrNull(abs);
-            if (!realTarget || !isContainedInDir(realTarget, gitRoot)) {
-              skipped.push({ label, reason: "symlink_escape" });
-              continue;
-            }
+          const lst = fs.lstatSync(abs);
+          realTarget = realOrNull(abs);
+          if (lst.isSymbolicLink() && (!realTarget || !isContainedInDir(realTarget, gitRoot))) {
+            skipCollector.add(label, "symlink_escape");
+            continue;
           }
         } catch {
-          skipped.push({ label, reason: "unreadable" });
+          skipCollector.add(label, "unreadable");
+          continue;
+        }
+        if (realTarget && isProtectedPackSourcePath(realTarget, callerConvId)) {
+          skipCollector.add(label, "protected");
+          continue;
+        }
+        const pathSkip = isSkippablePackPath(label) || (realTarget && isSkippablePackPath(realTarget));
+        if (pathSkip) {
+          skipCollector.add(label, pathSkip);
+          continue;
+        }
+        if (safeUntracked.length >= MAX_PACK_FILES) {
+          untrackedOmitted++;
           continue;
         }
         safeUntracked.push(rel);
       }
+      if (untrackedOmitted > 0) {
+        skipCollector.addCapSummary(`+${untrackedOmitted} untracked file(s)`, "max_file_cap", untrackedOmitted);
+        notices.push(`Untracked file scan truncated (${untrackedOmitted} file(s) beyond ${MAX_PACK_FILES}-file cap).`);
+      }
       const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId, baseDir: gitRoot, containmentRoot: gitRoot });
-      for (const s of collected.skipped) skipped.push(s);
+      skipCollector.merge(collected.skipCollector);
       appendCollectedPackEntries(collected.files);
     }
   } else {
     const targets = positional.length > 0 ? positional : ["."];
     const containmentRoot = detectGitRepoRoot(process.cwd()) || process.cwd();
     const collected = collectPackFiles(targets, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId, containmentRoot });
-    for (const s of collected.skipped) skipped.push(s);
+    skipCollector.merge(collected.skipCollector);
     if (collected.omittedByFileCap > 0 || collected.omittedByDepthCap > 0) {
       const parts = [];
       if (collected.omittedByFileCap > 0) parts.push(`${collected.omittedByFileCap} eligible file(s) beyond ${MAX_PACK_FILES}-file cap`);
@@ -1992,24 +2058,30 @@ function handlePackCommand(rest) {
     appendCollectedPackEntries(collected.files);
   }
 
+  const skipped = skipCollector.toArray();
+  const skippedTotal = skipCollector.totalCount;
+
   if (entries.length === 0) {
-    emitError(`No eligible source files to pack${skipped.length ? ` (skipped ${skipped.length}: ${skipped.slice(0, 5).map((s) => `${s.label}=${s.reason}`).join(", ")})` : ""}.`, asJson);
+    emitError(`No eligible source files to pack${skippedTotal ? ` (skipped ${skippedTotal}: ${skipped.slice(0, 5).map((s) => `${s.label}=${s.reason}`).join(", ")})` : ""}.`, asJson);
   }
 
   const effectiveModel = opts.model || resolveCallerSessionModel(callerConvId);
   const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
   const packed = packEntriesToVisual(entries, {
     model: effectiveModel,
+    requireResolvedModel: Boolean(callerConvId) && !opts.model,
     maxPages,
+    allowTruncated: opts["max-pages"] !== undefined,
     outBaseDir,
     prune: isManaged,
     lineNumbers: !opts["no-line-numbers"],
     force: Boolean(opts.force),
-    skipped
+    skipped,
+    skippedTotal
   });
 
   if (!packed.applied) {
-    if (asJson) console.log(JSON.stringify({ applied: false, reason: packed.reason, detail: packed.detail, skipped }, null, 2));
+    if (asJson) console.log(JSON.stringify({ applied: false, reason: packed.reason, detail: packed.detail, skipped, skippedTotal }, null, 2));
     else console.log(`[Visual Pack Skipped: ${packed.reason}] ${packed.detail}`);
     return;
   }

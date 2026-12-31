@@ -538,8 +538,10 @@ export async function handleInspectionTool(ctx) {
                 if (!outBaseDir) outBaseDir = path.join(getProfileHomeDir(), ".gemini", "cache", "agy-context-px");
                 const packed = px.packEntriesToVisual(entries, {
                   model: activeModel,
+                  requireResolvedModel: true,
                   pxMode,
                   minBytes: px.PX_AUTO_PACK_MIN_BYTES,
+                  allowTruncated: false,
                   outBaseDir,
                   prune: true,
                   skipped
@@ -548,7 +550,7 @@ export async function handleInspectionTool(ctx) {
                   const summary = px.formatVisualPackSummary(packed, { maxInlineBytes: 6000, kind: "code" });
                   respond({
                     decision: "deny",
-                    reason: `Antigravity Governance: Native 'read_many_files' was auto-packed into dense visual pages (~2x fewer fresh input tokens, full source preserved).\n${summary}`
+                    reason: `Antigravity Governance: Native 'read_many_files' was auto-packed into dense visual pages (full source preserved; trades ~2x slower short-turn latency / higher thinking tokens for ~2x fewer fresh input tokens).\n${summary}`
                   });
                 }
               }

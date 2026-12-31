@@ -109,8 +109,12 @@ try {
     workspacePath: typeof payload.workspacePath === "string" ? payload.workspacePath.trim() : "",
     hasExplicitCwd: typeof payload.cwd === "string" && payload.cwd === payload.cwd.trim() && path.isAbsolute(payload.cwd),
     transcriptPath: typeof payload.transcriptPath === "string" ? payload.transcriptPath.trim() : "",
-    artifactDirectoryPath: typeof payload.artifactDirectoryPath === "string" ? payload.artifactDirectoryPath.trim() : "",
-    modelName: typeof payload.modelName === "string" ? payload.modelName.trim() : ""
+    artifactDirectoryPath: typeof (payload.artifactDirectoryPath || payload.artifact_directory_path) === "string"
+      ? String(payload.artifactDirectoryPath || payload.artifact_directory_path).trim()
+      : "",
+    modelName: typeof (payload.modelName || payload.model_name) === "string"
+      ? String(payload.modelName || payload.model_name).trim()
+      : ""
   };
 
   if (toolName === "run_command") {

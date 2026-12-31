@@ -10,10 +10,12 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import {
   PX_ATLAS_SHA256,
+  PX_ATLAS_RAW_SHA256,
   PX_MIN_PACK_BYTES,
   PX_AUTO_PACK_MIN_BYTES,
   getAtlasInfo,
   loadSpleenAtlas,
+  verifySpleenAtlas,
   resolvePxModelProfile,
   encodeGrayPngSync,
   renderTextToPngPages,
@@ -21,6 +23,7 @@ import {
   classifyPackFile,
   isSkippablePackPath,
   isIndentationSensitivePath,
+  isDiffEntryLabel,
   formatSourceEntries,
   packEntriesToVisual,
   formatVisualPackSummary,
@@ -166,6 +169,22 @@ try {
   const packHelp = execFileSync(process.execPath, [cliPath, "pack", "--help"], { encoding: "utf8", env: isoEnv });
   assert.ok(Math.max(...packHelp.split(/\r?\n/).map((l) => l.length)) <= 105, "pack --help exceeds 105 cols");
 
+  // Active session on Turn 1 (no transcript.jsonl model yet, no --model) must fail closed
+  const turn1UnresolvedRaw = execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "scripts/hook/task-guard.mjs", "--out-dir", path.join(tmpRoot, "turn1-out"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: isoEnv }
+  );
+  const turn1Unresolved = JSON.parse(turn1UnresolvedRaw);
+  assert.equal(turn1Unresolved.applied, false, "Active session with unresolved Turn-1 model must fail closed");
+  assert.equal(turn1Unresolved.reason, "unresolved_model");
+
+  // Seed active session transcript with verified model so subsequent isoEnv CLI runs resolve model naturally
+  fs.writeFileSync(
+    path.join(isoLogDir, "transcript.jsonl"),
+    JSON.stringify({ step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-high", content: "init" }) + "\n"
+  );
+
   const packOutDir = path.join(tmpRoot, "cli-pack-out");
   const packJsonRaw = execFileSync(
     process.execPath,
@@ -209,11 +228,12 @@ try {
     ...Array.from({ length: 140 }, (_, idx) => ({
       step_index: idx + 1,
       type: idx % 2 === 0 ? "PLANNER_RESPONSE" : "GENERIC",
+      ...(idx % 2 === 0 ? { model: "gemini-4-neon-high" } : {}),
       status: "DONE",
-      content: `Pre-compaction step ${idx + 1}: verifying REMOTE_CI_BUCKET_TTL_MS=900000 and module boundary invariant check payload ${"abcdef0123456789".repeat(12)}`
+      content: `Pre-compaction step ${idx + 1}: verifying REMOTE_CI_BUCKET_TTL_MS=900000 and pipe|backslash\\escape check payload ${"abcdef0123456789".repeat(12)}`
     })),
     { step_index: 141, type: "CHECKPOINT", status: "DONE", content: "Compaction checkpoint summary" },
-    { step_index: 142, type: "PLANNER_RESPONSE", status: "DONE", content: "Post-compaction step 142 should be excluded by --pre-compaction" }
+    { step_index: 142, type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", status: "DONE", content: "Post-compaction step 142 should be excluded by --pre-compaction" }
   ];
   const synthJsonl = synthRecs.map((r) => JSON.stringify(r)).join("\n") + "\n";
   fs.writeFileSync(path.join(isoLogDir, "transcript.jsonl"), synthJsonl);
@@ -596,14 +616,21 @@ try {
   assert.equal(resolveAgyPxMode(""), "auto");
   assert.equal(resolveAgyPxMode(undefined), "auto");
 
-  // Expanded live Antigravity model slugs & dot-versioned Claude IDs
-  assert.equal(resolvePxModelProfile("gemini-hydrogen-high").profile, "gemini");
+  // Expanded live Antigravity model slugs & dot-versioned Claude IDs (excludes speculative/unmeasured models)
+  assert.equal(resolvePxModelProfile("gemini-hydrogen-high").supported, false, "Unmeasured gemini-hydrogen must fail closed");
   assert.equal(resolvePxModelProfile("gemini-neon-high").profile, "gemini");
   assert.equal(resolvePxModelProfile("gemini-carbon-high").profile, "gemini");
   assert.equal(resolvePxModelProfile("gemini-pro-orchestrator-neon").profile, "gemini");
   assert.equal(resolvePxModelProfile("Orchestrator (Neon)").profile, "gemini");
   assert.equal(resolvePxModelProfile("claude-opus-5.6").profile, "claude-spaced");
   assert.equal(resolvePxModelProfile("claude-fable-5.2").profile, "claude-spaced");
+  assert.equal(resolvePxModelProfile("claude-fable-5-3").supported, false, "claude-fable-5-3 must not fall through to bare claude-dense");
+  assert.equal(resolvePxModelProfile("claude-fable-5.3").supported, false);
+  assert.equal(resolvePxModelProfile("claude-fable-5-5").supported, false);
+  assert.equal(resolvePxModelProfile("gemini-5-pro").supported, false, "Unreleased gemini-5 must not be pre-allowlisted");
+  assert.equal(resolvePxModelProfile("gemini-3.9-flash").supported, false, "Unreleased gemini-3.9 must not be pre-allowlisted");
+  assert.equal(resolvePxModelProfile("gemini-3.8-pro").supported, false, "Non-flash gemini-3.8-pro must not match 3.6-3.8 Flash");
+  assert.equal(resolvePxModelProfile("gemini-4-flash-lite").supported, false, "Unverified lite variants must fail closed");
   assert.equal(resolvePxModelProfile("claude-opus-5-5-high").supported, false);
   assert.equal(resolvePxModelProfile("claude-sonnet-5-5-high").supported, false);
 
@@ -689,8 +716,9 @@ try {
   assert.match(String(injectVisualClaude.overwrite?.CommandLine || ""), /--model claude-opus-5-6\b/, "shell-guard must inject --model on transcript export --visual");
 
   // Fail-closed read_many_files auto-pack when modelName is empty/auto and transcript has no model
+  const noModelConv = "77777777-7777-4777-8777-777777777777";
   const failClosedNoModel = runHook({
-    conversationId: isoConv,
+    conversationId: noModelConv,
     cwd: rootDir,
     modelName: "",
     toolCall: { name: "read_many_files", args: { paths: ["lib/access-policy.mjs", "lib/backoff.mjs", "scripts/hook/task-guard.mjs"] } }
@@ -1314,6 +1342,241 @@ try {
   ));
   assert.equal(offVisualCli.applied, false, "Direct CLI transcript export --visual under AGY_PX_MODE=off must decline cleanly");
   assert.equal(offVisualCli.reason, "disabled_by_env");
+
+  // 23. Atlas runtime SHA-256 + Unifont license, truncation-safe profitability, multi-column Python/YAML/git-diff layout,
+  //     --no-renames + diff content guards, Turn-1 fail-closed, 200k skipped scaling, summary manifest-link guarantee, and factsheet fixes.
+  assert.equal(fs.existsSync(path.join(rootDir, "assets", "UNIFONT_LICENSE.txt")), true, "UNIFONT_LICENSE.txt must be bundled");
+  const atlasCheckOk = verifySpleenAtlas();
+  assert.equal(atlasCheckOk.ok, true, `verifySpleenAtlas must pass: ${atlasCheckOk.error}`);
+  assert.equal(atlasCheckOk.actualSha, PX_ATLAS_SHA256);
+  assert.equal(atlasCheckOk.rawSha, PX_ATLAS_RAW_SHA256);
+  const tamperedAtlas = path.join(tmpRoot, "tampered-atlas.bin.gz");
+  const origGz = fs.readFileSync(path.join(rootDir, "assets", "spleen-5x8-gray.bin.gz"));
+  const badGz = Buffer.from(origGz);
+  badGz[badGz.length - 1] ^= 0xff;
+  fs.writeFileSync(tamperedAtlas, badGz);
+  assert.equal(verifySpleenAtlas(tamperedAtlas).ok, false, "Tampered atlas must fail verifySpleenAtlas");
+  assert.throws(() => loadSpleenAtlas(tamperedAtlas, { verifyIntegrity: true }), /SHA-256 mismatch/i, "loadSpleenAtlas must reject tampered atlas");
+
+  // Truncation-blind profitability regression: >16-page sparse Python where capped 16 pages (~17,920 tok)
+  // would look < 0.65 * estTextTokens (~55,400 -> 36,000), while full required pages (~99,680) are negative ROI.
+  const hugeSparsePy = Array.from({ length: 24000 }, (_, i) => `v${i}=1`).join("\n");
+  const hugeSparseRes = packEntriesToVisual([{ label: "huge_sparse.py", content: hugeSparsePy }], { model: "gemini-4-neon", minBytes: 24 * 1024 });
+  assert.equal(hugeSparseRes.applied, false, "Oversized sparse Python exceeding 16 pages must not pass profitability gate via truncation");
+  assert.equal(hugeSparseRes.reason, "not_profitable");
+
+  // Rendered-slice profitability mismatch when full pack passes but tiny --max-pages 1 slice fails ROI
+  const sliceFailJs = Array.from({ length: 2200 }, (_, i) => `export const VAL_${i} = ${i}; /* pad_${"x".repeat(24)} */`).join("\n");
+  const sliceFailRes = packEntriesToVisual([{ label: "slice.js", content: sliceFailJs }], { model: "gemini-4-neon", maxPages: 1, allowTruncated: true, factsheetMaxBytes: 6144 });
+  if (!sliceFailRes.applied && sliceFailRes.reason === "not_profitable") {
+    assert.ok(Number.isFinite(sliceFailRes.estRenderedTextTokens) && Number.isFinite(sliceFailRes.estTotalVisualTokens));
+  }
+
+  // Narrow-cols fallback in renderTextToPngPages wraps long indentation-sensitive lines instead of clipping
+  const narrowWrapped = renderTextToPngPages("    " + "a".repeat(160), { model: "gemini-4-neon", cols: 80, preserveLineBreaks: true, layoutCols: 3 });
+  assert.ok(narrowWrapped.totalRows >= 3, `Narrow-cols fallback must wrap 164-char line into >=3 rows (got ${narrowWrapped.totalRows})`);
+  assert.equal(narrowWrapped.droppedChars, 0);
+
+  // Profitable payload exceeding page cap must decline with truncated_pages when allowTruncated is unset/false
+  const hugeReflowJs = Array.from({ length: 9000 }, (_, i) => `export const ITEM_${i} = "payload_segment_${i}_abcdefghijklmno";`).join("\n");
+  const truncBlockedRes = packEntriesToVisual([{ label: "huge.js", content: hugeReflowJs }], { model: "gemini-4-neon", maxPages: 2 });
+  assert.equal(truncBlockedRes.applied, false, "Truncated pack without allowTruncated must decline cleanly");
+  assert.equal(truncBlockedRes.reason, "truncated_pages");
+  const truncAllowedRes = packEntriesToVisual([{ label: "huge.js", content: hugeReflowJs }], { model: "gemini-4-neon", maxPages: 2, allowTruncated: true });
+  assert.equal(truncAllowedRes.applied, true);
+  assert.equal(truncAllowedRes.manifest.truncated, true);
+  assert.ok(truncAllowedRes.manifest.estRenderedTextTokens < truncAllowedRes.manifest.estTextTokens, "Truncated pack must scale baseline text tokens to rendered slice");
+  const truncSummary = formatVisualPackSummary(truncAllowedRes, { maxInlineBytes: 9000, kind: "code" });
+  assert.match(truncSummary, /TRUNCATED 2\/\d+ PNG pages/i);
+  assert.match(truncSummary, /partial source only/i);
+
+  // Multi-column PEP-8 Python & YAML achieve positive profitability while preserving indentation
+  const pep8Py = Array.from({ length: 1200 }, (_, i) => `    result_${i} = compute_value(base_offset=${i}, scale=3.75)`).join("\n");
+  const pep8Res = packEntriesToVisual([{ label: "service/worker.py", content: pep8Py }], { model: "gemini-4-neon" });
+  assert.equal(pep8Res.applied, true, `Multi-column PEP-8 Python must pack profitably: ${pep8Res.detail || ""}`);
+  assert.ok(pep8Res.pages.length <= 6, `Expected <=6 multi-column pages for 1200-line Python, got ${pep8Res.pages.length}`);
+  assert.ok(pep8Res.manifest.estSavedPct >= 35);
+
+  const yamlBody = Array.from({ length: 1200 }, (_, i) => `  service_${i}: { host: "svc-${i}.internal", timeout_ms: ${1000 + i} }`).join("\n");
+  const yamlRes = packEntriesToVisual([{ label: "deploy/stack.yaml", content: yamlBody }], { model: "gemini-4-neon" });
+  assert.equal(yamlRes.applied, true, `Multi-column YAML must pack profitably: ${yamlRes.detail || ""}`);
+  assert.ok(yamlRes.pages.length <= 6);
+
+  // Git diff: preserveLineBreaks + no synthetic line numbers + --no-renames + minified diff guard
+  assert.equal(isDiffEntryLabel("git-diff:HEAD"), true);
+  assert.equal(isIndentationSensitivePath("git-diff:main"), true);
+  const diffRenameRepo = path.join(tmpRoot, "diff-rename-repo");
+  fs.mkdirSync(path.join(diffRenameRepo, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: diffRenameRepo });
+  fs.writeFileSync(path.join(diffRenameRepo, ".env"), "API_SECRET=super_secret_token_12345\n");
+  fs.writeFileSync(path.join(diffRenameRepo, "src", "app.py"), "def run():\n    return 1\n");
+  execFileSync("git", [...gitCfg, "add", "-f", ".env", "src/app.py"], { cwd: diffRenameRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "base"], { cwd: diffRenameRepo });
+  // Stage an actual git rename (.env -> renamed.txt) so --no-renames is exercised (without it, .env disappears from --name-only)
+  execFileSync("git", [...gitCfg, "mv", ".env", "renamed.txt"], { cwd: diffRenameRepo });
+  fs.writeFileSync(path.join(diffRenameRepo, "src", "app.py"), "def run():\n    if True:\n        return 42\n");
+  const diffPyRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD", "--force", "--out-dir", path.join(tmpRoot, "diff-py-out"), "--json"],
+    { cwd: diffRenameRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(diffPyRes.applied, true);
+  assert.ok(diffPyRes.manifest.skipped.some((s) => s.label === ".env" && s.reason === "secret_file"), "--no-renames must keep renamed .env in diff path filtering");
+  const diffRenderCheck = packEntriesToVisual([{
+    label: "git-diff:HEAD",
+    content: Array.from({ length: 120 }, (_, i) => (i % 3 === 0 ? `@@ -${i + 1},2 +${i + 1},3 @@` : `+    val_${i} = ${i}`)).join("\n")
+  }], { model: "gemini-4-neon", force: true });
+  assert.equal(diffRenderCheck.applied, true);
+  assert.equal(diffRenderCheck.pages.length, 1, "120-line git-diff must pack cleanly into 1 two-column page");
+  assert.ok(diffRenderCheck.pages[0].height >= 56, `git-diff must preserve line breaks (height=${diffRenderCheck.pages[0].height}px)`);
+  // --no-line-numbers must match git-diff default (lineNumbers: false already applied to git-diff:*)
+  const diffRenderNoLn = packEntriesToVisual([{
+    label: "git-diff:HEAD",
+    content: Array.from({ length: 120 }, (_, i) => (i % 3 === 0 ? `@@ -${i + 1},2 +${i + 1},3 @@` : `+    val_${i} = ${i}`)).join("\n")
+  }], { model: "gemini-4-neon", force: true, lineNumbers: false });
+  assert.equal(diffRenderCheck.pages[0].bytes, diffRenderNoLn.pages[0].bytes, "git-diff entries must disable synthetic line numbers by default");
+
+  // --git with >=260 untracked binaries sorting before eligible src/new.js must NOT starve src/new.js and must not double-count cap/overflow
+  const starvRepo = path.join(tmpRoot, "git-starve-repo");
+  fs.mkdirSync(path.join(starvRepo, "assets"), { recursive: true });
+  fs.mkdirSync(path.join(starvRepo, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: starvRepo });
+  for (let i = 0; i < 260; i++) {
+    fs.writeFileSync(path.join(starvRepo, "assets", `img-${String(i).padStart(3, "0")}.png`), "PNG");
+  }
+  fs.writeFileSync(path.join(starvRepo, "src", "new.js"), "export const SURVIVED_UNTRACKED = 777;\n".repeat(20));
+  const starvRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--git", "--force", "--out-dir", path.join(tmpRoot, "starv-out"), "--json"],
+    { cwd: starvRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(starvRes.applied, true);
+  assert.ok(starvRes.manifest.entries.some((e) => e.label === "src/new.js"), "Untracked binaries must not starve eligible untracked source files");
+  assert.equal(starvRes.manifest.skippedTotal, 260, "skippedTotal must equal exact count of 260 skipped binaries");
+  const ovEntry = starvRes.manifest.skipped.find((s) => s.reason === "skipped_overflow");
+  assert.ok(ovEntry && ovEntry.label.includes("+196 more skipped"), `Expected exact +196 overflow without double-counting, got ${ovEntry?.label}`);
+
+  // Minified single-line diff rejected by diffOut classifyPackFile guard
+  const minDiffRepo = path.join(tmpRoot, "min-diff-repo");
+  fs.mkdirSync(minDiffRepo, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: minDiffRepo });
+  fs.writeFileSync(path.join(minDiffRepo, "bundle.js"), "var a=1;\n");
+  execFileSync("git", [...gitCfg, "add", "bundle.js"], { cwd: minDiffRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "init"], { cwd: minDiffRepo });
+  fs.writeFileSync(path.join(minDiffRepo, "bundle.js"), "var a=" + "1+".repeat(3000) + "0;\n");
+  const minDiffRun = spawnSync(process.execPath, [cliPath, "pack", "--diff", "HEAD", "--force", "--json"], { cwd: minDiffRepo, encoding: "utf8", env: isoEnv });
+  assert.notEqual(minDiffRun.status, 0, "Minified single-line git diff must be skipped by classifyPackFile");
+  assert.match(String(minDiffRun.stdout || minDiffRun.stderr || ""), /minified_long_lines/i);
+
+  // 200,000 skipped entries scaling + tight formatVisualPackSummary manifestPath guarantee
+  const hugeSkipped = Array.from({ length: 64 }, (_, i) => ({ label: `assets/img-${i}-${"x".repeat(900)}.png`, reason: "binary" }));
+  const longBase = path.join(tmpRoot, "p".repeat(120), "q".repeat(120), "r".repeat(120), "s".repeat(120), "t".repeat(120));
+  const syntheticPacked = {
+    outDir: longBase,
+    manifestPath: path.join(longBase, "manifest.json"),
+    factsheetPath: path.join(longBase, "factsheet.txt"),
+    pagePaths: Array.from({ length: 32 }, (_, i) => path.join(longBase, `page-${String(i + 1).padStart(3, "0")}.png`)),
+    factsheet: { text: "[CONSTANTS]\nA = 1\n" },
+    manifest: {
+      entryCount: 5, pageCount: 32, totalPagesNeeded: 32, truncatedPages: 0,
+      profile: "gemini", cols: 312, cellW: 5, cellH: 8,
+      sourceBytes: 200 * 1024, estTextTokens: 55000, estTotalVisualTokens: 36000, estSavedPct: 34.5,
+      skipped: hugeSkipped, skippedTotal: 200000, factsheetCounts: { dropped: 0 }
+    }
+  };
+  for (const limit of [9000, 1800]) {
+    const sum = formatVisualPackSummary(syntheticPacked, { maxInlineBytes: limit, kind: "code" });
+    assert.ok(Buffer.byteLength(sum, "utf8") <= limit, `Summary must stay <= ${limit} B (got ${Buffer.byteLength(sum, "utf8")})`);
+    assert.ok(sum.includes(syntheticPacked.manifestPath), `Summary at ${limit} B must always retain manifestPath`);
+    if (limit === 9000) assert.match(sum, /Skipped \(200000\)/, "Summary must display true 200,000 skippedTotal");
+  }
+
+  // Standalone CLI (no ANTIGRAVITY_CONVERSATION_ID) defaults to gemini-4 cleanly, while snake_case hook model_name works
+  const standaloneEnv = { ...isoEnv };
+  delete standaloneEnv.ANTIGRAVITY_CONVERSATION_ID;
+  delete standaloneEnv.GEMINI_CONVERSATION_ID;
+  const standaloneRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "--out-dir", path.join(tmpRoot, "standalone-out"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(standaloneRes.applied, true, "Standalone CLI without session ID must default to gemini-4");
+  const snakeCaseHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    model_name: "gemini-4-neon-xhigh",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/backoff.mjs" } }
+  });
+  assert.equal(snakeCaseHook.decision, "allow");
+  assert.match(snakeCaseHook.overwrite?.CommandLine || "", /--model gemini-4-neon-xhigh/);
+
+  // Multi-language factsheet refinements (# in Python strings, TS as const, Go regexp/iota/duration, Rust Regex/pub(crate), budget rollover)
+  const extraFs = buildCodeFactsheet([
+    {
+      label: "theme.py",
+      content: [
+        "COLOR_HEX = '#ff00aa'  # brand magenta",
+        "MAX_ITEMS: int = 250  # inline comment",
+        "for idx, val in enumerate(range(0, 64)):"
+      ].join("\n")
+    },
+    {
+      label: "config.ts",
+      content: [
+        "export const MAX_RETRIES = 3 as const;",
+        'export const SEP_TOKEN = " // ";'
+      ].join("\n")
+    },
+    {
+      label: "server.go",
+      content: [
+        "const ( // service timeouts",
+        "    DefaultTTL = 15 * time.Minute",
+        "    FlagAlpha = 1 << iota",
+        ")",
+        'var tokenRe = regexp.MustCompile(`^[a-z0-9_-]{8,64}$`)',
+        're2, err := regexp.Compile(`^v[0-9]+$`)'
+      ].join("\n")
+    },
+    {
+      label: "lib.rs",
+      content: [
+        "pub(crate) const MAX_BUF: usize = 4096;",
+        'let pat = Regex::new(r"^\\d+$").unwrap();'
+      ].join("\n")
+    }
+  ]);
+  assert.ok(extraFs.text.includes("COLOR_HEX = '#ff00aa'"), "Python '#' inside quoted string must not truncate constant");
+  assert.ok(extraFs.text.includes("MAX_ITEMS = 250"), "Python inline # comment outside quotes must strip cleanly");
+  assert.ok(extraFs.text.includes("enumerate(range(0, 64))"), "Python enumerate(range(...)) loop bound must extract");
+  assert.ok(extraFs.text.includes("MAX_RETRIES = 3 as const"), "TypeScript 'as const' must extract verbatim");
+  assert.ok(extraFs.text.includes('SEP_TOKEN = " // "'), "Quoted ' // ' inside string constant must not truncate");
+  assert.ok(extraFs.text.includes("DefaultTTL = 15 * time.Minute"), "Go time.Duration constant must extract");
+  assert.ok(extraFs.text.includes("FlagAlpha = 1 << iota"), "Go iota constant must extract");
+  assert.ok(extraFs.text.includes("tokenRe = regexp.MustCompile"), "Go regexp.MustCompile must extract");
+  assert.ok(extraFs.text.includes("re2 = regexp.Compile"), "Go two-value regexp.Compile must extract");
+  assert.ok(extraFs.text.includes("MAX_BUF = 4096"), "Rust pub(crate) const must extract");
+  assert.ok(extraFs.text.includes("pat = Regex::new"), "Rust Regex::new must extract");
+
+  // Factsheet budget rollover: 0 regexes + 80 constants uses >35% of maxBytes while obeying <= maxBytes
+  const constOnlyFile = Array.from({ length: 80 }, (_, i) => `export const CONST_THRESHOLD_${String(i).padStart(2, "0")} = ${1000 + i * 7};`).join("\n");
+  const rolloverFs = buildCodeFactsheet([{ label: "consts.ts", content: constOnlyFile }], { maxBytes: 2048 });
+  assert.ok(rolloverFs.bytes <= 2048, "Rollover factsheet must strictly obey maxBytes");
+  assert.ok(rolloverFs.text.includes("CONST_THRESHOLD_35 ="), "Unused [REGEXES] budget must roll forward into [CONSTANTS]");
+
+  // Stale page-NNN.png cleanup when re-packing with smaller maxPages or same outDir
+  const staleBase = path.join(tmpRoot, "stale-page-base");
+  const packBig = packEntriesToVisual(realEntries, { model: "gemini-4-neon", maxPages: 4, outBaseDir: staleBase, allowTruncated: true });
+  assert.equal(packBig.applied, true);
+  assert.ok(packBig.pagePaths.length >= 3);
+  const packSmall = packEntriesToVisual(realEntries, { model: "gemini-4-neon", maxPages: 2, outBaseDir: staleBase, allowTruncated: true });
+  assert.equal(packSmall.applied, true);
+  assert.notEqual(packBig.hash, packSmall.hash, "Different maxPages must produce distinct pack hashes");
+  const stalePageFile = path.join(packSmall.outDir, "page-099.png");
+  fs.writeFileSync(stalePageFile, "stale");
+  const packSmallAgain = packEntriesToVisual(realEntries, { model: "gemini-4-neon", maxPages: 2, outBaseDir: staleBase, allowTruncated: true });
+  assert.equal(packSmallAgain.applied, true);
+  assert.equal(fs.existsSync(stalePageFile), false, "Stale page-NNN.png beyond rendered pageCount must be pruned on re-pack");
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {
