@@ -22,6 +22,8 @@ This page collects every verified measurement and deterministic ceiling in one p
 
 ## 1. Matched Core ACS Visual Context Pack benchmark (`N=3`, multi-file coding & audits)
 
+![Core ACS Visual Context Pack vs. Native File Reading N=3 Benchmark](assets/visual-pack-benchmark.svg)
+
 To evaluate Core ACS outside of transcript forensics, we ran 3 matched multi-file workloads (`162 KB` to `265 KB` across 5 to 8 real repository source files) sequentially for `N=3` full iterations (`9` ACS vs. `9` plugin-isolated Native runs, `18` total runs) in alternating order on `gemini-4-neon-high` (iteration 2 flipped the run order across all 3 workloads; strict isolation via `agy plugin disable/enable agy-context-saver` with `agy-context` stripped from `PATH`, `agy --no-server -p --output-format json --dangerously-skip-permissions`). None of the prompts mentioned `agy-context pack`; the ACS arm discovered and invoked `agy-context pack` spontaneously from `rules/AGENTS.md` on **9 of 9 runs** (`0/9` on Native).
 
 On the same model, a Turn-1 flip probe (`Reply with one word: OK`) measured the exact always-loaded overhead of `rules/AGENTS.md` (`3,392 B`) plus skill metadata at **`+1,257` initial input tokens** (`17,193` ACS vs. `15,936` Native, `0` MCP schemas).

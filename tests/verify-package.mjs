@@ -66,6 +66,7 @@ const REQUIRED = [
   "docs/assets/transcript-access-governance.svg",
   "docs/assets/transcript-cli-benchmark.svg",
   "docs/assets/transcript-cli-vs-native.svg",
+  "docs/assets/visual-pack-benchmark.svg",
   "docs/stylesheets/extra.css"
 ];
 

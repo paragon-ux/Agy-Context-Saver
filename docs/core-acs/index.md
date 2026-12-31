@@ -21,6 +21,8 @@ Core ACS routes noisy test, build, lint, container, and git sync commands throug
 
 ### Visual Context Pack for bulk multi-file reads
 
+![Core ACS Visual Context Pack vs. Native File Reading N=3 Benchmark](../assets/visual-pack-benchmark.svg)
+
 When a task needs holistic understanding across `>= 24 KiB` of workspace source code, `agy-context pack <paths>` (and automatic `PreToolUse` packing on `read_many_files`) renders full line-numbered source code into `1568x720` Spleen `5x8` PNG pages plus a code-tuned verbatim factsheet (`[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[UNICODE_VERBATIM]`, `[TOKENS]`) using Node's built-in `zlib` and a `5.4 KB` gzipped atlas. The agent loads the pages in one parallel native `read_file` turn (`MediaResolution: "high"`, zero MCP schemas, zero API proxy) and keeps targeted verbatim text `read_file` before `edit_file`. Set `AGY_PX_MODE=off` to disable `read_many_files` auto-packing while keeping explicit `agy-context pack`.
 
 ### Bounded file reads and workspace search
