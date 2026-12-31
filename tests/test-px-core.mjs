@@ -251,7 +251,7 @@ try {
   assert.ok(visExp.pagePaths.length >= 1 && visExp.pagePaths.every((p) => fs.existsSync(p)));
   assert.ok(visExp.outDir.includes(path.join(isoConv, "scratch", "px")));
 
-  // 12. PreToolUse Hook: read_many_files auto-pack on >=24 KiB + AGY_PX_MODE=off fallback + shell-guard --visual governance
+  // 12. PreToolUse Hook: read_many_files auto-pack on >=64 KiB + AGY_PX_MODE=off fallback + shell-guard --visual governance
   const runHook = (payload, extraEnv = {}) => JSON.parse(
     execFileSync(process.execPath, [hookPath], {
       input: JSON.stringify(payload),
@@ -2014,6 +2014,144 @@ try {
     assert.notEqual(escapingTargetPack.status, 0, "Standalone symlink escaping its parent directory must be refused");
     assert.match(String(escapingTargetPack.stderr || ""), /symlink escaping/i);
   }
+
+  // 26. PR #29 Re-Review Regression Suite (Submodules, Python Floor-Division Factsheet, Per-File Git Diff Classification)
+  // 26a. Initialized submodules are scanned under their own Git rules (.gitignore respected); uninitialized submodules are explicitly skipped
+  const subSrcRepo = path.join(tmpRoot, "sub-src-repo");
+  const superRepo = path.join(tmpRoot, "super-repo");
+  const uninitClone = path.join(tmpRoot, "super-uninit-clone");
+  fs.mkdirSync(subSrcRepo, { recursive: true });
+  fs.mkdirSync(superRepo, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: subSrcRepo });
+  fs.writeFileSync(path.join(subSrcRepo, ".gitignore"), "ignored_sub.js\n");
+  fs.writeFileSync(path.join(subSrcRepo, "sub_util.js"), "export const SUB_MODULE_VALUE = 4242;\n");
+  execFileSync("git", [...gitCfg, "add", ".gitignore", "sub_util.js"], { cwd: subSrcRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "sub base"], { cwd: subSrcRepo });
+
+  execFileSync("git", ["init", "-q"], { cwd: superRepo });
+  fs.writeFileSync(path.join(superRepo, "main.js"), "export const SUPER_VALUE = 1111;\n");
+  execFileSync("git", [...gitCfg, "add", "main.js"], { cwd: superRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "super base"], { cwd: superRepo });
+  execFileSync("git", [...gitCfg, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subSrcRepo, "libs/submod"], { cwd: superRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "add submodule"], { cwd: superRepo });
+  // Place an ignored file inside the initialized submodule to prove submodule .gitignore is honored
+  fs.writeFileSync(path.join(superRepo, "libs", "submod", "ignored_sub.js"), "export const SUB_IGNORED_SECRET = 9999;\n");
+
+  const subInitPack = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", ".", "--force", "--out-dir", path.join(tmpRoot, "sub-init-out"), "--json"],
+    { cwd: superRepo, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(subInitPack.applied, true);
+  const subInitLabels = subInitPack.manifest.entries.map((e) => e.label);
+  assert.ok(subInitLabels.includes("main.js"), "Superproject main.js must be packed");
+  assert.ok(subInitLabels.includes("libs/submod/sub_util.js"), `Initialized submodule source must be packed (got ${JSON.stringify(subInitLabels)})`);
+  assert.ok(String(subInitPack.factsheet || "").includes("SUB_MODULE_VALUE = 4242"), "Submodule constants must appear in factsheet");
+  assert.equal(String(subInitPack.factsheet || "").includes("SUB_IGNORED_SECRET"), false, "Submodule .gitignore must be honored");
+
+  execFileSync("git", ["-c", "core.safecrlf=false", "clone", "-q", "--no-recurse-submodules", superRepo, uninitClone], { cwd: tmpRoot });
+  const subUninitPack = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", ".", "--force", "--out-dir", path.join(tmpRoot, "sub-uninit-out"), "--json"],
+    { cwd: uninitClone, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(subUninitPack.applied, true);
+  const subUninitLabels = subUninitPack.manifest.entries.map((e) => e.label);
+  assert.ok(subUninitLabels.includes("main.js"), "Superproject main.js must still pack with uninitialized submodule");
+  assert.ok(
+    subUninitPack.manifest.skipped.some((s) => s.label === "libs/submod" && s.reason === "uninitialized_submodule"),
+    "Uninitialized submodule must be reported explicitly in manifest.skipped"
+  );
+  // Direct target on an uninitialized submodule directory also reports uninitialized_submodule
+  const subDirectUninit = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "libs/submod", "main.js", "--force", "--out-dir", path.join(tmpRoot, "sub-uninit-direct-out"), "--json"],
+    { cwd: uninitClone, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(subDirectUninit.applied, true);
+  assert.ok(
+    subDirectUninit.manifest.skipped.some((s) => s.label === "libs/submod" && s.reason === "uninitialized_submodule"),
+    "Directly targeting an uninitialized submodule must report uninitialized_submodule"
+  );
+
+  // 26b. Python floor-division `//` is preserved in buildCodeFactsheet while `#` comments are stripped and JS `//` comments still strip
+  const pyFloorFs = buildCodeFactsheet([
+    {
+      label: "limits.py",
+      content: [
+        "class Limits:",
+        "    HALF: int = 100 // 2",
+        "    QUOT: int = 100 // 3  # floor division comment",
+        '    COLOR_HEX = "#ff00aa"  # hex comment',
+        "    FLOOR_TIGHT = 256//4"
+      ].join("\n")
+    },
+    {
+      label: "limits.js",
+      content: [
+        "export const LIMIT_JS = 100 // trailing js comment",
+        'const URL_SEP = " // "; // trailing comment after quoted slash'
+      ].join("\n")
+    },
+    {
+      label: "git-diff:HEAD",
+      content: "    NEG_HALF = 100 // -2  # unary negative divisor"
+    },
+    {
+      label: "pkg\\Makefile",
+      content: "HALF_MK = 100 // 2 # makefile comment"
+    }
+  ]);
+  assert.ok(pyFloorFs.text.includes("limits.py:L2 HALF = 100 // 2"), `Python floor division must be preserved verbatim, got:\n${pyFloorFs.text}`);
+  assert.ok(pyFloorFs.text.includes("limits.py:L3 QUOT = 100 // 3"), `Python floor division + trailing # comment must preserve // 3, got:\n${pyFloorFs.text}`);
+  assert.ok(pyFloorFs.text.includes('limits.py:L4 COLOR_HEX = "#ff00aa"'), "Python quoted # must stay intact");
+  assert.ok(pyFloorFs.text.includes("limits.py:L5 FLOOR_TIGHT = 256//4"), "Python tight // must stay intact");
+  assert.ok(pyFloorFs.text.includes("limits.js:L1 LIMIT_JS = 100") && !pyFloorFs.text.includes("trailing js comment"), "JS // comment must still be stripped");
+  assert.ok(pyFloorFs.text.includes('limits.js:L2 URL_SEP = " // "'), "JS quoted // must stay intact while trailing // strips");
+  assert.ok(pyFloorFs.text.includes("git-diff:HEAD:L1 NEG_HALF = 100 // -2"), `Unknown/diff label must preserve unary // -2 floor division, got:\n${pyFloorFs.text}`);
+  assert.ok(pyFloorFs.text.includes("pkg\\Makefile:L1 HALF_MK = 100 // 2"), "Windows backslash Makefile label must use hash-only comment rules");
+
+  // 26c. Per-file git diff patch classification: one minified or high-non-ASCII file must NOT reject sibling patches
+  const diffPerFileRepo = path.join(tmpRoot, "diff-perfile-repo");
+  fs.mkdirSync(path.join(diffPerFileRepo, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: diffPerFileRepo });
+  fs.writeFileSync(path.join(diffPerFileRepo, "src", "app.js"), "export const BASE_APP = 1;\n");
+  fs.writeFileSync(path.join(diffPerFileRepo, "data.json"), '{"blob":"init"}\n');
+  fs.writeFileSync(path.join(diffPerFileRepo, "i18n.txt"), "hello\n");
+  execFileSync("git", [...gitCfg, "add", "src/app.js", "data.json", "i18n.txt"], { cwd: diffPerFileRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "base"], { cwd: diffPerFileRepo });
+  fs.writeFileSync(path.join(diffPerFileRepo, "src", "app.js"), 'export const BASE_APP = 1;\nexport const SURVIVED_APP_CHANGE = "SURVIVED_APP_TOKEN=9001";\n');
+  fs.writeFileSync(path.join(diffPerFileRepo, "data.json"), `{"blob":"${"x".repeat(20000)}"}\n`);
+  fs.writeFileSync(path.join(diffPerFileRepo, "i18n.txt"), `${"日本語テスト".repeat(120)}\n`);
+
+  const diffPerFileRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD", "--force", "--out-dir", path.join(tmpRoot, "diff-perfile-out"), "--json"],
+    { cwd: diffPerFileRepo, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(diffPerFileRes.applied, true, "Valid src/app.js diff must still pack when data.json is minified and i18n.txt is non-ASCII");
+  assert.ok(String(diffPerFileRes.factsheet || "").includes("SURVIVED_APP_TOKEN=9001"), "Surviving src/app.js patch must be packed into git-diff entry");
+  assert.ok(
+    diffPerFileRes.manifest.skipped.some((s) => s.label === "data.json" && s.reason === "minified_long_lines"),
+    "Minified data.json diff must be skipped individually as minified_long_lines"
+  );
+  assert.ok(
+    diffPerFileRes.manifest.skipped.some((s) => s.label === "i18n.txt" && s.reason === "high_non_ascii_density"),
+    "Non-ASCII i18n.txt diff must be skipped individually as high_non_ascii_density"
+  );
+  // Non-default user Git diff config (color.ui=always, diff.noprefix=true, diff.mnemonicPrefix=true) must not break splitting or path labels
+  execFileSync("git", ["config", "color.ui", "always"], { cwd: diffPerFileRepo });
+  execFileSync("git", ["config", "diff.noprefix", "true"], { cwd: diffPerFileRepo });
+  execFileSync("git", ["config", "diff.mnemonicPrefix", "true"], { cwd: diffPerFileRepo });
+  const diffCustomCfgRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD", "--force", "--out-dir", path.join(tmpRoot, "diff-custom-cfg-out"), "--json"],
+    { cwd: diffPerFileRepo, encoding: "utf8", env: standaloneEnv }
+  ));
+  assert.equal(diffCustomCfgRes.applied, true, "git diff must stay immune to color.ui=always and diff.noprefix/mnemonicPrefix");
+  assert.ok(String(diffCustomCfgRes.factsheet || "").includes("SURVIVED_APP_TOKEN=9001"));
+  assert.ok(diffCustomCfgRes.manifest.skipped.some((s) => s.label === "data.json" && s.reason === "minified_long_lines"));
+  assert.ok(diffCustomCfgRes.manifest.skipped.some((s) => s.label === "i18n.txt" && s.reason === "high_non_ascii_density"));
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

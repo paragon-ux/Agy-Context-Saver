@@ -1728,8 +1728,14 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     }
   };
 
-  const walkDirectoryTarget = (dirPath) => {
+  const foldCmpPath = (p) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
+  const visitedGitDirs = new Set();
+
+  const walkDirectoryTarget = (dirPath, baseDepth = 0) => {
     const realDir = realOrNull(dirPath) || path.resolve(dirPath);
+    const visitKey = foldCmpPath(realDir);
+    if (visitedGitDirs.has(visitKey)) return;
+    visitedGitDirs.add(visitKey);
     const gitRoot = detectGitRepoRoot(realDir);
     const realGitRoot = gitRoot ? (realOrNull(gitRoot) || path.resolve(gitRoot)) : "";
     if (realGitRoot && isContainedInDir(realDir, realGitRoot)) {
@@ -1742,12 +1748,24 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       for (const rel of gitFiles) {
         const full = path.resolve(realGitRoot, rel);
         const relFromTarget = path.relative(realDir, full).replace(/\\/g, "/");
+        if (relFromTarget === "" && gitFiles.length === 1 && foldCmpPath(full) === foldCmpPath(realDir) && foldCmpPath(realDir) !== foldCmpPath(realGitRoot)) {
+          let lstSelf;
+          try { lstSelf = fs.lstatSync(full); } catch { continue; }
+          if (!lstSelf.isSymbolicLink() && lstSelf.isDirectory() && !isProtectedPackSourcePath(full, callerConvId)) {
+            const subLabel = toLabel(full);
+            if (!(excludes.length > 0 && excludes.some((g) => matchPackGlob(g, subLabel)))) {
+              recordSkip(subLabel, "uninitialized_submodule");
+            }
+          }
+          continue;
+        }
         if (!relFromTarget || relFromTarget.startsWith("..") || path.isAbsolute(relFromTarget)) continue;
         const segs = relFromTarget.split("/").filter(Boolean);
         const parentSegs = segs.slice(0, -1);
         if (parentSegs.some((seg) => PACK_SKIP_DIRS.has(seg))) continue;
-        if (parentSegs.length > MAX_PACK_DEPTH) {
-          const overflowDir = parentSegs.slice(0, MAX_PACK_DEPTH + 1).join("/");
+        if (baseDepth + parentSegs.length > MAX_PACK_DEPTH) {
+          const overflowIdx = Math.max(1, MAX_PACK_DEPTH - baseDepth + 1);
+          const overflowDir = parentSegs.slice(0, overflowIdx).join("/");
           if (!seenOverDepth.has(overflowDir)) {
             seenOverDepth.add(overflowDir);
             omittedByDepthCap++;
@@ -1760,12 +1778,46 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
         }
         let lst;
         try { lst = fs.lstatSync(full); } catch { continue; }
-        if (lst.isSymbolicLink() || !lst.isFile()) continue;
+        if (lst.isSymbolicLink()) continue;
+        if (lst.isDirectory()) {
+          if (PACK_SKIP_DIRS.has(segs[segs.length - 1])) continue;
+          if (isProtectedPackSourcePath(full, callerConvId)) continue;
+          const realSub = realOrNull(full);
+          if (!realSub || !isContainedInDir(realSub, realDir)) {
+            recordSkip(toLabel(full), "symlink_escape");
+            continue;
+          }
+          if (callerConvId && !isInAllowedSessionRoot(realSub)) {
+            recordSkip(toLabel(full), "outside_workspace");
+            continue;
+          }
+          const nextDepth = baseDepth + segs.length;
+          if (nextDepth > MAX_PACK_DEPTH) {
+            omittedByDepthCap++;
+            if (depthExamples < 5) {
+              recordSkip(toLabel(full), "max_depth_cap");
+              depthExamples++;
+            }
+            continue;
+          }
+          const subGitRoot = detectGitRepoRoot(realSub);
+          const realSubGitRoot = subGitRoot ? (realOrNull(subGitRoot) || path.resolve(subGitRoot)) : "";
+          if (realSubGitRoot && foldCmpPath(realSubGitRoot) === foldCmpPath(realSub) && foldCmpPath(realSubGitRoot) !== foldCmpPath(realGitRoot)) {
+            walkDirectoryTarget(realSub, nextDepth);
+          } else {
+            const subLabel = toLabel(full);
+            if (!(excludes.length > 0 && excludes.some((g) => matchPackGlob(g, subLabel)))) {
+              recordSkip(subLabel, "uninitialized_submodule");
+            }
+          }
+          continue;
+        }
+        if (!lst.isFile()) continue;
         pushFile(full, { fromWalk: true, isSymlink: false, localRoot: realDir });
       }
       return;
     }
-    walkDir(dirPath, 0);
+    walkDir(dirPath, baseDepth);
   };
 
   for (const rawTarget of targets) {
@@ -2018,21 +2070,100 @@ function handlePackCommand(rest) {
       }
       if (curChunk.length > 0) diffChunks.push(curChunk);
 
+      const parseDiffPatchPath = (patch, fallbackLabel = "git-diff.patch") => {
+        const lines = patch.split("\n");
+        let oldPath = "";
+        let newPath = "";
+        for (let i = 0; i < Math.min(lines.length, 16); i++) {
+          const line = lines[i];
+          if (line.startsWith("@@ ")) break;
+          if (line.startsWith("+++ b/")) {
+            newPath = line.slice("+++ b/".length).replace(/\t.*$/, "");
+            break;
+          }
+          if (line.startsWith('+++ "b/') && line.endsWith('"')) {
+            newPath = line.slice('+++ "b/'.length, -1);
+            break;
+          }
+          if (line.startsWith("--- a/")) {
+            oldPath = line.slice("--- a/".length).replace(/\t.*$/, "");
+          } else if (line.startsWith('--- "a/') && line.endsWith('"')) {
+            oldPath = line.slice('--- "a/'.length, -1);
+          }
+        }
+        if (newPath) return newPath;
+        if (oldPath) return oldPath;
+        const binMatch = /^Binary files (?:a\/(.+?)|"a\/(.+?)") and (?:b\/(.+?)|"b\/(.+?)") differ$/m.exec(patch);
+        if (binMatch) return binMatch[3] || binMatch[4] || binMatch[1] || binMatch[2];
+        const header = lines[0] || "";
+        if (header.startsWith("diff --git ")) {
+          const rest = header.slice("diff --git ".length);
+          const m = /^(?:a\/(.+?)|"a\/(.+?)") (?:b\/(.+?)|"b\/(.+?)")$/.exec(rest);
+          if (m) return m[3] || m[4] || m[1] || m[2];
+        }
+        return fallbackLabel;
+      };
+      const splitUnifiedDiffByFile = (diffText, fallbackLabel = "git-diff.patch") => {
+        if (!diffText || !diffText.trim()) return [];
+        const sections = [];
+        let start = 0;
+        let idx = 0;
+        while (idx < diffText.length) {
+          const nl = diffText.indexOf("\n", idx);
+          const lineEnd = nl === -1 ? diffText.length : nl + 1;
+          if (idx > start && diffText.startsWith("diff --git ", idx)) {
+            const patch = diffText.slice(start, idx);
+            if (patch.trim()) sections.push({ label: parseDiffPatchPath(patch, fallbackLabel), patch });
+            start = idx;
+          }
+          idx = lineEnd;
+        }
+        const tail = diffText.slice(start);
+        if (tail.trim()) sections.push({ label: parseDiffPatchPath(tail, fallbackLabel), patch: tail });
+        return sections;
+      };
+
       const diffParts = [];
       let diffBytes = 0;
       let diffTruncated = false;
-      const appendClippedDiff = (raw, limitBytes) => {
-        if (!raw || !raw.trim() || limitBytes <= 0) return;
-        const clipped = Buffer.from(raw, "utf8").subarray(0, limitBytes).toString("utf8").replace(/\uFFFD+$/, "");
-        if (clipped.trim()) {
-          diffParts.push(clipped);
-          diffBytes += Buffer.byteLength(clipped, "utf8");
+      const appendClassifiedPatch = (fileLabel, rawPatch) => {
+        if (!rawPatch || !rawPatch.trim()) return false;
+        if (!/^@@ /m.test(rawPatch) && /^Binary files .* differ$/m.test(rawPatch)) {
+          skipCollector.add(fileLabel, "binary");
+          return false;
         }
+        const cls = classifyPackFile(fileLabel, Buffer.from(rawPatch, "utf8"), atlas);
+        if (!cls.eligible) {
+          skipCollector.add(fileLabel, cls.reason);
+          return false;
+        }
+        const text = cls.text.endsWith("\n") ? cls.text : `${cls.text}\n`;
+        const remBytes = PX_MAX_TOTAL_SOURCE_BYTES - totalBytes - diffBytes;
+        if (remBytes <= 0) {
+          diffTruncated = true;
+          return true;
+        }
+        const patchBytes = Buffer.byteLength(text, "utf8");
+        if (patchBytes > remBytes) {
+          const clipped = Buffer.from(text, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
+          if (clipped.trim()) {
+            diffParts.push(clipped);
+            diffBytes += Buffer.byteLength(clipped, "utf8");
+          }
+          diffTruncated = true;
+          return true;
+        }
+        diffParts.push(text);
+        diffBytes += patchBytes;
+        return false;
       };
+
       const diffBaseArgs = hasCommitRef
-        ? ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", "--no-renames", ref, "--"]
-        : ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", "--no-renames", "--cached", "--"];
-      for (const chunk of diffChunks) {
+        ? ["--literal-pathspecs", "-c", "core.safecrlf=false", "-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--no-renames", ref, "--"]
+        : ["--literal-pathspecs", "-c", "core.safecrlf=false", "-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--no-renames", "--cached", "--"];
+      const chunkStack = [...diffChunks].reverse();
+      while (chunkStack.length > 0) {
+        const chunk = chunkStack.pop();
         const remBytes = PX_MAX_TOTAL_SOURCE_BYTES - totalBytes - diffBytes;
         if (remBytes <= 0) {
           diffTruncated = true;
@@ -2042,8 +2173,32 @@ function handlePackCommand(rest) {
           cwd: gitRoot, encoding: "utf8", maxBuffer: Math.max(64 * 1024, remBytes + 64 * 1024)
         });
         if (diffRes.error?.code === "ENOBUFS") {
+          if (chunk.length > 1) {
+            const mid = Math.floor(chunk.length / 2);
+            chunkStack.push(chunk.slice(mid), chunk.slice(0, mid));
+            continue;
+          }
+          const singleLabel = chunk[0].replace(/\\/g, "/");
+          const rawPartial = String(diffRes.stdout || "").replace(/\uFFFD+$/, "");
+          if (!rawPartial.trim()) {
+            skipCollector.add(singleLabel, "oversized");
+            continue;
+          }
+          if (!/^@@ /m.test(rawPartial) && /^Binary files .* differ$/m.test(rawPartial)) {
+            skipCollector.add(singleLabel, "binary");
+            continue;
+          }
+          const cls = classifyPackFile(singleLabel, Buffer.from(rawPartial, "utf8"), atlas);
+          if (!cls.eligible) {
+            skipCollector.add(singleLabel, cls.reason);
+            continue;
+          }
+          const clipped = Buffer.from(cls.text, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
+          if (clipped.trim()) {
+            diffParts.push(clipped);
+            diffBytes += Buffer.byteLength(clipped, "utf8");
+          }
           diffTruncated = true;
-          appendClippedDiff(String(diffRes.stdout || ""), remBytes);
           break;
         }
         if (diffRes.error || diffRes.status !== 0) {
@@ -2052,14 +2207,15 @@ function handlePackCommand(rest) {
         }
         const out = String(diffRes.stdout || "");
         if (!out) continue;
-        const outBytes = Buffer.byteLength(out, "utf8");
-        if (outBytes > remBytes) {
-          appendClippedDiff(out, remBytes);
-          diffTruncated = true;
-          break;
+        const sections = splitUnifiedDiffByFile(out, chunk.length === 1 ? chunk[0].replace(/\\/g, "/") : "git-diff.patch");
+        let hitCap = false;
+        for (const sec of sections) {
+          if (appendClassifiedPatch(sec.label, sec.patch)) {
+            hitCap = true;
+            break;
+          }
         }
-        diffParts.push(out);
-        diffBytes += outBytes;
+        if (hitCap) break;
       }
       if (diffTruncated) {
         notices.push(`Git diff truncated at ${Math.round(PX_MAX_TOTAL_SOURCE_BYTES / 1024)} KB source cap; pass positional paths or --include/--exclude to narrow.`);
@@ -2067,19 +2223,14 @@ function handlePackCommand(rest) {
       const diffOut = diffParts.join("");
       if (diffOut.trim()) {
         const diffLabel = hasCommitRef ? `git-diff:${ref}` : "git-diff:staged";
-        const diffCls = classifyPackFile("git-diff.patch", Buffer.from(diffOut, "utf8"), atlas);
-        if (!diffCls.eligible) {
-          skipCollector.add(diffLabel, diffCls.reason);
-        } else {
-          entries.push({
-            label: diffLabel,
-            content: diffCls.text,
-            preserveLineBreaks: true,
-            lineNumbers: false,
-            layoutCols: 2
-          });
-          totalBytes += Buffer.byteLength(diffCls.text, "utf8");
-        }
+        entries.push({
+          label: diffLabel,
+          content: diffOut,
+          preserveLineBreaks: true,
+          lineNumbers: false,
+          layoutCols: 2
+        });
+        totalBytes += Buffer.byteLength(diffOut, "utf8");
       }
     }
     if (opts.git) {
