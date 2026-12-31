@@ -5,7 +5,7 @@ Use this page for RTK command compression (`AGY_RTK_MODE`), Layer 3 synchronous 
 ## Architectural Boundary
 
 * **RTK (`>= 1.1.0`):** Compresses noisy test, build, lint, container, and git status/transfer stdout via the Narrow High-ROI Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`), reads spillovers/completed task logs (`rtk read`), and remains directly callable (`rtk <cmd>`, `rtk err`, `rtk summary`).
-* **Agy-Context-Saver (`v2.4.x`):** Provides Visual Context Pack (`agy-context pack`), the `agy-context transcript` CLI (`9,200 B` inline / `512 KB` deep tiers), and Layer 1 to 3 `PreToolUse` guardrails.
+* **Agy-Context-Saver (`v3.0.x`):** Provides Visual Context Pack (`agy-context pack`), the `agy-context transcript` CLI (`9,200 B` inline / `512 KB` deep tiers), and Layer 1 to 3 `PreToolUse` guardrails.
 
 ## Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`)
 

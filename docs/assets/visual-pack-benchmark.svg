@@ -351,6 +351,12 @@
     <use href="#vp-rail-in-3" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
     <use href="#vp-rail-out-1" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
     <use href="#vp-rail-out-2" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
+    <!-- Colored static fallback rails for prefers-reduced-motion: reduce -->
+    <use class="static-only" href="#vp-rail-in-1" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.1" stroke-opacity="0.88"/>
+    <use class="static-only" href="#vp-rail-in-2" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.1" stroke-opacity="0.88"/>
+    <use class="static-only" href="#vp-rail-in-3" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.1" stroke-opacity="0.88"/>
+    <use class="static-only" href="#vp-rail-out-1" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.3" stroke-opacity="0.92"/>
+    <use class="static-only" href="#vp-rail-out-2" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.3" stroke-opacity="0.92"/>
 
     <!-- Pure SMIL flowing dashed overlays -->
     <path class="motion-only" d="M 376 147 C 396 147, 396 212, 412 212" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 10">

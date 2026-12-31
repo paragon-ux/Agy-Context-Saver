@@ -7,25 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-31
+
 ### Added
 
 - Added Visual Context Pack (`agy-context pack` and conditional `read_many_files` auto-pack in `lib/px-core.mjs`): renders multi-file workspace code and scoped `git diff` payloads into line-numbered `<= 1568x728` Spleen `5x8` PNG pages alongside a deterministic verbatim factsheet (`[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[UNICODE_VERBATIM]`, `[TOKENS]`) using only Node.js built-in `zlib` and the bundled `assets/spleen-5x8-gray.bin.gz` atlas (zero external npm dependencies, zero local proxy, zero MCP servers).
-- Added multi-column indentation-preserving layouts in `lib/px-core.mjs` for Python, YAML, Makefile, Haskell, and Nim (3 columns) and `git diff` output (2 columns with diff headers and line breaks preserved), quote-aware trailing-comment stripping, and Go/Rust/Python/TypeScript constant, regex, and loop-bound factsheet extraction.
+- Added multi-column indentation-preserving layouts in `lib/px-core.mjs` for Python, YAML, Makefile, Haskell, and Nim (3 columns, with adjacent multi-column segment coalescing and `< 12`-row mixed-page orphan breaks) and `git diff` output (2 columns with diff headers and line breaks preserved), language-aware trailing-comment stripping preserving Python `//` floor division, Git C-quoted diff header decoding, old/new side extraction for two-line diff regexes, and Go/Rust/Python/TypeScript constant, regex, and loop-bound factsheet extraction.
 - Added `agy-context transcript export --visual` (with `--pre-compaction`, `--model`, `--max-pages`, `--out-dir`, and `--force`) to pack sanitized conversation timelines into line-numbered PNG pages and a verbatim factsheet without exposing raw tool payloads or secrets.
-- Added persistent Visual Context Pack mode configuration via `agy-context pack --set-mode <auto|manual|off>` (stored in `<stateDir>/px-config.json` for Antigravity Desktop, IDE, and CLI sessions; overridden when `AGY_PX_MODE` is set in the environment). `manual` mode disables `read_many_files` auto-pack and prompts for confirmation (`force_ask`) before running CLI `pack` or `transcript export --visual` inside chat; `off` disables visual packing inside `PreToolUse` without allowing `--force` overrides.
+- Added persistent Visual Context Pack mode configuration via `agy-context pack --set-mode <auto|manual|off>` (stored in `<stateDir>/px-config.json` for Antigravity Desktop, IDE, and CLI sessions with atomic writes and Windows rename retries; overridden when `AGY_PX_MODE` is set in the environment). `manual` mode disables `read_many_files` auto-pack and prompts for confirmation (`force_ask`) before running CLI `pack` or `transcript export --visual` inside chat; `off` disables visual packing inside `PreToolUse` without allowing `--force` overrides; corrupt or symlinked `px-config.json` files fail closed to `off` and flag `CORRUPT CONFIGURATION` in `agy-context status`.
 - Bundled verbatim `assets/PXPIPE_LICENSE.txt`, `assets/SPLEEN_LICENSE.txt`, and `assets/UNIFONT_LICENSE.txt`, added runtime compressed and uncompressed SHA-256 verification on `assets/spleen-5x8-gray.bin.gz` (checked by `lib/px-core.mjs`, `agy-context status`, and `scripts/release-preflight.mjs`), and added maintainer rebuild/verification script `scripts/build-px-atlas.mjs` (excluded from published npm tarballs).
-- Added the `skills/context-governance/references/visual-pack.md` reference page (bringing the bundled skill wiki to 11 pages under 5 KiB each), updated `assets/architecture-overview.svg` and `docs/assets/visual-pack-benchmark.svg` with `@media (prefers-reduced-motion: reduce)` static fallbacks, and added the `tests/test-px-core.mjs` test suite covering rendering, factsheet extraction, CLI flags, hook governance, path containment, and cross-platform directory junction handling.
+- Added the `skills/context-governance/references/visual-pack.md` reference page (bringing the bundled skill wiki to 11 pages under 5 KiB each), updated `assets/architecture-overview.svg` and `docs/assets/visual-pack-benchmark.svg` with `@media (prefers-reduced-motion: reduce)` colored static fallback rails and a static 3x3 icon, updated `plugin.json` `suggestedPrompts` for `agy-context pack`, and added the `tests/test-px-core.mjs` test suite covering rendering, factsheet extraction, CLI flags, hook governance, path containment, and cross-platform directory junction handling.
 
 ### Changed
 
 - Updated `package.json` and `plugin.json` compound SPDX `"license"` to `MIT AND BSD-2-Clause AND (OFL-1.1 OR GPL-2.0-or-later WITH Font-exception-2.0)` to reflect the bundled Spleen and GNU Unifont fallback glyphs alongside MIT code, and excluded web-only `docs/assets/visual-pack-example.png`, `docs/assets/visual-pack-benchmark.svg`, and `scripts/build-px-atlas.mjs` from published npm tarballs and copy-mode installs.
-- Updated `agy-context status` to verify the installed plugin atlas (`assets/spleen-5x8-gray.bin.gz`) via SHA-256 and report the active Visual Context Pack mode and source (`AGY_PX_MODE`, `px-config.json`, or `default`).
+- Updated `agy-context status` to verify the installed plugin atlas (`assets/spleen-5x8-gray.bin.gz`) via SHA-256 and report the active Visual Context Pack mode, source (`AGY_PX_MODE`, `px-config.json`, or `default`), and any `px-config.json` corruption.
 - Updated `agy-context uninstall` to remove standalone `~/.gemini/cache/agy-context-px/` packs and sentinel-verified (`.acs-px-pack`) pack folders under `<brainDir>/<convId>/scratch/px/` without following symlinked `scratch/` directories or removing user-owned files.
 - Reorganized `README.md` and documentation around the three-part hierarchy (Core ACS, Visual Context Pack, and ACS-Transcript) with matched `N=3` Visual Context Pack benchmark tables (`-51.9%` fresh input tokens, `-53.2%` average peak context, `-27.9%` estimated billable at `1 : 0.1 : 5`, `99/99` rubric parity, and the `+92.8%` output / `1.98x` duration tradeoff on short tasks).
 
 ### Security
 
-- Enforced fail-closed active-session containment, path-based secret skipping (`.env*`, `*.tfvars*`, private keys, credential files, and `secrets/`/`credentials/`/`private-keys/` directories), fail-closed `.gitignore` filtering in Git repositories, package-runner (`npx`, `bunx`, `npm exec`, `pnpm dlx`/`exec`, including `-c`/`--call`) interception in `PreToolUse`, strict own-brain `artifactDirectoryPath` validation on `read_many_files` auto-pack, and unified protected target validation across `bin/agy-context.mjs`, `scripts/hook/shell-guard.mjs`, and `scripts/hook/file-guard.mjs`.
+- Enforced fail-closed active-session model checks (`--model auto`/`default` cannot bypass unresolved-model checks in active sessions), workspace working-directory containment (`cd` and `env -C`, rejecting dynamic or unresolved targets and initial `cd -`), linear-time path-based secret skipping (`.env*`, `*.tfvars*`, `*.tfstate*`, private keys, dotted `.secrets/`/`.credentials/`/`.private-keys/`, camelCase secret configs, and workspace-relative `secrets/`/`credentials/`/`private-keys/` directories without false-skipping repos under matching ancestor paths), protected credential roots (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.azure`, `~/.config/gh`, `~/.config/gcloud`), fail-closed `.gitignore` filtering with initialized submodule traversal and cached external Git root detection, package-runner (`npx`, `bunx`, `npm exec`/`x`, `pnpm dlx`/`exec`, including `--` and `-c`/`--call`) interception in `PreToolUse`, strict own-brain `artifactDirectoryPath` validation on `read_many_files` auto-pack, and unified protected target validation across `bin/agy-context.mjs`, `scripts/hook/shell-guard.mjs`, and `scripts/hook/file-guard.mjs`.
 
 ## [2.4.0] - 2026-12-28
 
@@ -439,7 +441,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Antigravity Model Context Protocol (MCP) server.
 - Background task lifecycle governance and reactive wakeup enforcement.
 
-[Unreleased]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.4.0...v3.0.0
 [2.4.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/paragon-ux/Agy-Context-Saver/compare/v2.2.2...v2.3.0

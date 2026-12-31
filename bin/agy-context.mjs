@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver CLI (v2.4.0)
+ * Agy-Context-Saver CLI (v3.0.0)
  *
  * Local-first CLI for Visual Context Packing, streaming transcript inspection,
  * forensic querying, context health diagnostics, and lifecycle management.
@@ -83,9 +83,9 @@ process.stdout.on("error", (err) => {
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    return pkg.version || "2.4.0";
+    return pkg.version || "3.0.0";
   } catch {
-    return "2.4.0";
+    return "3.0.0";
   }
 }
 

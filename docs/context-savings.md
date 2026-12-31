@@ -140,12 +140,12 @@ Short commands that emit minimal progress lines (such as pushing one commit to a
 
 Every byte in the system prompt is re-sent on every model turn. Agy-Context-Saver keeps always-loaded context small (compared against prior ACS `v2.1.x` releases) and enforces deterministic `PreToolUse` ceilings on oversized reads and polling loops:
 
-| Component | Prior ACS baseline (`v2.1.x`) / unguarded behavior | Current (`v2.4.x+`) | Effect |
+| Component | Prior ACS baseline (`v2.1.x`) / unguarded behavior | Current (`v3.0.x+`) | Effect |
 | :--- | :--- | :--- | :--- |
 | MCP tool schemas on idle turns | v1.x MCP server tool schemas | `0` schemas | Zero tool-schema tax on routine turns |
 | Always-loaded `rules/AGENTS.md` | `5,661 B` (`v2.1.x`) | `3,394 B` | `-40.0%` smaller rulebook (`+1,228` to `+1,257` measured Turn-1 input tokens vs. native Antigravity, including skill metadata) |
 | Bundled `SKILL.md` entry page | `15.1 KiB` (`v2.1.x`) | `3,030 B` (`484 B` frontmatter) | Keeps `<skills>` metadata compact |
-| Local `context-governance` references | `31.1 KiB` (`2` monolithic files in `v2.1.x`) | `11` pages (`2,892 B` to `5,104 B`, capped `<= 5 KiB`) | **`-53.9%`** median reference bytes loaded per lookup vs. `v2.1.x` (`8/8` live A/B legibility probe, `0` unrelated page reads, `0` Turn-1 loads) |
+| Local `context-governance` references | `31.1 KiB` (`2` monolithic files in `v2.1.x`) | `11` pages (`2,892 B` to `5,003 B`, capped `<= 5 KiB`) | **`-53.9%`** median reference bytes loaded per lookup vs. `v2.1.x` (`8/8` live A/B legibility probe, `0` unrelated page reads, `0` Turn-1 loads) |
 | Workspace file reads | Unbounded full-file dumps | `<= 800` lines / `<= 45 KiB` direct (`read_many_files` auto-pack `>= 64 KiB`; explicit `agy-context pack` `>= 24 KiB`) | Deterministic guardrail preventing multi-megabyte lockfile or bundle floods |
 | Background task & subagent waits | Repeated status polling doomloops | `0`-turn waits (ending turn until completion wakeup) + `30 s -> 600 s` / `180 s -> 600 s` backoff | Deterministic guardrail eliminating full-context re-sends during waits (`0` polling violations observed across all benchmark runs) |
 | Markdown conversation export | Pasting logs into chat | Writes `~/.gemini/transcripts/<id>.md`, returns path only | `0` exported transcript bytes enter model context |
