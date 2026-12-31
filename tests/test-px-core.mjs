@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Unit & Invariant Tests for lib/px-core.mjs (Visual Context Pack Engine). */
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,7 +9,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import {
+  PX_ATLAS_SHA256,
   PX_MIN_PACK_BYTES,
+  PX_AUTO_PACK_MIN_BYTES,
   getAtlasInfo,
   loadSpleenAtlas,
   resolvePxModelProfile,
@@ -116,7 +119,7 @@ try {
   assert.equal(badModel.applied, false);
   assert.equal(badModel.reason, "unsupported_model");
 
-  // 7. End-to-end visual pack on real 85 KB ACS code -> 1568px WYSIWYG PNGs + inline <= 9.2 KB summary
+  // 7. End-to-end visual pack on real 85 KB ACS code -> <=1568x728 line-numbered PNGs + inline <= 9.2 KB summary
   const packed = packEntriesToVisual(realEntries, { model: "gemini-4-neon-xhigh", outBaseDir: tmpRoot });
   assert.equal(packed.applied, true);
   assert.ok(packed.pages.length >= 3 && packed.pages.length <= 5, `Expected 3-5 pages, got ${packed.pages.length}`);
@@ -124,7 +127,7 @@ try {
   for (const pPath of packed.pagePaths) {
     assert.ok(fs.existsSync(pPath), `Missing rendered page ${pPath}`);
     const ihdr = parsePngIhdr(fs.readFileSync(pPath));
-    assert.ok(ihdr.width <= 1568 && ihdr.height <= 728, `Page exceeds WYSIWYG cap: ${ihdr.width}x${ihdr.height}`);
+    assert.ok(ihdr.width <= 1568 && ihdr.height <= 728, `Page exceeds 1568x728 cap: ${ihdr.width}x${ihdr.height}`);
   }
   assert.ok(fs.existsSync(packed.factsheetPath));
   assert.ok(fs.existsSync(packed.manifestPath));
@@ -1151,6 +1154,30 @@ try {
   ));
   assert.equal(globRes.applied, true);
   assert.deepEqual(globRes.manifest.entries.map((e) => e.label), ["src/first.js"], "Backslash --include glob must match normalized paths");
+
+  // 20. WP-4 & WP-5 parity/calibration: pinned atlas SHA-256, 64 KiB auto-pack floor vs 24 KiB explicit CLI floor
+  const actualAtlasSha = crypto.createHash("sha256")
+    .update(fs.readFileSync(path.join(rootDir, "assets", "spleen-5x8-gray.bin.gz")))
+    .digest("hex");
+  assert.equal(actualAtlasSha, PX_ATLAS_SHA256, "Bundled Spleen atlas SHA-256 must match pinned PX_ATLAS_SHA256");
+  assert.equal(PX_AUTO_PACK_MIN_BYTES, 64 * 1024);
+
+  // 27 KB batch (lib/backoff.mjs + scripts/hook/task-guard.mjs) is >= 24 KiB CLI floor but < 64 KiB auto-pack floor
+  const midAutoHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_many_files", args: { paths: ["lib/backoff.mjs", "scripts/hook/task-guard.mjs"] } }
+  });
+  assert.equal(midAutoHook.decision, "deny");
+  assert.doesNotMatch(midAutoHook.reason, /auto-packed/i, "27 KB batch below 64 KiB auto-pack floor must not auto-pack");
+
+  const midCliRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/backoff.mjs", "scripts/hook/task-guard.mjs", "--out-dir", path.join(tmpRoot, "mid-cli-out"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(midCliRes.applied, true, "Explicit CLI pack must still accept >= 24 KiB batches");
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

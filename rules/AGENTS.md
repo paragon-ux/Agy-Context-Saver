@@ -2,12 +2,12 @@ Agy-Context-Saver active (load `context-governance` for `export`, `pack`, `acces
 
 # Execution
 - Native `read_file`/`edit_file`/`write_file` (+ `grep_search`/`find_by_name`/`list_dir` if exposed; no `cat`/`sed`/`grep`/`find`); `run_command`: `git -c core.safecrlf=false`, builds/tests, `wc -l -c`, `git grep -n`/`rg`, `agy-context`, `rtk`.
-- Gather context first; batch independent reads, searches, and transcript calls. Batch edits, verify once, follow up narrowly. Fix root causes; stop on loops; never revert user edits or run destructive Git.
+- Gather context first; batch independent reads, searches, and transcript calls. Batch edits, verify once. Fix root causes; stop on loops; never revert user edits or run destructive Git.
 - Tests: fail-fast (`node tests/<f>.mjs`, `pytest -x`, `jest --bail`, `vitest run --bail 1`, `go test -failfast`; no `--bail` on `&&` `npm test`); full suite once.
 
 # Hook Bounds
-- **`read_file`:** Read known ranges directly. `<=800`L & `<=45 KiB`: read unbounded (`wc -l -c` if unknown); larger: batch `<=800`L slices. Bulk read (`>=24 KiB`): `agy-context pack <paths>` -> PNGs (`high`); text `read_file` before `edit_file`. Media/special exempt; no `read_many_files` or `ByteOffset`-only.
-- **Tasks/spillovers:** Async `run_command`: Pure Yield (end turn; await `<SYSTEM_MESSAGE>`); hang-risk: `timeout` or `schedule` (`TimerCondition=".../task-X"`). No `RUNNING` `tasks/*.log`, status loops, `--watch`, `/swarm`+`schedule`. Own spillovers/`COMPLETED` logs: unbounded `read_file`; on size denial, `<=800`L slices or bounded `rtk read`. Never `wc`/`stat` internal files, read `.system_generated/` (except own `swarm/plan.json`) or state dir, or retry isolation denials.
+- **`read_file`:** Read known ranges directly. `<=800`L & `<=45 KiB`: read unbounded (`wc -l -c` if unknown); larger: batch `<=800`L slices. Bulk read (`>=64 KiB`): `agy-context pack <paths>` -> PNGs (`high`; `>150k` ctx: `research` subagent); text `read_file` before `edit_file`. Media/special exempt; no `read_many_files` or `ByteOffset`-only.
+- **Tasks/spillovers:** Async `run_command`: Pure Yield (end turn; await `<SYSTEM_MESSAGE>`); hang-risk: `timeout` or `schedule` (`TimerCondition=".../task-X"`). No `RUNNING` `tasks/*.log`, status loops, `--watch`, `/swarm`+`schedule`. Own spillovers/`COMPLETED` logs: unbounded `read_file` (if denied: `<=800`L slices or `rtk read`). Never `wc`/`stat` internal files, read `.system_generated/` (except own `swarm/plan.json`) or state dir, or retry isolation denials.
 
 # Transcripts (`agy-context transcript`, unchained: no `&&`/`;`/`||`; skip `--help`)
 - **Both sources:** Stay on task; batch independent calls in one turn; never re-fetch steps/ranges; check counts/clamps; omit `--include-thinking`; stop once answered.

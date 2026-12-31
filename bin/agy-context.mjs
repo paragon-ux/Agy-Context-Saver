@@ -7,7 +7,7 @@
  * context health diagnostics, and lifecycle management.
  */
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -109,7 +109,7 @@ Transcript Commands:
   transcript access            Manage child transcript access policy (alias: policy)
 
 Visual Pack Command:
-  pack [paths...]              Render dense code/diffs (>=24 KiB) to Spleen 5x8 PNGs + factsheet
+  pack [paths...]              Render code/diffs (>=64 KiB auto / >=24 KiB CLI) to PNGs + factsheet
 
 Lifecycle Commands:
   status [--json]              Audit plugin link, hook, CLI shims, RTK, and access policy
@@ -307,12 +307,12 @@ const SUBCOMMAND_HELP = {
     usage: "agy-context transcript export [<id>] (--sanitized | --visual | --user-export [dir])",
     body: [
       "  --sanitized            Required for index export: redact tool payload bodies and secrets",
-      "  --visual               Render sanitized step index into dense 1568x720 PNGs + factsheet",
+      "  --visual               Render sanitized step index into dense 1568x728 PNGs + factsheet",
       "  --pre-compaction       With --visual, slice up to latest CHECKPOINT before applying --limit",
       "  --model <id>           Model profile for --visual (default: gemini-4; claude-opus-5-6)",
       "  --max-pages <N>        Page ceiling for --visual (default: 16, max: 32)",
-      "  --out-dir <dir>        Safe output base dir for --visual (default: own scratch/px/)",
-      "  --force                Override profitability floor or model gate on --visual",
+      "  --out-dir <dir>        Output base dir (default: own scratch/px/ or ~/.gemini/cache/agy-context-px)",
+      "  --force                Bypass 12 KiB floor, 35% profit gate, model, or AGY_PX_MODE=off",
       "  --user-export [dir]    User-only readable Markdown export (indexed filenames, default --level 2;",
       "                         in chat, ~/.gemini/transcripts (auto-created on approval); no --out/--full)",
       "  --level <1|2|3>        Detail level for --user-export: 1=Conversation, 2=Context (default), 3=Full",
@@ -341,9 +341,9 @@ const SUBCOMMAND_HELP = {
       "  --diff <ref>           Pack 'git diff <ref>'",
       "  --model <id>           Vision profile (default: gemini-4; claude-opus-5-6; rejects weak)",
       "  --max-pages <N>        Maximum PNG pages to emit (default: 16, max: 32)",
-      "  --out-dir <dir>        Safe output base directory (default: own brain scratch/px/)",
+      "  --out-dir <dir>        Output base dir (default: own scratch/px/ or ~/.gemini/cache/agy-context-px)",
       "  --no-line-numbers      Omit '<N>|' line-number prefixes in rendered source pages",
-      "  --force                Bypass 24 KiB profitability floor or unsupported-model gate",
+      "  --force                Bypass 24 KiB CLI floor, 35% profit gate, model, or AGY_PX_MODE=off",
       "  --json                 Emit structured JSON manifest + page paths + factsheet"
     ],
     examples: [
@@ -351,7 +351,7 @@ const SUBCOMMAND_HELP = {
       "agy-context pack lib/ --include '*.mjs' --exclude '*.test.mjs'",
       "agy-context pack --git"
     ],
-    footer: "Load emitted PNGs with parallel read_file (MediaResolution=high); text read_file before edit_file."
+    footer: "Renders <=1568x728 PNGs (read_file high; text read_file before edit_file). AGY_PX_MODE=auto|manual|off."
   },
   access: {
     title: "transcript access (alias: policy)",

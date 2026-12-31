@@ -453,7 +453,7 @@ export async function handleInspectionTool(ctx) {
   }
 
   // Check 2f: Block unbounded multi-file dumps BEFORE special-file / media allows
-  // When >=24 KiB of safe workspace code is requested on a verified Tier-1 vision model, auto-pack into
+  // When >=64 KiB of safe workspace code is requested on a verified Tier-1 vision model, auto-pack into
   // dense Spleen 5x8 PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off|manual disables).
   if (toolName === "read_many_files") {
     const pxMode = resolveAgyPxMode();
@@ -517,7 +517,7 @@ export async function handleInspectionTool(ctx) {
                 fs.closeSync(opened.fd);
               }
             }
-            if (canAutoPack && totalRawBytes >= px.PX_MIN_PACK_BYTES) {
+            if (canAutoPack && totalRawBytes >= px.PX_AUTO_PACK_MIN_BYTES) {
               const atlas = px.loadSpleenAtlas();
               const entries = [];
               const skipped = [...pxPreSkipped];
@@ -539,6 +539,7 @@ export async function handleInspectionTool(ctx) {
                 const packed = px.packEntriesToVisual(entries, {
                   model: activeModel,
                   pxMode,
+                  minBytes: px.PX_AUTO_PACK_MIN_BYTES,
                   outBaseDir,
                   prune: true,
                   skipped
@@ -560,7 +561,7 @@ export async function handleInspectionTool(ctx) {
       }
     }
     const hasRtk = await hasHostRtkAvailable();
-    const packHint = pxMode === "auto" ? "'agy-context pack <paths>' for bulk visual comprehension (>=24 KiB), " : "";
+    const packHint = pxMode === "auto" ? "'agy-context pack <paths>' for bulk visual comprehension (>=64 KiB), " : "";
     respond({
       decision: "deny",
       reason: hasRtk

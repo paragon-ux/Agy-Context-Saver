@@ -2,10 +2,10 @@
 name: context-governance
 description: >-
   Use ONLY when explicitly configuring or troubleshooting Agy-Context-Saver features
-  outside rules/AGENTS.md: sanitized and user-only transcript export, transcript access policies,
-  opt-in stall watchdogs or remote CI timers, RTK pre-gate/config, or agy-context
-  setup/status/uninstall. Do NOT load for routine quick builds, tests, file reads,
-  or standard transcript queries already covered by rules/AGENTS.md (load for
+  outside rules/AGENTS.md: visual pack, sanitized/user-only transcript export, transcript
+  access policies, opt-in stall watchdogs or remote CI timers, RTK pre-gate/config, or
+  agy-context setup/status/uninstall. Do NOT load for routine quick builds, tests, file
+  reads, or standard transcript queries already covered by rules/AGENTS.md (load for
   hang-prone/unattended stall watchdogs or remote CI timers).
 ---
 
@@ -27,4 +27,4 @@ Follow `rules/AGENTS.md` for routine reads, edits, Pure Yield, and standard tran
 | **Tasks & timers** | Pure Yield default; `schedule` (`TimerCondition="<convId>/task-X"` or strict subagent UUID); remote CI `>= 30s` | [tasks-and-timers.md](references/tasks-and-timers.md) |
 | **RTK & lifecycle CLI** | `AGY_RTK_MODE=pregate\|off`; `10s` sync window (`AGY_MAX_WAIT_MS`); `agy-context status\|setup\|uninstall` | [rtk-and-lifecycle.md](references/rtk-and-lifecycle.md) |
 | **File & config guards** | `read_file` `<= 800L / 45 KiB`; spillovers/`COMPLETED` logs; brain subdirs; `config.json` & benchmark guard | [file-and-config-guards.md](references/file-and-config-guards.md) |
-| **Visual bulk pack** | `agy-context pack <paths>` (`>= 24 KiB`) & `transcript export --visual [--pre-compaction]` -> PNGs (`high`) | [visual-pack.md](references/visual-pack.md) |
+| **Visual bulk pack** | `agy-context pack <paths>` (`>= 64 KiB` auto / `>= 24 KiB` CLI) & `transcript export --visual` -> PNGs (`high`) | [visual-pack.md](references/visual-pack.md) |

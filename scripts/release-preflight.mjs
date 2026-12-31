@@ -4,12 +4,14 @@
  * Run from the repository root: node scripts/release-preflight.mjs
  * This script reads files only; it does not install the plugin or provision RTK.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_HOOK_MATCHER } from './install-register.mjs';
 import { stripTrailingSlashes } from '../lib/path-guards.mjs';
+import { PX_ATLAS_SHA256 } from '../lib/px-core.mjs';
 
 const PLUGIN_SCHEMA_URL = 'https://antigravity.google/schemas/v1/plugin.json';
 
@@ -170,6 +172,11 @@ export function runReleasePreflight() {
       'lib/path-guards.mjs',
       'lib/access-policy.mjs',
       'lib/backoff.mjs',
+      'lib/px-core.mjs',
+      'assets/spleen-5x8-gray.bin.gz',
+      'assets/PXPIPE_LICENSE.txt',
+      'assets/SPLEEN_LICENSE.txt',
+      'skills/context-governance/references/visual-pack.md',
       'bin/agy-context.mjs',
       'scripts/install-register.mjs',
       'scripts/provision-rtk.mjs',
@@ -185,6 +192,22 @@ export function runReleasePreflight() {
       'CHANGELOG.md',
       'LICENSE',
     ];
+
+    const atlasAbs = path.join(root, 'assets/spleen-5x8-gray.bin.gz');
+    if (fs.existsSync(atlasAbs)) {
+      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(atlasAbs)).digest('hex');
+      if (actualSha !== PX_ATLAS_SHA256) {
+        errors.push(`assets/spleen-5x8-gray.bin.gz SHA-256 mismatch: expected ${PX_ATLAS_SHA256}, found ${actualSha}.`);
+      }
+    }
+
+    const rootArchSvg = path.join(root, 'assets/architecture-overview.svg');
+    const docsArchSvg = path.join(root, 'docs/assets/architecture-overview.svg');
+    if (fs.existsSync(rootArchSvg) && fs.existsSync(docsArchSvg)) {
+      if (!fs.readFileSync(rootArchSvg).equals(fs.readFileSync(docsArchSvg))) {
+        errors.push('assets/architecture-overview.svg and docs/assets/architecture-overview.svg have drifted; keep them byte-identical.');
+      }
+    }
 
     if (exists('mcp_config.json')) {
       errors.push('Legacy mcp_config.json is still present at repository root; remove it for 2.0 CLI-first release.');
