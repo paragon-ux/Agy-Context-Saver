@@ -1372,12 +1372,14 @@ try {
   assert.equal(hugeSparseRes.applied, false, "Oversized sparse Python exceeding 16 pages must not pass profitability gate via truncation");
   assert.equal(hugeSparseRes.reason, "not_profitable");
 
-  // Rendered-slice profitability mismatch when full pack passes but tiny --max-pages 1 slice fails ROI
-  const sliceFailJs = Array.from({ length: 2200 }, (_, i) => `export const VAL_${i} = ${i}; /* pad_${"x".repeat(24)} */`).join("\n");
-  const sliceFailRes = packEntriesToVisual([{ label: "slice.js", content: sliceFailJs }], { model: "gemini-4-neon", maxPages: 1, allowTruncated: true, factsheetMaxBytes: 6144 });
-  if (!sliceFailRes.applied && sliceFailRes.reason === "not_profitable") {
-    assert.ok(Number.isFinite(sliceFailRes.estRenderedTextTokens) && Number.isFinite(sliceFailRes.estTotalVisualTokens));
-  }
+  // Rendered-slice profitability mismatch: full 8-page Python pack passes ROI, while 1-page truncated slice fails ROI against 6 KiB factsheet
+  const sliceFailPy = Array.from({ length: 2000 }, (_, i) => `    CONST_${i} = ${10000 + i}  # pad_segment_${String(i).padStart(4, "0")}`).join("\n");
+  const sliceFullRes = packEntriesToVisual([{ label: "slice.py", content: sliceFailPy }], { model: "gemini-4-neon", factsheetMaxBytes: 6144 });
+  assert.equal(sliceFullRes.applied, true, `Full 2000-line Python fixture must pass profitability: ${sliceFullRes.detail || ""}`);
+  const sliceFailRes = packEntriesToVisual([{ label: "slice.py", content: sliceFailPy }], { model: "gemini-4-neon", maxPages: 1, allowTruncated: true, factsheetMaxBytes: 6144 });
+  assert.equal(sliceFailRes.applied, false, "1-page truncated slice must fail rendered-slice profitability gate");
+  assert.equal(sliceFailRes.reason, "not_profitable");
+  assert.ok(Number.isFinite(sliceFailRes.estRenderedTextTokens) && Number.isFinite(sliceFailRes.estTotalVisualTokens));
 
   // Narrow-cols fallback in renderTextToPngPages wraps long indentation-sensitive lines instead of clipping
   const narrowWrapped = renderTextToPngPages("    " + "a".repeat(160), { model: "gemini-4-neon", cols: 80, preserveLineBreaks: true, layoutCols: 3 });
@@ -1416,11 +1418,13 @@ try {
   fs.mkdirSync(path.join(diffRenameRepo, "src"), { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: diffRenameRepo });
   fs.writeFileSync(path.join(diffRenameRepo, ".env"), "API_SECRET=super_secret_token_12345\n");
+  fs.writeFileSync(path.join(diffRenameRepo, "safe.txt"), "SAFE_MARKER_BEFORE_RENAME=998877\n");
   fs.writeFileSync(path.join(diffRenameRepo, "src", "app.py"), "def run():\n    return 1\n");
-  execFileSync("git", [...gitCfg, "add", "-f", ".env", "src/app.py"], { cwd: diffRenameRepo });
+  execFileSync("git", [...gitCfg, "add", "-f", ".env", "safe.txt", "src/app.py"], { cwd: diffRenameRepo });
   execFileSync("git", [...gitCfg, "commit", "-q", "-m", "base"], { cwd: diffRenameRepo });
-  // Stage an actual git rename (.env -> renamed.txt) so --no-renames is exercised (without it, .env disappears from --name-only)
+  // Stage actual renames in both directions (.env -> renamed.txt and safe.txt -> .env.production)
   execFileSync("git", [...gitCfg, "mv", ".env", "renamed.txt"], { cwd: diffRenameRepo });
+  execFileSync("git", [...gitCfg, "mv", "safe.txt", ".env.production"], { cwd: diffRenameRepo });
   fs.writeFileSync(path.join(diffRenameRepo, "src", "app.py"), "def run():\n    if True:\n        return 42\n");
   const diffPyRes = JSON.parse(execFileSync(
     process.execPath,
@@ -1428,7 +1432,20 @@ try {
     { cwd: diffRenameRepo, encoding: "utf8", env: isoEnv }
   ));
   assert.equal(diffPyRes.applied, true);
-  assert.ok(diffPyRes.manifest.skipped.some((s) => s.label === ".env" && s.reason === "secret_file"), "--no-renames must keep renamed .env in diff path filtering");
+  assert.ok(diffPyRes.manifest.skipped.some((s) => s.label === ".env" && s.reason === "secret_file"), "git rename detection must skip .env");
+  assert.ok(diffPyRes.manifest.skipped.some((s) => s.label === "renamed.txt" && s.reason === "secret_file"), "git rename detection must also skip renamed.txt target of .env");
+  assert.ok(diffPyRes.manifest.skipped.some((s) => s.label === ".env.production" && s.reason === "secret_file"), "git rename detection must skip reverse-renamed .env.production");
+  assert.ok(diffPyRes.manifest.skipped.some((s) => s.label === "safe.txt" && s.reason === "secret_file"), "git rename detection must skip source of reverse rename into .env.production");
+  assert.equal(String(diffPyRes.factsheet || "").includes("super_secret_token_12345"), false, "Renamed .env secret must NEVER leak into factsheet");
+  assert.equal(String(diffPyRes.factsheet || "").includes("SAFE_MARKER_BEFORE_RENAME"), false, "Reverse-renamed file into .env.production must not leak into factsheet");
+  // Scoped pack targeting renamed.txt directly via positional path still blocks secret rename
+  const diffScopedRes = spawnSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD", "renamed.txt", "--force", "--out-dir", path.join(tmpRoot, "diff-py-scoped-out"), "--json"],
+    { cwd: diffRenameRepo, encoding: "utf8", env: isoEnv }
+  );
+  assert.notEqual(diffScopedRes.status, 0, "Scoped --diff targeting renamed.txt alone must fail with no eligible entries");
+  assert.match(String(diffScopedRes.stderr || ""), /No eligible source files to pack.*renamed\.txt=secret_file/i);
   const diffRenderCheck = packEntriesToVisual([{
     label: "git-diff:HEAD",
     content: Array.from({ length: 120 }, (_, i) => (i % 3 === 0 ? `@@ -${i + 1},2 +${i + 1},3 @@` : `+    val_${i} = ${i}`)).join("\n")
@@ -1827,10 +1844,16 @@ try {
   });
   assert.notEqual(cliFreshStateBad.status, 0, "CLI must reject non-existent stateDir as --out-dir");
 
-  // 2. Package-runner flag values, npm/pnpm leading flags, -c/--call unwrapping, and transcript runner denial
+  // 2. Package-runner flag values, npm/pnpm leading flags, npm x / -- / -c= shorthands, and transcript runner denial
   for (const runnerCmd of [
     "npx --cache /tmp/c agy-context-saver pack lib/backoff.mjs",
     "npm --yes exec -- agy-context-saver pack lib/backoff.mjs",
+    "npm x -- agy-context-saver pack lib/backoff.mjs",
+    "AGY_PX_MODE=auto npm x -- agy-context-saver pack lib/backoff.mjs",
+    "AGY_PX_MODE=auto npm exec agy-context-saver -- pack lib/backoff.mjs",
+    'npm x -c "agy-context pack lib/backoff.mjs"',
+    'AGY_PX_MODE=auto npx -p agy-context-saver -c="agy-context pack lib/backoff.mjs"',
+    'AGY_PX_MODE=auto npx -p agy-context-saver -yc="agy-context pack lib/backoff.mjs"',
     "pnpm --silent dlx agy-context-saver pack lib/backoff.mjs",
     'npx -p agy-context-saver -c "agy-context pack lib/backoff.mjs"',
     'npm --yes exec --call="agy-context pack lib/backoff.mjs"',
@@ -1844,8 +1867,11 @@ try {
   }
   for (const txRunnerCmd of [
     `npx agy-context-saver transcript export ${isoConv} --visual`,
+    `npm x -- agy-context-saver transcript export ${isoConv} --visual`,
+    `npm exec agy-context-saver -- transcript export ${isoConv} --visual`,
     `AGY_PX_MODE=auto npx agy-context-saver transcript export ${isoConv} --visual`,
-    `npx -p agy-context-saver -c "agy-context transcript export ${isoConv} --visual"`
+    `npx -p agy-context-saver -c "agy-context transcript export ${isoConv} --visual"`,
+    `npx -p agy-context-saver -c="agy-context transcript export ${isoConv} --visual"`
   ]) {
     const res = runHook({
       conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",

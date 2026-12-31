@@ -7,7 +7,7 @@
 ## Prerequisites
 
 - **Node.js**: Version 22.0.0 or later (`>=22` required; tested on Node 22 and 24 across Windows, macOS, and Linux).
-- **Google Antigravity**: Antigravity Desktop 2.0+ or `agy` CLI (Windows, macOS, or Linux; maintainer tests on `agy` 1.6.1 on Linux/WSL2).
+- **Google Antigravity**: Antigravity Desktop / IDE 2.0+ or `agy` CLI (Windows, macOS, or Linux; maintainer tests on `agy` 1.6.1 on Linux/WSL2).
 - **RTK (`>= 1.1.0`)**: Either pre-installed on `PATH` (`brew install rtk`, `cargo install --locked rtk`, or the official install script) or automatically downloaded into `~/.gemini/config/plugins/agy-context-saver/bin/` (`npx` installs) or `<repo>/bin/` (writable local checkouts) during `agy-context setup` and verified against pinned `rtk v1.1.0` SHA-256 release checksums (on Windows ARM64, install `rtk` manually or pass `--allow-degraded`; see [RTK Support Matrix](RTK-SUPPORT-MATRIX.md)).
 - **Optional `jq` (`1.7` or `1.8`, for `agy-context transcript analyze` only)**: Must live in a trusted system path (`/usr/bin/jq`, `/usr/local/bin/jq`, `/opt/homebrew/bin/jq`, or `/opt/local/bin/jq` with non-group/world-writable ancestor directories on POSIX; `%ProgramFiles%\jq\jq.exe` or `%ProgramFiles%\jq.exe` on Windows; user `PATH` shims are ignored; see [CLI and hook reference](tools.md#4b-agy-context-transcript-analyze)).
 
@@ -21,12 +21,12 @@ Run the single-command installer to register and activate `Agy-Context-Saver`:
 
 ```bash
 # Register and activate immediately
-npx --package=agy-context-saver agy-context setup
+npx --package=agy-context-saver@latest agy-context setup
 ```
 
 See [What setup changes on your machine](#what-setup-changes-on-your-machine) below for the full list of files and settings setup creates or updates.
 
-After setup finishes, reload Antigravity Desktop IDE or start a new session so the plugin hook, rules, and skill activate.
+After setup finishes, reload Antigravity Desktop / IDE or start a new CLI session so the plugin hook, rules, and skill activate.
 
 > **Upgrading from v1.x:** Running `agy-context setup` automatically removes legacy `mcp_config.json` entries, sweeps stale `~/.gemini/antigravity/mcp/agy-context-saver*` schema caches, and replaces the retired v1.x MCP server with the on-demand `agy-context` CLI and updated `PreToolUse` hook.
 
@@ -68,8 +68,8 @@ After setup finishes, reload Antigravity Desktop IDE or start a new session so t
 If you prefer not to edit `PATH`, run commands directly through `npx`:
 
 ```bash
-npx --package=agy-context-saver agy-context status
-npx --package=agy-context-saver agy-context uninstall
+npx --package=agy-context-saver@latest agy-context status
+npx --package=agy-context-saver@latest agy-context uninstall
 ```
 
 !!! note "RTK Default Configuration Notice"
@@ -112,18 +112,18 @@ Running `agy-context setup` makes seven scoped changes on your machine:
 4. Removes legacy `agy-context-saver*` keys from `~/.gemini/config/mcp_config.json` (writing a `0600` `~/.gemini/config/mcp_config.json.agy-context-saver.bak` backup when modified) and removes stale `~/.gemini/antigravity/mcp/agy-context-saver*` schema caches while preserving all third-party MCP servers.
 5. Installs `agy-context` and `agy-context-saver` shims into `~/.gemini/antigravity/bin/` (plus a managed `rtk` shim when a local plugin-bundled `rtk` binary is provisioned and no compatible `rtk` is on `PATH`), and cleans up any legacy managed Windows `node.cmd` wrapper (restoring `node.cmd.bak` if present).
 6. Reuses an existing `rtk >= 1.1.0` binary on `PATH` (making zero network calls) or downloads pinned `rtk v1.1.0` from GitHub into `~/.gemini/config/plugins/agy-context-saver/bin/` (`npx` installs) or `<repo>/bin/` (writable local checkouts), failing closed on any SHA-256 checksum mismatch (this is the only network request setup ever makes), and sets `suppress_hook_warning = true` in RTK's `config.toml` without changing global Git settings.
-7. Stores hook backoff timers, one-shot confirmation overrides (capability grants), the RTK environment cache, and transcript access policies in `$XDG_STATE_HOME/agy-context-saver` (POSIX, defaulting to `~/.local/state/agy-context-saver`) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
+7. Stores hook backoff timers, one-shot confirmation overrides (capability grants), the RTK environment cache, persistent Visual Context Pack defaults (`px-config.json`, set from a user terminal via `agy-context pack --set-mode <auto|manual|off>` for Antigravity Desktop, IDE, and CLI), and transcript access policies in `$XDG_STATE_HOME/agy-context-saver` (POSIX, defaulting to `~/.local/state/agy-context-saver`) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
 
-At runtime, Visual Context Pack (`agy-context pack`, `transcript export --visual`, or `read_many_files` auto-pack) writes content-addressed `pack-<hash>/` PNG pages, `factsheet.txt`, and `manifest.json` (`0700` dirs / `0600` files, auto-pruned past `20` packs or `24` hours) into `<ownBrainDir>/scratch/px/` during active Antigravity sessions, or into `~/.gemini/cache/agy-context-px/` during standalone terminal runs.
+At runtime, Visual Context Pack (`agy-context pack`, `transcript export --visual`, or `read_many_files` auto-pack) writes content-addressed `pack-<hash>/` PNG pages, `factsheet.txt`, and `manifest.json` (`0700` dirs / `0600` files on POSIX; per-user Windows ACLs under `%USERPROFILE%`/`%LOCALAPPDATA%` on Windows; auto-pruned past `20` packs or `24` hours) into `~/.gemini/antigravity/brain/<conversation-id>/scratch/px/` during active Antigravity sessions, or into `~/.gemini/cache/agy-context-px/` during standalone terminal runs.
 
 ### What uninstall leaves untouched
 
-Running `agy-context uninstall` removes the plugin link or copy (including any copy-mode bundled `bin/rtk`), global `hooks.json` entry, `plugins["agy-context-saver"]` entry in `config.json`, legacy `mcp_config.json` entries and `mcp/agy-context-saver*` caches, legacy hook mirror, legacy Windows `node.cmd`, CLI shims, managed `rtk` shim, runtime state directory, and standalone Visual Context Pack cache (`~/.gemini/cache/agy-context-px/`), while leaving these items untouched:
+Running `agy-context uninstall` removes the plugin link or copy (including any copy-mode bundled `bin/rtk`), global `hooks.json` entry, `plugins["agy-context-saver"]` entry in `config.json`, legacy `mcp_config.json` entries and `mcp/agy-context-saver*` caches, legacy hook mirror, legacy Windows `node.cmd`, CLI shims, managed `rtk` shim, runtime state directory, standalone Visual Context Pack cache (`~/.gemini/cache/agy-context-px/`), and sentinel-verified (`.acs-px-pack`) pack folders under `<brainDir>/<conversation-id>/scratch/px/` (never following symlinked `scratch/` directories), while leaving these items untouched:
 
 - Foreign entries in `~/.gemini/config/hooks.json`, `~/.gemini/config/config.json`, and `~/.gemini/config/mcp_config.json`.
 - Any pre-existing user-installed `rtk` binary and RTK's `config.toml` (plus `<repo>/bin/rtk` in symlink-mode local checkouts).
 - Namespaced `.bak` backup files, which remain untouched even after `agy-context uninstall --restore-backups` or `agy-context restore-backups` restores their entries.
-- Exported Markdown files in `~/.gemini/transcripts/` and per-session `<ownBrainDir>/scratch/` artifacts.
+- Exported Markdown files in `~/.gemini/transcripts/` and user-owned files inside `<brainDir>/<conversation-id>/scratch/`.
 - Manual `PATH` lines you added to `~/.bashrc`, `~/.zshrc`, or Windows Environment variables.
 
 ---
@@ -146,7 +146,7 @@ Checking Agy-Context-Saver installation status...
 - Execution Governor Hook (agy-context-saver): ACTIVE (global hooks.json)
 - CLI Shim (agy-context): INSTALLED (~/.gemini/antigravity/bin)
 - RTK Command Optimizer (>= 1.1.0): INSTALLED (rtk 1.1.0)
-- Visual Context Pack: AUTO (AGY_PX_MODE=auto; atlas OK)
+- Visual Context Pack: AUTO (default; atlas OK (SHA-256 verified))
 - MCP Cleanup: CLEAN (0 duplicate MCP configs/schemas)
 - Plugin Enabled (config.json): ENABLED
 - Transcript Access Policy: OPEN (default)
@@ -176,12 +176,12 @@ agy-context uninstall
 agy-context uninstall --restore-backups
 
 # Zero-PATH fallback via npx (works from any directory)
-npx --package=agy-context-saver agy-context uninstall
-npx --package=agy-context-saver agy-context uninstall --restore-backups
+npx --package=agy-context-saver@latest agy-context uninstall
+npx --package=agy-context-saver@latest agy-context uninstall --restore-backups
 ```
 
 !!! important "Reload Antigravity after `uninstall`"
-    After `agy-context uninstall` finishes, reload Antigravity Desktop IDE or start a new session so cached in-memory `PreToolUse` hook registrations clear cleanly before running further tool calls.
+    After `agy-context uninstall` finishes, reload Antigravity Desktop / IDE or start a new CLI session so cached in-memory `PreToolUse` hook registrations clear cleanly before running further tool calls.
 
 Uninstall removes the global `agy-context-saver` hook entry, plugin link, CLI shims, and hook state directory, and automatically cleans up any legacy `~/.gemini/config/scripts/execution-guard-hook.mjs` mirror or legacy managed Windows `~/.gemini/config/node.cmd` wrapper (restoring `node.cmd.bak` if present). When `--restore-backups` (or `agy-context restore-backups`) is run, namespaced backups (`hooks.json.agy-context-saver.bak`, `mcp_config.json.agy-context-saver.bak`) are validated as JSON objects and key-merge restored without clobbering other installed plugins' hooks or MCP servers.
 

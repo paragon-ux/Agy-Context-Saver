@@ -2,7 +2,7 @@
 
 Agy-Context-Saver divides its work across two distinct modules for Google Antigravity (`agy`):
 
-1. **Core ACS** (`agy-context` + `PreToolUse` hook + RTK 1.1.0+): Protects active sessions in flight. It compresses noisy test, build, lint, container, and `git` output through RTK while leaving workspace discovery and precision inspection tools lossless. It also bounds large `read_file` calls to 800-line slices, backs off background-task polling loops, protects `.system_generated/` and state directories, sets a 10-second default synchronous shell window, manages installation (`status`, `setup`, `uninstall`, `restore-backups`), and enforces optional child transcript access policies.
+1. **Core ACS** (`agy-context` + `PreToolUse` hook + RTK 1.1.0+): Protects active sessions in flight. It compresses noisy test, build, lint, container, and `git` output through RTK while leaving workspace discovery and precision inspection tools lossless. It also ships pure-Node Visual Context Packing (`agy-context pack` and conditional `read_many_files` auto-pack), bounds large `read_file` calls to 800-line slices, backs off background-task polling loops, protects `.system_generated/` and state directories, sets a 10-second default synchronous shell window, manages installation (`status`, `setup`, `uninstall`, `restore-backups`), and enforces optional child transcript access policies.
 2. **ACS-Transcript** (`agy-context transcript`): Handles local transcript recall, forensics, and Markdown exports (`read`, `query`, `step`, `analyze`, `health`, `list`, `export`, `access`) with exact post-compaction step recall, masked-error and background-task diagnostics, and a 9,200-byte default inline ceiling at zero MCP schema overhead. It stays isolated in `lib/transcript-core.mjs` (enforced by `tests/test-transcript-architecture.mjs`) so it can eventually be extracted into a standalone package. Multi-agent cohort planning and SHA-256 evidence bundling live in the separate [Agy-Squad](https://paragon-ux.github.io/Agy-Squad/) repository.
 
 ### Explicit Non-Goals
@@ -25,7 +25,7 @@ Agy-Context-Saver divides its work across two distinct modules for Google Antigr
 2. **Zero-dependency local transcript engine (`bin/agy-context.mjs`, `lib/transcript-core.mjs`):**
    - Retired default MCP registration so idle sessions pay zero tool-schema token overhead, keeping zero runtime npm dependencies across the entire runtime.
    - Shipped all 8 `agy-context transcript` subcommands (`read`, `query`, `step`, `analyze`, `health`, `list`, `export`, `access`) with a `9,200`-byte inline stdout ceiling, masked exit-0 error detection, token/model/timing telemetry, automatic vs. manual `/compact` classification, and user-approved Markdown exports.
-   - Consolidated live guard enforcement into global `~/.gemini/config/hooks.json` with empty `{}` plugin `hooks.json` and 10 modular on-demand skill wiki pages under `skills/context-governance/references/`.
+   - Consolidated live guard enforcement into global `~/.gemini/config/hooks.json` with empty `{}` plugin `hooks.json` and 11 modular on-demand skill wiki pages under `skills/context-governance/references/`.
 3. **Parent transcript access governance & database guards:**
    - Implemented the 5-tier parent-keyed access engine (`open`, `allowlist`, `self-only`, `deny`), 1-hour TTL policies, single-use `PreToolUse` capability grants, and read-only SQLite diagnostics (`mode=ro`) for unrestricted top-level sessions.
 

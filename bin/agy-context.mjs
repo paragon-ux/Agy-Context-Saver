@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver CLI (v2.3.0)
+ * Agy-Context-Saver CLI (v2.4.0)
  *
- * Local-first CLI for streaming transcript inspection, forensic querying,
- * context health diagnostics, and lifecycle management.
+ * Local-first CLI for Visual Context Packing, streaming transcript inspection,
+ * forensic querying, context health diagnostics, and lifecycle management.
  */
 
 import { spawnSync } from "node:child_process";
@@ -83,9 +83,9 @@ process.stdout.on("error", (err) => {
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    return pkg.version || "2.3.0";
+    return pkg.version || "2.4.0";
   } catch {
-    return "2.3.0";
+    return "2.4.0";
   }
 }
 
@@ -110,14 +110,15 @@ Visual Pack Command:
   pack [paths...]              Render code/diffs (>=64 KiB auto / >=24 KiB CLI) to PNGs + factsheet
 
 Lifecycle Commands:
-  status [--json]              Audit plugin link, hook, CLI shims, RTK, and access policy
+  status [--json]              Audit plugin, hook, shims, RTK, Visual Pack, and access policy
   setup [--check]              Install or sync plugin, hooks, shims, and RTK
-  uninstall                    Remove plugin link, hooks, and shims (--restore-backups)
+  uninstall                    Remove plugin, hooks, shims, and px cache (--restore-backups)
   restore-backups              Restore pre-install .bak configuration files
   --help | -h | --version | -v Show help or CLI version
 
 Examples:
   agy-context status
+  agy-context pack lib/ --include '*.mjs'
   agy-context transcript health
   agy-context transcript read --last-turns 3
   agy-context transcript query "error" --summary
@@ -1936,35 +1937,69 @@ function handlePackCommand(rest) {
     const includes = opts.include || [];
     const excludes = opts.exclude || [];
     const diffNameArgs = hasCommitRef
-      ? ["-c", "core.safecrlf=false", "diff", "--no-renames", "--name-only", "-z", ref, "--"]
-      : ["-c", "core.safecrlf=false", "diff", "--no-renames", "--cached", "--name-only", "-z"];
+      ? ["-c", "core.safecrlf=false", "diff", "-M", "-C", "--name-status", "-z", ref, "--"]
+      : ["-c", "core.safecrlf=false", "diff", "-M", "-C", "--cached", "--name-status", "-z"];
     const changedRes = spawnSync("git", diffNameArgs, {
       cwd: gitRoot, encoding: "utf8", maxBuffer: 2 * 1024 * 1024
     });
     if (changedRes.error || changedRes.status !== 0) {
-      const detail = String(changedRes.stderr || changedRes.error?.message || "git diff --name-only failed").trim();
+      const detail = String(changedRes.stderr || changedRes.error?.message || "git diff --name-status failed").trim();
       throw new Error(`Failed to list git changes for '${ref}': ${detail}`);
     }
-    const changedPaths = String(changedRes.stdout || "").split("\0").filter((s) => s.length > 0);
-    const safeDiffPaths = [];
-    for (const rel of changedPaths) {
+    const rawFields = String(changedRes.stdout || "").split("\0");
+    const safeDiffSet = new Set();
+    const checkDiffPathRejection = (rel) => {
       const abs = path.resolve(gitRoot, rel);
       const label = rel.replace(/\\/g, "/");
-      if (!matchesScope(label)) continue;
       const realAbs = realOrNull(abs);
       if (isProtectedPackSourcePath(abs, callerConvId) || (realAbs && isProtectedPackSourcePath(realAbs, callerConvId))) {
-        skipCollector.add(label, "protected");
-        continue;
+        return { label, reason: "protected" };
       }
       const pathSkip = isSkippablePackPath(label) || (realAbs && isSkippablePackPath(realAbs));
-      if (pathSkip) {
-        skipCollector.add(label, pathSkip);
-        continue;
+      if (pathSkip) return { label, reason: pathSkip };
+      return null;
+    };
+    const acceptSafeDiffPath = (rel) => {
+      const label = rel.replace(/\\/g, "/");
+      if (!matchesScope(label)) return;
+      if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) return;
+      if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) return;
+      safeDiffSet.add(rel);
+    };
+    for (let i = 0; i < rawFields.length; ) {
+      const status = rawFields[i++];
+      if (!status) continue;
+      if (status[0] === "R" || status[0] === "C") {
+        const oldRel = rawFields[i++];
+        const newRel = rawFields[i++];
+        if (!oldRel || !newRel) continue;
+        const oldLabel = oldRel.replace(/\\/g, "/");
+        const newLabel = newRel.replace(/\\/g, "/");
+        if (!matchesScope(oldLabel) && !matchesScope(newLabel)) continue;
+        const oldRej = checkDiffPathRejection(oldRel);
+        const newRej = checkDiffPathRejection(newRel);
+        if (oldRej || newRej) {
+          const reason = (oldRej || newRej).reason;
+          skipCollector.add(oldLabel, oldRej ? oldRej.reason : reason);
+          skipCollector.add(newLabel, newRej ? newRej.reason : reason);
+          continue;
+        }
+        if (status[0] === "R") acceptSafeDiffPath(oldRel);
+        acceptSafeDiffPath(newRel);
+      } else {
+        const rel = rawFields[i++];
+        if (!rel) continue;
+        const label = rel.replace(/\\/g, "/");
+        if (!matchesScope(label)) continue;
+        const rej = checkDiffPathRejection(rel);
+        if (rej) {
+          skipCollector.add(rej.label, rej.reason);
+          continue;
+        }
+        acceptSafeDiffPath(rel);
       }
-      if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) continue;
-      if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) continue;
-      safeDiffPaths.push(rel);
     }
+    const safeDiffPaths = [...safeDiffSet];
     if (safeDiffPaths.length > 0) {
       // Chunk pathspecs below ~6 KiB per invocation to avoid Windows 32 KiB CreateProcess argv overflow
       // and cap accumulated diff bytes cleanly before hitting PX_MAX_TOTAL_SOURCE_BYTES.

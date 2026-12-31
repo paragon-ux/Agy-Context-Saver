@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver Registration & Installation Engine (v2.3.0)
+ * Agy-Context-Saver Registration & Installation Engine (v2.4.0)
  * Zero-delay cross-platform installer with CLI-first shim provisioning,
  * unified hook registration, and legacy MCP retirement/sweep.
  *
@@ -57,9 +57,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const PACKAGE_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.3.0";
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.4.0";
   } catch {
-    return "2.3.0";
+    return "2.4.0";
   }
 })();
 
@@ -888,8 +888,8 @@ export async function runInstall(options = {}) {
     const parts = rel.split(path.sep);
     if (COPY_EXCLUDED_TOP_DIRS.has(parts[0])) return false;
     if (parts[0] === "docs" && DOC_EXCLUDED_ENTRIES.has(parts[1])) return false;
-    if (parts[0] === "docs" && parts[1] === "assets" && parts[2] === "social-preview.png") return false;
-    if (parts[0] === "scripts" && parts[1] === "release-preflight.mjs") return false;
+    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-example.png")) return false;
+    if (parts[0] === "scripts" && (parts[1] === "release-preflight.mjs" || parts[1] === "build-px-atlas.mjs")) return false;
     return true;
   };
 
@@ -1311,9 +1311,9 @@ Usage:
   node scripts/install-register.mjs [command/option]
 
 Commands & Options:
-  --status, status [--json]    Check live integration status (plugin, hook, CLI shim, RTK >= 1.1.0, MCP cleanup)
+  --status, status [--json]    Check live integration status (plugin, hook, CLI shim, RTK >= 1.1.0, Visual Pack, MCP)
   --check, -c                  Run read-only pre-flight validation check without writing changes
-  --uninstall, uninstall       Remove governor hook, plugin link, CLI shims, and legacy MCP configs/schemas
+  --uninstall, uninstall       Remove hook, plugin link, shims, state/px cache, owned scratch packs, and legacy MCP
   --restore-backups            Merge managed hook and MCP entries from validated backups
   --allow-degraded             Allow installation to proceed even if RTK optimizer provisioning fails
   --help, -h, help             Show this help message

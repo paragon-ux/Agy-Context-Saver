@@ -25,7 +25,7 @@ Start with the guide that matches your focus, or open setup and project referenc
 
 === "NPX"
     ```bash
-    npx --package=agy-context-saver agy-context setup
+    npx --package=agy-context-saver@latest agy-context setup
     ```
 
 === "Local checkout"
@@ -37,10 +37,10 @@ Start with the guide that matches your focus, or open setup and project referenc
     ```bash
     agy-context status
     # Or without editing PATH:
-    npx --package=agy-context-saver agy-context status
+    npx --package=agy-context-saver@latest agy-context status
     ```
 
-Reload Antigravity Desktop IDE or start a new session after setup or uninstall so hooks update cleanly.
+Reload Antigravity Desktop / IDE or start a new CLI session after setup or uninstall so hooks update cleanly.
 
 ## Related projects
 

@@ -684,7 +684,7 @@ function extractSimpleWrappedScript(segText) {
       for (let i = headIdx + 1; i < detailed.length; i++) {
         const v = detailed[i].value;
         if (v === "--") break;
-        if ((cmd0 === "npm" && v === "exec") || (cmd0 === "pnpm" && (v === "exec" || v === "dlx"))) {
+        if ((cmd0 === "npm" && (v === "exec" || v === "x")) || (cmd0 === "pnpm" && (v === "exec" || v === "dlx"))) {
           runnerStart = i + 1;
           break;
         }
@@ -698,8 +698,8 @@ function extractSimpleWrappedScript(segText) {
           if (i + 1 < detailed.length) return { hadEnvPrefix: true, innerScript: detailed[i + 1].value };
           break;
         }
-        if (v.startsWith("--call=")) {
-          return { hadEnvPrefix: true, innerScript: v.slice("--call=".length) };
+        if (v.startsWith("--call=") || /^-[a-zA-Z]*c=/.test(v)) {
+          return { hadEnvPrefix: true, innerScript: v.slice(v.indexOf("=") + 1) };
         }
       }
     }
@@ -1355,7 +1355,7 @@ function matchPackageRunnerAgySubcommand(tokens, subcommand) {
     for (let i = 1; i < tokens.length - 2; i++) {
       const tok = String(tokens[i] || "");
       if (tok === "--") break;
-      if ((cmd0 === "npm" && tok === "exec") || (cmd0 === "pnpm" && (tok === "dlx" || tok === "exec"))) {
+      if ((cmd0 === "npm" && (tok === "exec" || tok === "x")) || (cmd0 === "pnpm" && (tok === "dlx" || tok === "exec"))) {
         start = i + 1;
         break;
       }
@@ -1366,8 +1366,9 @@ function matchPackageRunnerAgySubcommand(tokens, subcommand) {
     const tok = String(tokens[i] || "");
     if (!tok || tok === "--" || tok.startsWith("-")) continue;
     const pkgOrBin = normalizeCmdName(tok.replace(/(?<=.)@[^@/]+$/, ""));
-    if ((pkgOrBin === "agy-context" || pkgOrBin === "agy-context-saver") && tokens[i + 1] === subcommand) {
-      return i + 1;
+    const nextIdx = cmd0 === "npm" && tokens[i + 1] === "--" ? i + 2 : i + 1;
+    if ((pkgOrBin === "agy-context" || pkgOrBin === "agy-context-saver") && tokens[nextIdx] === subcommand) {
+      return nextIdx;
     }
   }
   return -1;

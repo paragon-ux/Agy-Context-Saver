@@ -4,14 +4,13 @@
  * Run from the repository root: node scripts/release-preflight.mjs
  * This script reads files only; it does not install the plugin or provision RTK.
  */
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_HOOK_MATCHER } from './install-register.mjs';
 import { stripTrailingSlashes } from '../lib/path-guards.mjs';
-import { PX_ATLAS_SHA256 } from '../lib/px-core.mjs';
+import { verifySpleenAtlas } from '../lib/px-core.mjs';
 
 const PLUGIN_SCHEMA_URL = 'https://antigravity.google/schemas/v1/plugin.json';
 
@@ -176,6 +175,7 @@ export function runReleasePreflight() {
       'assets/spleen-5x8-gray.bin.gz',
       'assets/PXPIPE_LICENSE.txt',
       'assets/SPLEEN_LICENSE.txt',
+      'assets/UNIFONT_LICENSE.txt',
       'skills/context-governance/references/visual-pack.md',
       'bin/agy-context.mjs',
       'scripts/install-register.mjs',
@@ -195,9 +195,9 @@ export function runReleasePreflight() {
 
     const atlasAbs = path.join(root, 'assets/spleen-5x8-gray.bin.gz');
     if (fs.existsSync(atlasAbs)) {
-      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(atlasAbs)).digest('hex');
-      if (actualSha !== PX_ATLAS_SHA256) {
-        errors.push(`assets/spleen-5x8-gray.bin.gz SHA-256 mismatch: expected ${PX_ATLAS_SHA256}, found ${actualSha}.`);
+      const atlasCheck = verifySpleenAtlas(atlasAbs);
+      if (!atlasCheck.ok) {
+        errors.push(`assets/spleen-5x8-gray.bin.gz integrity check failed: ${atlasCheck.error}`);
       }
     }
 
@@ -207,6 +207,14 @@ export function runReleasePreflight() {
       errors.push('Both assets/architecture-overview.svg and docs/assets/architecture-overview.svg must exist.');
     } else if (!fs.readFileSync(rootArchSvg).equals(fs.readFileSync(docsArchSvg))) {
       errors.push('assets/architecture-overview.svg and docs/assets/architecture-overview.svg have drifted; keep them byte-identical.');
+    }
+
+    const rootLogoSvg = path.join(root, 'assets/logo.svg');
+    const docsLogoSvg = path.join(root, 'docs/assets/logo.svg');
+    if (!fs.existsSync(rootLogoSvg) || !fs.existsSync(docsLogoSvg)) {
+      errors.push('Both assets/logo.svg and docs/assets/logo.svg must exist.');
+    } else if (!fs.readFileSync(rootLogoSvg).equals(fs.readFileSync(docsLogoSvg))) {
+      errors.push('assets/logo.svg and docs/assets/logo.svg have drifted; keep them byte-identical.');
     }
 
     if (exists('mcp_config.json')) {
@@ -245,7 +253,7 @@ export function runReleasePreflight() {
     }
 
     const matcherTools = new Set(String(DEFAULT_HOOK_MATCHER ?? '').split('|').map((t) => t.trim()).filter(Boolean));
-    for (const tool of ['read_file', 'edit_file', 'write_file', 'multi_replace_file_content', 'run_command', 'manage_task', 'schedule']) {
+    for (const tool of ['read_file', 'read_many_files', 'edit_file', 'write_file', 'multi_replace_file_content', 'run_command', 'manage_task', 'schedule']) {
       if (!matcherTools.has(tool)) {
         errors.push(`scripts/install-register.mjs DEFAULT_HOOK_MATCHER must include ${tool}.`);
       }
@@ -257,6 +265,16 @@ export function runReleasePreflight() {
       const coveredByFiles = alwaysIncluded || isPackageFileCovered(relativePath, pkg.files);
       if (!coveredByFiles) {
         errors.push(`package.json "files" does not clearly include ${relativePath}.`);
+      }
+    }
+
+    for (const excludedPath of [
+      'scripts/build-px-atlas.mjs',
+      'docs/assets/visual-pack-benchmark.svg',
+      'docs/assets/visual-pack-example.png'
+    ]) {
+      if (isPackageFileCovered(excludedPath, pkg.files)) {
+        errors.push(`package.json "files" must exclude web/maintainer-only ${excludedPath}.`);
       }
     }
 

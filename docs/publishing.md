@@ -18,8 +18,11 @@ The `"files"` list in `package.json` defines the published npm package contents:
   "!docs/reviews/**",
   "!docs/reviews",
   "!docs/assets/social-preview.png",
+  "!docs/assets/visual-pack-benchmark.svg",
+  "!docs/assets/visual-pack-example.png",
   "lib",
   "scripts",
+  "!scripts/build-px-atlas.mjs",
   "!scripts/release-preflight.mjs",
   "rules",
   "skills",
@@ -35,8 +38,8 @@ The `"files"` list in `package.json` defines the published npm package contents:
 
 Excluded from the npm tarball:
 - `docs/plans/` and `docs/reviews/` (internal maintainer architecture ledgers and review records)
-- `docs/assets/social-preview.png` (web OpenGraph social card served by GitHub Pages)
-- `scripts/release-preflight.mjs` (maintainer release preflight check)
+- `docs/assets/social-preview.png`, `docs/assets/visual-pack-benchmark.svg`, and `docs/assets/visual-pack-example.png` (web OpenGraph and README/docs preview visuals served by GitHub Pages and GitHub raw URLs)
+- `scripts/build-px-atlas.mjs` and `scripts/release-preflight.mjs` (maintainer atlas rebuild and release preflight scripts)
 - `tests/` (unit, integration, and lifecycle test suites)
 - `zensical.toml` and `overrides/` (docs site generator configuration and HTML templates)
 - Local `.gitignore`d binaries (such as `bin/rtk`), temporary files, and scratch directories
@@ -93,7 +96,7 @@ Validates Markdown links, navigation entries, and SVG assets.
 Pushing a `v*` tag triggers `.github/workflows/release-tag.yml`, which runs the verification matrix across Linux, macOS, and Windows (Node 22 and 24), creates the GitHub Release, and publishes to npm via OIDC Trusted Publishing (`npm publish --access public --provenance`). If the workflow creates the GitHub Release via `--generate-notes`, update the release body (`gh release edit vX.Y.Z --notes-file ...`) with plain-English user-facing notes matching `CHANGELOG.md` instead of leaving raw commit titles:
 
 ```bash
-git commit -m "chore(release): v2.3.0"
-git tag -a v2.3.0 -m "Release v2.3.0"
+git commit -m "chore(release): v2.4.0"
+git tag -a v2.4.0 -m "Release v2.4.0"
 git push origin main --follow-tags
 ```
