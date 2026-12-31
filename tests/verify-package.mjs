@@ -67,6 +67,7 @@ const REQUIRED = [
   "docs/assets/transcript-cli-benchmark.svg",
   "docs/assets/transcript-cli-vs-native.svg",
   "docs/assets/visual-pack-benchmark.svg",
+  "docs/assets/visual-pack-example.png",
   "docs/stylesheets/extra.css"
 ];
 
