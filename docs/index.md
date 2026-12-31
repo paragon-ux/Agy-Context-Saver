@@ -4,7 +4,7 @@ Agy-Context-Saver stops the four compounding context leaks in long Google Antigr
 
 One install ships two modules backed by `rules/AGENTS.md` (`3.4 KB`) and `11` on-demand local reference pages (`<= 5 KiB` each):
 
-- **Core ACS (`agy-context` + hook + RTK):** Live-session protection with `0` idle MCP schemas, selective `rtk 1.1.0` shell compression (`-60%` to `-96%` on local `git`/`cargo test` smoke fixtures), pure-Node Visual Context Packing (`agy-context pack` and `read_many_files` auto-pack for `>= 24 KiB` bulk reads), bounded workspace reads (`<= 800` lines / `<= 45 KiB`), `0`-turn background waits with backoff pacing, and parent-enforced child access controls.
+- **Core ACS (`agy-context` + hook + RTK):** Live-session protection with `0` idle MCP schemas, selective `rtk 1.1.0` shell compression (`-60%` to `-96%` on local `git`/`cargo test` smoke fixtures), pure-Node Visual Context Packing (`read_many_files` auto-pack `>= 64 KiB`; explicit CLI `agy-context pack` `>= 24 KiB`), bounded workspace reads (`<= 800` lines / `<= 45 KiB`), `0`-turn background waits with backoff pacing, and parent-enforced child access controls.
 - **ACS-Transcript (`agy-context transcript`):** A high-speed local transcript engine covering cross-surface discovery, log tracing, token, model, timing, and automatic vs. manual compaction telemetry, post-compaction recall, visual sanitized timeline indexes (`export --visual`), and Markdown exports that stay out of model context.
 
 Disabling the plugin pauses Core ACS's hook while the `6` zero-dependency transcript commands (`read`, `list`, `health`, `query`, `step`, `export`) keep working standalone in any terminal. In-session `analyze` and child `access` enforcement require the active Core ACS hook.

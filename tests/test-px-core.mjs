@@ -21,6 +21,7 @@ import {
   classifyPackFile,
   isSkippablePackPath,
   isIndentationSensitivePath,
+  formatSourceEntries,
   packEntriesToVisual,
   formatVisualPackSummary,
   resolveAgyPxMode
@@ -1178,6 +1179,77 @@ try {
     { cwd: rootDir, encoding: "utf8", env: isoEnv }
   ));
   assert.equal(midCliRes.applied, true, "Explicit CLI pack must still accept >= 24 KiB batches");
+
+  // 21. Milestone 2 audit regressions: --literal-pathspecs (glob denylist bypass + bracketed routes),
+  //     branch/path ref collision + range diff, unborn HEAD staged diff, out-of-repo positional rejection,
+  //     mixed .py+.js segments with right-aligned Python line numbers
+  const literalRepo = path.join(tmpRoot, "literal-pathspec-repo");
+  fs.mkdirSync(path.join(literalRepo, "app", "[id]"), { recursive: true });
+  fs.mkdirSync(path.join(literalRepo, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: literalRepo });
+  // Unborn HEAD staged diff branch -> git-diff:staged
+  fs.writeFileSync(path.join(literalRepo, "src", "init.js"), "export const STAGED_INIT = 77;\n".repeat(4));
+  execFileSync("git", [...gitCfg, "add", "src/init.js"], { cwd: literalRepo });
+  const unbornStaged = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--git", "--force", "--out-dir", path.join(tmpRoot, "unborn-staged-out"), "--json"],
+    { cwd: literalRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(unbornStaged.applied, true);
+  assert.ok(unbornStaged.manifest.entries.some((e) => e.label === "git-diff:staged"), "Unborn HEAD with staged files must emit git-diff:staged");
+
+  // Commit base including .env, literal "[.]env", and Next.js-style app/[id]/page.tsx
+  fs.writeFileSync(path.join(literalRepo, ".env"), "LITERAL_SECRET_TOKEN=must_never_leak\n");
+  fs.writeFileSync(path.join(literalRepo, "[.]env"), "export const SAFE_GLOB_FILE = 1;\n");
+  fs.writeFileSync(path.join(literalRepo, "app", "[id]", "page.tsx"), "export const ROUTE_V1 = 10;\n");
+  execFileSync("git", [...gitCfg, "add", "-f", ".env", "[.]env", "app/[id]/page.tsx"], { cwd: literalRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "base"], { cwd: literalRepo });
+
+  // Create branch literally named "src" (colliding with tracked directory "src/") to verify trailing "--" in diffNameArgs
+  execFileSync("git", ["branch", "src"], { cwd: literalRepo });
+  fs.appendFileSync(path.join(literalRepo, ".env"), "LITERAL_SECRET_TOKEN_2=still_secret\n");
+  fs.appendFileSync(path.join(literalRepo, "[.]env"), "export const SAFE_GLOB_FILE_2 = 2;\n");
+  fs.appendFileSync(path.join(literalRepo, "app", "[id]", "page.tsx"), "export const ROUTE_V2 = 20;\n");
+
+  const literalDiff = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "src", "--force", "--out-dir", path.join(tmpRoot, "literal-diff-out"), "--json"],
+    { cwd: literalRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(literalDiff.applied, true, "--diff <branch-colliding-with-dir> must succeed with trailing '--'");
+  assert.ok(literalDiff.manifest.skipped.some((s) => s.label === ".env" && s.reason === "secret_file"), ".env must be skipped as secret_file");
+  assert.ok(!String(literalDiff.factsheet || "").includes("LITERAL_SECRET_TOKEN"), "Literal '[.]env' must NOT expand as glob to leak .env into git diff");
+  assert.ok(literalDiff.manifest.sourceBytes > 200, "Literal bracketed route app/[id]/page.tsx must be included in git diff");
+
+  // Commit and verify two-dot range diff (HEAD~1..HEAD) and out-of-repo positional rejection
+  execFileSync("git", [...gitCfg, "add", "app/[id]/page.tsx"], { cwd: literalRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "route-v2"], { cwd: literalRepo });
+  const rangeDiff = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD~1..HEAD", "--force", "--out-dir", path.join(tmpRoot, "range-diff-out"), "--json"],
+    { cwd: literalRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(rangeDiff.applied, true, "--diff HEAD~1..HEAD range must succeed");
+  assert.ok(rangeDiff.manifest.entries.some((e) => e.label === "git-diff:HEAD~1..HEAD"));
+
+  const outOfRepoDiff = spawnSync(
+    process.execPath,
+    [cliPath, "pack", "--diff", "HEAD", "..", "--force"],
+    { cwd: literalRepo, encoding: "utf8", env: isoEnv }
+  );
+  assert.notEqual(outOfRepoDiff.status, 0, "Out-of-repo positional path on --diff must fail");
+  assert.match(String(outOfRepoDiff.stderr || ""), /outside Git repository root/i);
+
+  // Mixed .py + .js pack: right-aligned Python line numbers ( 9| vs 10|) + per-segment indentation preservation
+  const pyFormatted = formatSourceEntries([{ label: "worker.py", content: pyCode }]);
+  assert.match(pyFormatted, /\n 9\|/, "Python line numbers must be right-aligned to preserve column alignment");
+  assert.match(pyFormatted, /\n10\|/, "Python 2-digit line numbers must align flush with padded single-digit lines");
+  const mixedPack = packEntriesToVisual([
+    { label: "helper.js", content: "export const A = 1;\nexport const B = 2;\n".repeat(15) },
+    { label: "worker.py", content: pyCode }
+  ], { model: "gemini-4-neon", force: true });
+  assert.equal(mixedPack.applied, true);
+  assert.ok(mixedPack.pages[0].rows >= 33 && mixedPack.pages[0].rows < 45, `Mixed .js+.py pack must compact JS while preserving 30 Python rows (got ${mixedPack.pages[0].rows})`);
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

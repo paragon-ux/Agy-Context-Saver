@@ -166,7 +166,7 @@ const SUBCOMMAND_HELP = {
       "  health [id]          Turns, tokens, timing, compactions (auto/manual), errors/masked/tasks, RTK,",
       "                       polling, and uniform cohort brainDir hoisting (aliases: stats, info)",
       "  list [pat]           Search/list sessions (--id-prefix, --top-level, --query, --lineage)",
-      "  export [id]          Export sanitized index (--sanitized) or readable .md (--user-export)",
+      "  export [id]          Export index (--sanitized), PNGs (--visual), or .md (--user-export)",
       "  access               View or update child transcript access policy (alias: policy)"
     ],
     examples: [
@@ -1509,7 +1509,7 @@ function resolveCallerSessionModel(callerConvId) {
 
 function listGitNonIgnoredFiles(gitRoot, targetDir) {
   const relDir = path.relative(gitRoot, targetDir).replace(/\\/g, "/");
-  const args = ["-c", "core.safecrlf=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"];
+  const args = ["--literal-pathspecs", "-c", "core.safecrlf=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"];
   if (relDir && relDir !== ".") args.push("--", relDir);
   const res = spawnSync("git", args, {
     cwd: gitRoot,
@@ -1843,7 +1843,7 @@ function handlePackCommand(rest) {
     const includes = opts.include || [];
     const excludes = opts.exclude || [];
     const diffNameArgs = hasCommitRef
-      ? ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref]
+      ? ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref, "--"]
       : ["-c", "core.safecrlf=false", "diff", "--cached", "--name-only", "-z"];
     const changedRes = spawnSync("git", diffNameArgs, {
       cwd: gitRoot, encoding: "utf8", maxBuffer: 2 * 1024 * 1024
@@ -1893,9 +1893,17 @@ function handlePackCommand(rest) {
       const diffParts = [];
       let diffBytes = 0;
       let diffTruncated = false;
+      const appendClippedDiff = (raw, limitBytes) => {
+        if (!raw || !raw.trim() || limitBytes <= 0) return;
+        const clipped = Buffer.from(raw, "utf8").subarray(0, limitBytes).toString("utf8").replace(/\uFFFD+$/, "");
+        if (clipped.trim()) {
+          diffParts.push(clipped);
+          diffBytes += Buffer.byteLength(clipped, "utf8");
+        }
+      };
       const diffBaseArgs = hasCommitRef
-        ? ["-c", "core.safecrlf=false", "diff", ref, "--"]
-        : ["-c", "core.safecrlf=false", "diff", "--cached", "--"];
+        ? ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", ref, "--"]
+        : ["--literal-pathspecs", "-c", "core.safecrlf=false", "diff", "--cached", "--"];
       for (const chunk of diffChunks) {
         const remBytes = PX_MAX_TOTAL_SOURCE_BYTES - totalBytes - diffBytes;
         if (remBytes <= 0) {
@@ -1907,14 +1915,7 @@ function handlePackCommand(rest) {
         });
         if (diffRes.error?.code === "ENOBUFS") {
           diffTruncated = true;
-          const partial = String(diffRes.stdout || "");
-          if (partial.trim()) {
-            const clipped = Buffer.from(partial, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
-            if (clipped.trim()) {
-              diffParts.push(clipped);
-              diffBytes += Buffer.byteLength(clipped, "utf8");
-            }
-          }
+          appendClippedDiff(String(diffRes.stdout || ""), remBytes);
           break;
         }
         if (diffRes.error || diffRes.status !== 0) {
@@ -1925,11 +1926,7 @@ function handlePackCommand(rest) {
         if (!out) continue;
         const outBytes = Buffer.byteLength(out, "utf8");
         if (outBytes > remBytes) {
-          const clipped = Buffer.from(out, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
-          if (clipped.trim()) {
-            diffParts.push(clipped);
-            diffBytes += Buffer.byteLength(clipped, "utf8");
-          }
+          appendClippedDiff(out, remBytes);
           diffTruncated = true;
           break;
         }

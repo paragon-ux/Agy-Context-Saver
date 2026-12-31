@@ -203,10 +203,10 @@ export function runReleasePreflight() {
 
     const rootArchSvg = path.join(root, 'assets/architecture-overview.svg');
     const docsArchSvg = path.join(root, 'docs/assets/architecture-overview.svg');
-    if (fs.existsSync(rootArchSvg) && fs.existsSync(docsArchSvg)) {
-      if (!fs.readFileSync(rootArchSvg).equals(fs.readFileSync(docsArchSvg))) {
-        errors.push('assets/architecture-overview.svg and docs/assets/architecture-overview.svg have drifted; keep them byte-identical.');
-      }
+    if (!fs.existsSync(rootArchSvg) || !fs.existsSync(docsArchSvg)) {
+      errors.push('Both assets/architecture-overview.svg and docs/assets/architecture-overview.svg must exist.');
+    } else if (!fs.readFileSync(rootArchSvg).equals(fs.readFileSync(docsArchSvg))) {
+      errors.push('assets/architecture-overview.svg and docs/assets/architecture-overview.svg have drifted; keep them byte-identical.');
     }
 
     if (exists('mcp_config.json')) {
