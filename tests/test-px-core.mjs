@@ -16,7 +16,8 @@ import {
   buildCodeFactsheet,
   classifyPackFile,
   packEntriesToVisual,
-  formatVisualPackSummary
+  formatVisualPackSummary,
+  resolveAgyPxMode
 } from "../lib/px-core.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -576,6 +577,169 @@ try {
     env: { ...isoEnv, AGY_TEST_PROFILE_DIR: isoHome }
   });
   assert.equal(fs.existsSync(path.join(isoHome, ".gemini", "cache", "agy-context-px")), false, "uninstall must remove ~/.gemini/cache/agy-context-px");
+
+  // 17. WP-2 control plane: AGY_PX_MODE=off/manual/auto, --model propagation, transcript-tail fallback, fail-closed auto-pack
+  assert.equal(resolveAgyPxMode("off"), "off");
+  assert.equal(resolveAgyPxMode("OFF"), "off");
+  assert.equal(resolveAgyPxMode("0"), "off");
+  assert.equal(resolveAgyPxMode("false"), "off");
+  assert.equal(resolveAgyPxMode("disabled"), "off");
+  assert.equal(resolveAgyPxMode("manual"), "manual");
+  assert.equal(resolveAgyPxMode("MANUAL"), "manual");
+  assert.equal(resolveAgyPxMode(""), "auto");
+  assert.equal(resolveAgyPxMode(undefined), "auto");
+
+  // Expanded live Antigravity model slugs & dot-versioned Claude IDs
+  assert.equal(resolvePxModelProfile("gemini-hydrogen-high").profile, "gemini");
+  assert.equal(resolvePxModelProfile("gemini-neon-high").profile, "gemini");
+  assert.equal(resolvePxModelProfile("gemini-carbon-high").profile, "gemini");
+  assert.equal(resolvePxModelProfile("gemini-pro-orchestrator-neon").profile, "gemini");
+  assert.equal(resolvePxModelProfile("Orchestrator (Neon)").profile, "gemini");
+  assert.equal(resolvePxModelProfile("claude-opus-5.6").profile, "claude-spaced");
+  assert.equal(resolvePxModelProfile("claude-fable-5.2").profile, "claude-spaced");
+  assert.equal(resolvePxModelProfile("claude-opus-5-5-high").supported, false);
+  assert.equal(resolvePxModelProfile("claude-sonnet-5-5-high").supported, false);
+
+  // AGY_PX_MODE=OFF / 0 disables read_many_files auto-pack (and omits pack hint), shell-guard pack/visual, and CLI pack unless --force
+  const optOutUpperHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_many_files", args: { paths: ["lib/access-policy.mjs", "lib/backoff.mjs"] } }
+  }, { AGY_PX_MODE: "OFF" });
+  assert.equal(optOutUpperHook.decision, "deny");
+  assert.doesNotMatch(optOutUpperHook.reason, /auto-packed/i);
+  assert.doesNotMatch(optOutUpperHook.reason, /agy-context pack/i, "AGY_PX_MODE=OFF must not nudge agy-context pack");
+
+  const manualAutoHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_many_files", args: { paths: ["lib/access-policy.mjs", "lib/backoff.mjs"] } }
+  }, { AGY_PX_MODE: "manual" });
+  assert.equal(manualAutoHook.decision, "deny");
+  assert.doesNotMatch(manualAutoHook.reason, /auto-packed/i, "AGY_PX_MODE=manual must disable read_many_files auto-pack");
+  assert.doesNotMatch(manualAutoHook.reason, /agy-context pack/i, "AGY_PX_MODE=manual must omit spontaneous pack nudge");
+
+  const manualPackShellHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs" } }
+  }, { AGY_PX_MODE: "manual" });
+  assert.equal(manualPackShellHook.decision, "allow", "AGY_PX_MODE=manual must allow explicit agy-context pack");
+
+  const offPackShellHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs" } }
+  }, { AGY_PX_MODE: "0" });
+  assert.equal(offPackShellHook.decision, "deny", "AGY_PX_MODE=0 must block spontaneous agy-context pack");
+  assert.match(offPackShellHook.reason, /AGY_PX_MODE=off/i);
+
+  const offPackForceHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs --force" } }
+  }, { AGY_PX_MODE: "off" });
+  assert.equal(offPackForceHook.decision, "allow", "AGY_PX_MODE=off must still allow explicit --force");
+
+  const offVisualExportHook = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual" } }
+  }, { AGY_PX_MODE: "false" });
+  assert.equal(offVisualExportHook.decision, "deny", "AGY_PX_MODE=false must block transcript export --visual without --force");
+
+  const offCliJson = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "--json"],
+    { cwd: rootDir, encoding: "utf8", env: { ...isoEnv, AGY_PX_MODE: "OFF" } }
+  ));
+  assert.equal(offCliJson.applied, false);
+  assert.equal(offCliJson.reason, "disabled_by_env");
+
+  // shell-guard injects --model onto agy-context pack and transcript export --visual
+  const injectPackClaude = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "claude-opus-5-6",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs" } }
+  });
+  assert.equal(injectPackClaude.decision, "allow");
+  assert.match(String(injectPackClaude.overwrite?.CommandLine || ""), /--model claude-opus-5-6\b/, "shell-guard must inject --model on agy-context pack");
+
+  const injectVisualClaude = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "claude-opus-5-6",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual --pre-compaction" } }
+  });
+  assert.equal(injectVisualClaude.decision, "allow");
+  assert.match(String(injectVisualClaude.overwrite?.CommandLine || ""), /--model claude-opus-5-6\b/, "shell-guard must inject --model on transcript export --visual");
+
+  // Fail-closed read_many_files auto-pack when modelName is empty/auto and transcript has no model
+  const failClosedNoModel = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "",
+    toolCall: { name: "read_many_files", args: { paths: ["lib/access-policy.mjs", "lib/backoff.mjs", "scripts/hook/task-guard.mjs"] } }
+  });
+  assert.equal(failClosedNoModel.decision, "deny");
+  assert.doesNotMatch(failClosedNoModel.reason, /auto-packed/i, "Missing modelName with no transcript model must fail closed");
+
+  // Transcript-tail model fallback resolves "auto" -> concrete model for hooks AND direct CLI
+  const tailConv = "88888888-8888-4888-8888-888888888888";
+  const tailLogDir = path.join(isoBrain, tailConv, ".system_generated", "logs");
+  fs.mkdirSync(tailLogDir, { recursive: true });
+  const tailTranscript = path.join(tailLogDir, "transcript.jsonl");
+  fs.writeFileSync(
+    tailTranscript,
+    [
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "Check files" }),
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-high", content: "Reading..." })
+    ].join("\n") + "\n"
+  );
+  const autoResolvedHook = runHook({
+    conversationId: tailConv,
+    cwd: rootDir,
+    modelName: "auto",
+    transcriptPath: tailTranscript,
+    artifactDirectoryPath: path.join(isoBrain, tailConv),
+    toolCall: { name: "read_many_files", args: { paths: ["lib/access-policy.mjs", "lib/backoff.mjs", "scripts/hook/task-guard.mjs"] } }
+  });
+  assert.equal(autoResolvedHook.decision, "deny");
+  assert.match(autoResolvedHook.reason, /auto-packed into dense visual pages/i, "modelName='auto' with gemini-4-neon-high in transcript tail must auto-pack");
+
+  // Transcript tail with weak model (claude-sonnet-5-5-high) causes BOTH auto-pack and bare CLI pack to decline
+  const weakConv = "99999999-9999-4999-8999-999999999999";
+  const weakLogDir = path.join(isoBrain, weakConv, ".system_generated", "logs");
+  fs.mkdirSync(weakLogDir, { recursive: true });
+  const weakTranscript = path.join(weakLogDir, "transcript.jsonl");
+  fs.writeFileSync(
+    weakTranscript,
+    JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model: "claude-sonnet-5-5-high", content: "Hi" }) + "\n"
+  );
+  const weakAutoHook = runHook({
+    conversationId: weakConv,
+    cwd: rootDir,
+    modelName: "auto",
+    transcriptPath: weakTranscript,
+    toolCall: { name: "read_many_files", args: { paths: ["lib/access-policy.mjs", "lib/backoff.mjs", "scripts/hook/task-guard.mjs"] } }
+  });
+  assert.equal(weakAutoHook.decision, "deny");
+  assert.doesNotMatch(weakAutoHook.reason, /auto-packed/i, "modelName='auto' with claude-sonnet-5-5 in transcript tail must not auto-pack");
+
+  const weakCliJson = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "--json"],
+    { cwd: rootDir, encoding: "utf8", env: { ...isoEnv, ANTIGRAVITY_CONVERSATION_ID: weakConv } }
+  ));
+  assert.equal(weakCliJson.applied, false);
+  assert.equal(weakCliJson.reason, "unsupported_model", "Bare CLI pack in weak-model session must decline via transcript-tail model");
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

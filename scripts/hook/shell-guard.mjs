@@ -83,7 +83,10 @@ import {
   resolveInternalReadStatPaths,
   getTaskState,
   TRANSCRIPT_OUT_HINT,
-  buildInternalStateShellDenial
+  buildInternalStateShellDenial,
+  resolveAgyPxMode,
+  isSafeInjectModelId,
+  resolveEffectiveHookModel
 } from "./common.mjs";
 
 // ============================================================================
@@ -1810,6 +1813,16 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
     if (isExport && !targetInfo.sanitized && !targetInfo.visual) {
       return fail("Antigravity Execution Governance: Flag '--sanitized' (or '--visual') is required for 'agy-context transcript export' to enforce transcript isolation (raw transcript export is prohibited).");
     }
+    let injectVisualModel = null;
+    if (isExport && targetInfo.visual) {
+      if (resolveAgyPxMode() === "off" && !seenFlags.has("force")) {
+        return fail("Antigravity Execution Governance: Visual Context Pack is disabled by AGY_PX_MODE=off. Use '--sanitized' Markdown export, plain text transcript commands, or pass '--force' to override.");
+      }
+      if (!seenFlags.has("model")) {
+        const activeModel = resolveEffectiveHookModel(ctx, convId);
+        if (isSafeInjectModelId(activeModel)) injectVisualModel = activeModel;
+      }
+    }
     if (isExport && targetInfo.visual && targetInfo.outDir) {
       const resolvedOutDir = resolveHookPath(targetInfo.outDir, cwd);
       if (
@@ -1854,12 +1867,12 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       }
       const wasCur = Boolean(targetInfo.targetId && targetInfo.targetId.toLowerCase() === "current");
       const injectSelfId = !targetInfo.explicitFile && (!targetInfo.targetId || wasCur) && convId && convId !== "global" ? convId : null;
-      return allowResult({ mode: "self-only", targetConvId: convId, injectSelfId });
+      return allowResult({ mode: "self-only", targetConvId: convId, injectSelfId, injectModel: injectVisualModel });
     }
 
     const tRes = resolveOpenTarget((msg) => denyAccess(msg));
     if (tRes.error) return tRes.error;
-    return allowResult({ targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId, injectParentId: tRes.injectParentId });
+    return allowResult({ targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId, injectParentId: tRes.injectParentId, injectModel: injectVisualModel });
   }
   return { matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: false };
 }
@@ -1943,10 +1956,21 @@ function checkAgyContextPackCommand(segments, convId, ctx) {
   const cwd = ctx?.cwd || "";
   const usages = segments.length ? findAllAgyContextPackUsages(segments, cwd) : [];
   if (!usages.length) return { matched: false, allowed: false };
+  const pxMode = resolveAgyPxMode();
   const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
+  const activeModel = resolveEffectiveHookModel(ctx, convId);
+  const safeModel = isSafeInjectModelId(activeModel) ? activeModel : null;
+  const modelInjections = [];
   for (const usage of usages) {
     const info = extractPackFlagsFromTokens(usage.tokens, usage.subOffset + 1);
     if (info.isHelp) continue;
+    if (pxMode === "off" && !info.hasForce) {
+      return {
+        matched: true,
+        allowed: false,
+        reason: "Antigravity Execution Governance: Visual Context Pack is disabled by AGY_PX_MODE=off. Use bounded plain text 'read_file' slices instead, or pass '--force' to override."
+      };
+    }
     for (const outDir of info.outDirs) {
       if (!outDir || !outDir.trim()) {
         return { matched: true, allowed: false, reason: "Antigravity Execution Governance: '--out-dir' in 'agy-context pack' requires a non-empty directory path." };
@@ -1973,8 +1997,41 @@ function checkAgyContextPackCommand(segments, convId, ctx) {
         };
       }
     }
+    if (!info.hasModel && safeModel && !usage.hadWrapper && Number.isInteger(usage.seg?.start) && Number.isInteger(usage.seg?.end)) {
+      modelInjections.push({ segStart: usage.seg.start, segEnd: usage.seg.end, model: safeModel });
+    }
   }
-  return { matched: true, allowed: true, usages };
+  return { matched: true, allowed: true, usages, modelInjections };
+}
+
+function insertSafeFlagBeforeRedirOrDoubleDash(segCmd, flagAndVal) {
+  const toks = tokenizeShellWordsDetailed(segCmd);
+  const ddTok = toks.find((t) => t.value === "--" && t.raw === "--");
+  if (ddTok && Number.isInteger(ddTok.start)) {
+    return `${segCmd.slice(0, ddTok.start)}${flagAndVal} ${segCmd.slice(ddTok.start)}`;
+  }
+  const lower = segCmd.toLowerCase();
+  let tailEnd = segCmd.length;
+  while (tailEnd > 0 && /\s/.test(segCmd[tailEnd - 1])) tailEnd--;
+  let redirStart = -1, p = tailEnd;
+  while (p > 0) {
+    let tokStart = -1;
+    if (lower.endsWith("2>&1", p)) tokStart = p - 4;
+    else {
+      let q = lower.endsWith("/dev/null", p) ? p - 9 : (lower.endsWith("nul", p) ? p - 3 : -1);
+      if (q >= 2) {
+        while (q > 0 && /\s/.test(segCmd[q - 1])) q--;
+        if (q >= 2 && segCmd.slice(q - 2, q) === "2>") tokStart = q - 2;
+      }
+    }
+    if (tokStart <= 0 || !/\s/.test(segCmd[tokStart - 1])) break;
+    while (tokStart > 0 && /\s/.test(segCmd[tokStart - 1])) tokStart--;
+    redirStart = tokStart;
+    p = tokStart;
+  }
+  return redirStart !== -1
+    ? `${segCmd.slice(0, redirStart).trimEnd()} ${flagAndVal}${segCmd.slice(redirStart)}`
+    : `${segCmd.trimEnd()} ${flagAndVal}`;
 }
 
 // ============================================================================
@@ -3081,6 +3138,31 @@ export async function handleRunCommand(ctx) {
         : `${seg0Cmd.trimEnd()} --id ${agyTranscriptCheck.injectSelfId}`;
     }
     effectiveCmd = effectiveCmd.slice(0, s0Start) + seg0Cmd + effectiveCmd.slice(s0End);
+  }
+
+  // Model injection for `agy-context transcript export --visual` and `agy-context pack`
+  if (agyTranscriptCheck.allowed && agyTranscriptCheck.injectModel) {
+    const effSegs = effectiveCmd === rawCmd ? segments : splitShellSegments(effectiveCmd);
+    const effSeg0 = effSegs[0];
+    if (effSeg0) {
+      const seg0Cmd = effectiveCmd.slice(effSeg0.start, effSeg0.end);
+      const updatedSeg0 = insertSafeFlagBeforeRedirOrDoubleDash(seg0Cmd, `--model ${agyTranscriptCheck.injectModel}`);
+      effectiveCmd = effectiveCmd.slice(0, effSeg0.start) + updatedSeg0 + effectiveCmd.slice(effSeg0.end);
+    }
+  } else if (agyPackCheck.allowed && agyPackCheck.modelInjections?.length) {
+    const effSegs = effectiveCmd === rawCmd ? segments : splitShellSegments(effectiveCmd);
+    // Re-match segment offsets on effectiveCmd (in case RTK rewrote another segment) and apply right-to-left
+    const effUsages = effectiveCmd === rawCmd
+      ? agyPackCheck.modelInjections
+      : findAllAgyContextPackUsages(effSegs, cwd)
+          .filter((u) => !u.hadWrapper && !extractPackFlagsFromTokens(u.tokens, u.subOffset + 1).isHelp && !extractPackFlagsFromTokens(u.tokens, u.subOffset + 1).hasModel)
+          .map((u) => ({ segStart: u.seg.start, segEnd: u.seg.end, model: agyPackCheck.modelInjections[0].model }));
+    const dedupByStart = [...new Map(effUsages.map((x) => [x.segStart, x])).values()].sort((a, b) => b.segStart - a.segStart);
+    for (const inj of dedupByStart) {
+      const segCmd = effectiveCmd.slice(inj.segStart, inj.segEnd);
+      const updated = insertSafeFlagBeforeRedirOrDoubleDash(segCmd, `--model ${inj.model}`);
+      effectiveCmd = effectiveCmd.slice(0, inj.segStart) + updated + effectiveCmd.slice(inj.segEnd);
+    }
   }
 
   // Rewrite bare `agy-context` / `agy-context-saver` to installed shim when off PATH

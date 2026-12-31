@@ -39,7 +39,9 @@ import {
   formatVisualPackSummary,
   isSkippablePackPath,
   loadSpleenAtlas,
-  packEntriesToVisual
+  packEntriesToVisual,
+  readLastModelFromTranscript,
+  resolveAgyPxMode
 } from "../lib/px-core.mjs";
 import {
   consumeTranscriptAccessGrant,
@@ -1292,9 +1294,12 @@ const TRANSCRIPT_HANDLERS = {
       if (entries.length === 0) {
         emitError("No transcript steps matched the requested selection for '--visual' export.", asJson);
       }
+      let callerIdForModel = null;
+      try { callerIdForModel = resolveCallerEnvId(); } catch {}
+      const effectiveModel = opts.model || resolveCallerSessionModel(callerIdForModel);
       const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
       const packed = packEntriesToVisual(entries, {
-        model: opts.model || "",
+        model: effectiveModel,
         maxPages,
         outBaseDir,
         prune: isManaged,
@@ -1489,6 +1494,16 @@ function detectGitRepoRoot(dirPath) {
   });
   if (res.status !== 0 || res.error) return "";
   return String(res.stdout || "").replace(/[\r\n]+$/, "");
+}
+
+function resolveCallerSessionModel(callerConvId) {
+  if (!callerConvId || !STRICT_UUID_RE.test(callerConvId)) return "";
+  for (const bDir of getBrainDirs()) {
+    const tp = path.join(bDir, callerConvId, ".system_generated", "logs", "transcript.jsonl");
+    const m = readLastModelFromTranscript(tp);
+    if (m) return m;
+  }
+  return "";
 }
 
 function listGitNonIgnoredFiles(gitRoot, targetDir) {
@@ -1726,6 +1741,13 @@ function handlePackCommand(rest) {
     process.exit(0);
   }
   const asJson = Boolean(opts.json);
+  const pxMode = resolveAgyPxMode();
+  if (pxMode === "off" && !opts.force) {
+    const detail = "Visual Context Pack is disabled (AGY_PX_MODE=off). Use plain text read_file or pass --force to override.";
+    if (asJson) console.log(JSON.stringify({ applied: false, reason: "disabled_by_env", detail, skipped: [] }, null, 2));
+    else console.log(`[Visual Pack Skipped: disabled_by_env] ${detail}`);
+    return;
+  }
   const maxPages = parsePositiveInt(opts["max-pages"], "max-pages");
   if (maxPages !== undefined && maxPages > PX_MAX_PAGES_HARD) {
     throw new Error(`Flag '--max-pages' cannot exceed ${PX_MAX_PAGES_HARD} (received '${opts["max-pages"]}').`);
@@ -1862,9 +1884,10 @@ function handlePackCommand(rest) {
     emitError(`No eligible source files to pack${skipped.length ? ` (skipped ${skipped.length}: ${skipped.slice(0, 5).map((s) => `${s.label}=${s.reason}`).join(", ")})` : ""}.`, asJson);
   }
 
+  const effectiveModel = opts.model || resolveCallerSessionModel(callerConvId);
   const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
   const packed = packEntriesToVisual(entries, {
-    model: opts.model || "",
+    model: effectiveModel,
     maxPages,
     outBaseDir,
     prune: isManaged,

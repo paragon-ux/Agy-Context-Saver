@@ -870,6 +870,47 @@ export function extractTaskLogMatches(text, convId = "global", ctx = {}, extraTo
   return matches;
 }
 
+export function resolveAgyPxMode(raw = process.env.AGY_PX_MODE) {
+  const norm = String(raw ?? "auto").trim().toLowerCase();
+  if (norm === "off" || norm === "0" || norm === "false" || norm === "none" || norm === "disabled") return "off";
+  if (norm === "manual" || norm === "explicit" || norm === "cli") return "manual";
+  return "auto";
+}
+
+const SAFE_INJECT_MODEL_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
+
+export function isSafeInjectModelId(modelId) {
+  return typeof modelId === "string" && SAFE_INJECT_MODEL_RE.test(modelId);
+}
+
+export function resolveEffectiveHookModel(ctx = {}, convId = "global") {
+  const direct = String(ctx?.modelName || "").trim();
+  if (direct && !/^(?:auto|default)$/i.test(direct)) return direct;
+  const candidates = [];
+  if (ctx?.transcriptPath && typeof ctx.transcriptPath === "string") candidates.push(ctx.transcriptPath);
+  if (convId && convId !== "global" && isSafeSessionId(convId)) {
+    for (const bDir of getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" })) {
+      candidates.push(path.join(bDir, convId, ".system_generated", "logs", "transcript.jsonl"));
+    }
+  }
+  for (const tp of [...new Set(candidates)]) {
+    const tail = readTail(tp, 65536);
+    if (!tail?.text) continue;
+    const lines = tail.text.split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line || !line.includes('"model"')) continue;
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      if (typeof rec?.model === "string") {
+        const m = rec.model.trim();
+        if (m && !/^(?:auto|default)$/i.test(m)) return m;
+      }
+    }
+  }
+  return "";
+}
+
 export function readTail(file, bytes) {
   let fd;
   try {

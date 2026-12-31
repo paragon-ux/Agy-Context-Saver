@@ -1209,6 +1209,13 @@ export function runStatus(options = {}) {
   const policyStatus = ta.available === false
     ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
     : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (ta.launchRestrictionsError || lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
+  const rawPxMode = String(process.env.AGY_PX_MODE ?? "auto").trim().toLowerCase();
+  const pxMode = ["off", "0", "false", "none", "disabled"].includes(rawPxMode)
+    ? "off"
+    : (["manual", "explicit", "cli"].includes(rawPxMode) ? "manual" : "auto");
+  const pxAtlasPath = path.join(repoRoot, "assets", "spleen-5x8-gray.bin.gz");
+  const pxAtlasOk = fs.existsSync(pxAtlasPath);
+  existing.details.visualPack = { mode: pxMode, atlasPresent: pxAtlasOk };
 
   log("Checking Agy-Context-Saver installation status...\n");
   log(`- Native Plugin Link: ${pluginNote}`);
@@ -1219,6 +1226,7 @@ export function runStatus(options = {}) {
   }
   log(`- CLI Shim (agy-context): ${cliShim.exists ? `INSTALLED (${antigravityBinDir})${cliShim.onPath ? "" : " [NOT ON PATH]"}` : "MISSING"}`);
   log(`- RTK Command Optimizer (>= 1.1.0): ${rtk ? `INSTALLED (${rtk.version})` : "MISSING"}`);
+  log(`- Visual Context Pack: ${pxMode.toUpperCase()} (AGY_PX_MODE=${pxMode}; atlas ${pxAtlasOk ? "OK" : "MISSING"})`);
   log(`- MCP Cleanup: ${mcp.corrupt ? `CORRUPT (${mcp.error})` : mcp.clean ? "CLEAN (0 duplicate MCP configs/schemas)" : `${mcp.duplicateCount} legacy MCP config/schema entries present`}`);
   log(`- Plugin Enabled (config.json): ${config.corrupt ? `CORRUPT (${config.error})` : config.enabled ? "ENABLED" : "DISABLED"}`);
   log(`- Transcript Access Policy: ${policyStatus}${lrNote}`);
