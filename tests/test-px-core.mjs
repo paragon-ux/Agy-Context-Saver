@@ -2153,6 +2153,28 @@ try {
   assert.ok(diffCustomCfgRes.manifest.skipped.some((s) => s.label === "data.json" && s.reason === "minified_long_lines"));
   assert.ok(diffCustomCfgRes.manifest.skipped.some((s) => s.label === "i18n.txt" && s.reason === "high_non_ascii_density"));
 
+  // 26d. Unicode (CJK) file path with ASCII code edit must NOT be rejected by high_non_ascii_density on diff headers
+  const diffUnicodePathRepo = path.join(tmpRoot, "diff-unicode-path-repo");
+  const cjkDir = path.join(diffUnicodePathRepo, "用户管理", "个人信息");
+  fs.mkdirSync(cjkDir, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: diffUnicodePathRepo });
+  const cjkRel = "用户管理/个人信息/账户设置.ts";
+  fs.writeFileSync(path.join(cjkDir, "账户设置.ts"), "export const A = 1;\n");
+  execFileSync("git", [...gitCfg, "add", cjkRel], { cwd: diffUnicodePathRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "base cjk path"], { cwd: diffUnicodePathRepo });
+  fs.writeFileSync(path.join(cjkDir, "账户设置.ts"), 'export const A = 1;\nexport const B = "UNICODE_PATH_SURVIVED=7777";\n');
+  for (const args of [["pack", "--diff", "HEAD"], ["pack", "--git"]]) {
+    const unicodeDiffRes = JSON.parse(execFileSync(
+      process.execPath,
+      [cliPath, ...args, "--force", "--out-dir", path.join(tmpRoot, `diff-unicode-${args[1].slice(2)}`), "--json"],
+      { cwd: diffUnicodePathRepo, encoding: "utf8", env: standaloneEnv }
+    ));
+    assert.equal(unicodeDiffRes.applied, true, `${args.join(" ")} must retain 1-line ASCII edit under CJK path`);
+    assert.equal(unicodeDiffRes.manifest.skippedTotal, 0, `${args.join(" ")} must not skip ASCII edit under CJK path`);
+    assert.ok(String(unicodeDiffRes.factsheet || "").includes("UNICODE_PATH_SURVIVED=7777"), "ASCII edit token under CJK path must be packed");
+    assert.ok(String(unicodeDiffRes.factsheet || "").includes("用户管理/个人信息/账户设置.ts"), "CJK path must be preserved verbatim in UNICODE_VERBATIM factsheet");
+  }
+
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

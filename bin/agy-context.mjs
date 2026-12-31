@@ -2126,18 +2126,26 @@ function handlePackCommand(rest) {
       const diffParts = [];
       let diffBytes = 0;
       let diffTruncated = false;
+      const classifyDiffPatch = (fileLabel, rawPatch) => {
+        if (!rawPatch || !rawPatch.trim()) return { eligible: false, reason: "empty" };
+        if (rawPatch.includes("\0")) return { eligible: false, reason: "binary" };
+        const hunkMatch = /^@@ /m.exec(rawPatch);
+        if (!hunkMatch && /^Binary files .* differ$/m.test(rawPatch)) {
+          return { eligible: false, reason: "binary" };
+        }
+        // Classify hunk content separately from diff headers so non-ASCII paths repeated under
+        // core.quotepath=false do not trip high_non_ascii_density on ASCII code changes.
+        const bodyForClass = hunkMatch ? rawPatch.slice(hunkMatch.index) : (rawPatch.length > 4096 ? rawPatch : "");
+        return classifyPackFile(fileLabel, Buffer.from(bodyForClass, "utf8"), atlas);
+      };
       const appendClassifiedPatch = (fileLabel, rawPatch) => {
         if (!rawPatch || !rawPatch.trim()) return false;
-        if (!/^@@ /m.test(rawPatch) && /^Binary files .* differ$/m.test(rawPatch)) {
-          skipCollector.add(fileLabel, "binary");
-          return false;
-        }
-        const cls = classifyPackFile(fileLabel, Buffer.from(rawPatch, "utf8"), atlas);
+        const cls = classifyDiffPatch(fileLabel, rawPatch);
         if (!cls.eligible) {
           skipCollector.add(fileLabel, cls.reason);
           return false;
         }
-        const text = cls.text.endsWith("\n") ? cls.text : `${cls.text}\n`;
+        const text = rawPatch.endsWith("\n") ? rawPatch : `${rawPatch}\n`;
         const remBytes = PX_MAX_TOTAL_SOURCE_BYTES - totalBytes - diffBytes;
         if (remBytes <= 0) {
           diffTruncated = true;
@@ -2184,16 +2192,12 @@ function handlePackCommand(rest) {
             skipCollector.add(singleLabel, "oversized");
             continue;
           }
-          if (!/^@@ /m.test(rawPartial) && /^Binary files .* differ$/m.test(rawPartial)) {
-            skipCollector.add(singleLabel, "binary");
-            continue;
-          }
-          const cls = classifyPackFile(singleLabel, Buffer.from(rawPartial, "utf8"), atlas);
+          const cls = classifyDiffPatch(singleLabel, rawPartial);
           if (!cls.eligible) {
             skipCollector.add(singleLabel, cls.reason);
             continue;
           }
-          const clipped = Buffer.from(cls.text, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
+          const clipped = Buffer.from(rawPartial, "utf8").subarray(0, remBytes).toString("utf8").replace(/\uFFFD+$/, "");
           if (clipped.trim()) {
             diffParts.push(clipped);
             diffBytes += Buffer.byteLength(clipped, "utf8");
