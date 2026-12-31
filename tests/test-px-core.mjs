@@ -441,6 +441,142 @@ try {
     "Summary with huge skipped paths must still include page or manifest output link"
   );
 
+  // 16. WP-1 security hardening: secret exclusions, .gitignore respect, symlink containment, <symlink>/sub, self-only pack --out-dir, uninstall cache cleanup
+  assert.equal(classifyPackFile(".env", Buffer.from("API_KEY=secret123\n"), atlas).reason, "secret_file");
+  assert.equal(classifyPackFile("config/.env.production", Buffer.from("DB_PASS=secret\n"), atlas).reason, "secret_file");
+  assert.equal(classifyPackFile("certs/tls.pem", Buffer.from("PRIVATE KEY\n"), atlas).reason, "secret_file");
+  assert.equal(classifyPackFile("certs/server.key", Buffer.from("PRIVATE KEY\n"), atlas).reason, "secret_file");
+  assert.equal(classifyPackFile(".npmrc", Buffer.from("//registry/:_authToken=tok\n"), atlas).reason, "secret_file");
+  assert.equal(classifyPackFile("gcp-credentials.json", Buffer.from("{\"private_key\":\"x\"}\n"), atlas).reason, "secret_file");
+  assert.equal(classifyPackFile("config/secrets.yaml", Buffer.from("token: abc\n"), atlas).reason, "secret_file");
+  assert.equal(classifyPackFile(".env.example", Buffer.from("API_KEY=placeholder\n"), atlas).eligible, true);
+
+  // .gitignore respected during directory walk & secret files never enter factsheet
+  const secRepo = path.join(tmpRoot, "sec-gitignore-repo");
+  fs.mkdirSync(path.join(secRepo, "src"), { recursive: true });
+  fs.mkdirSync(path.join(secRepo, "ignored-dir"), { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: secRepo });
+  fs.writeFileSync(path.join(secRepo, ".gitignore"), "ignored-dir/\nlocal.secret.txt\n.env.local\n");
+  fs.writeFileSync(path.join(secRepo, ".env"), "STRIPE_SECRET_KEY=sk_live_never_pack\n");
+  fs.writeFileSync(path.join(secRepo, ".env.local"), "LOCAL_SECRET=local_never_pack\n");
+  fs.writeFileSync(path.join(secRepo, "ignored-dir", "notes.js"), "export const IGNORED_CONST = 7777;\n");
+  fs.writeFileSync(path.join(secRepo, "src", "app.js"), "export const PUBLIC_LIMIT = 4200;\n" + "// line\n".repeat(40));
+  execFileSync("git", [...gitCfg, "add", ".gitignore", "src/app.js"], { cwd: secRepo });
+  execFileSync("git", [...gitCfg, "commit", "-q", "-m", "init"], { cwd: secRepo });
+  const secPackRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", ".", "--force", "--out-dir", path.join(tmpRoot, "sec-pack-out"), "--json"],
+    { cwd: secRepo, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(secPackRes.applied, true);
+  assert.ok(secPackRes.factsheet.includes("PUBLIC_LIMIT = 4200"));
+  assert.ok(!secPackRes.factsheet.includes("STRIPE_SECRET_KEY"), ".env secrets must never appear in factsheet");
+  assert.ok(!secPackRes.factsheet.includes("LOCAL_SECRET"), "gitignored .env.local must never appear in factsheet");
+  assert.ok(!secPackRes.factsheet.includes("IGNORED_CONST"), "gitignored directory files must not be packed");
+  assert.ok(secPackRes.manifest.skipped.some((s) => s.label === ".env" && s.reason === "secret_file"), ".env must be skipped as secret_file");
+
+  if (process.platform !== "win32") {
+    // Intermediate symlink escape: <symlink>/nonexistent-sub must be refused by both packEntriesToVisual and CLI --out-dir
+    const escTarget = path.join(tmpRoot, "esc-real");
+    const escLink = path.join(tmpRoot, "esc-link");
+    fs.mkdirSync(escTarget, { recursive: true });
+    fs.symlinkSync(escTarget, escLink);
+    assert.throws(
+      () => packEntriesToVisual(realEntries, { model: "gemini-4-neon", outBaseDir: path.join(escLink, "nonexistent-sub") }),
+      /symlink/i,
+      "Intermediate symlink <symlink>/nonexistent-sub must be refused"
+    );
+    assert.equal(fs.existsSync(path.join(escTarget, "nonexistent-sub")), false, "Refused <symlink>/nonexistent-sub must not create subdir in target");
+
+    let cliSymSubBlocked = false;
+    try {
+      execFileSync(process.execPath, [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "--out-dir", path.join(escLink, "cli-sub")], { cwd: rootDir, encoding: "utf8", env: isoEnv, stdio: "pipe" });
+    } catch (err) {
+      cliSymSubBlocked = /symlink/i.test(String(err.stderr || err.message));
+    }
+    assert.equal(cliSymSubBlocked, true, "CLI --out-dir <symlink>/nonexistent-sub must be refused");
+
+    // Workspace-escaping read symlink must be refused on explicit CLI pack and skipped on read_many_files auto-pack
+    const outsideFile = path.join(tmpRoot, "outside-secret.txt");
+    fs.writeFileSync(outsideFile, "OUTSIDE_TOKEN=do_not_escape\n".repeat(40));
+    const wsLink = path.join(secRepo, "escape-link.txt");
+    fs.symlinkSync(outsideFile, wsLink);
+    let readSymBlocked = false;
+    try {
+      execFileSync(process.execPath, [cliPath, "pack", "escape-link.txt", "--force"], { cwd: secRepo, encoding: "utf8", env: isoEnv, stdio: "pipe" });
+    } catch (err) {
+      readSymBlocked = /symlink escaping/i.test(String(err.stderr || err.message));
+    }
+    assert.equal(readSymBlocked, true, "Workspace-escaping read symlink must be refused");
+
+    const escAutoPackHook = runHook({
+      conversationId: isoConv,
+      cwd: secRepo,
+      workspacePath: secRepo,
+      modelName: "gemini-4-neon-xhigh",
+      toolCall: {
+        name: "read_many_files",
+        args: { paths: ["escape-link.txt", "src/app.js"] }
+      }
+    });
+    assert.equal(escAutoPackHook.decision, "deny");
+    assert.doesNotMatch(escAutoPackHook.reason, /auto-packed/i, "read_many_files with escaping symlink must not auto-pack");
+  }
+
+  // shell-guard enforces self-only --out-dir containment on agy-context pack
+  const selfOnlyChild = "77777777-7777-4777-8777-777777777777";
+  const selfOnlyLogDir = path.join(isoBrain, selfOnlyChild, ".system_generated", "logs");
+  fs.mkdirSync(selfOnlyLogDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(selfOnlyLogDir, "transcript.jsonl"),
+    JSON.stringify({
+      step_index: 0,
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content: `[Message] timestamp=2026-12-31T00:00:00Z sender=${isoConv} priority=MESSAGE_PRIORITY_HIGH content=[agy-transcript-access: self-only]\nInspect src/ safely.`
+    }) + "\n"
+  );
+  const selfOnlyBadPack = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/ --out-dir ./outside-pack" } }
+  });
+  assert.equal(selfOnlyBadPack.decision, "deny", "self-only child must be denied non-scratch pack --out-dir");
+  assert.match(selfOnlyBadPack.reason, /self-only mode/i);
+
+  const selfOnlyGoodPack = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/ --out-dir ./scratch/px-out" } }
+  });
+  assert.equal(selfOnlyGoodPack.decision, "allow", `self-only child scratch/ --out-dir must be allowed: ${JSON.stringify(selfOnlyGoodPack)}`);
+
+  const selfOnlyBadVisualExport = runHook({
+    conversationId: selfOnlyChild,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual --out-dir ./outside-vis" } }
+  });
+  assert.equal(selfOnlyBadVisualExport.decision, "deny", "self-only child must be denied non-scratch transcript export --visual --out-dir");
+  assert.match(selfOnlyBadVisualExport.reason, /self-only mode/i);
+
+  const protectedVisualExportOut = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual --out-dir ~/.gemini/config" } }
+  });
+  assert.equal(protectedVisualExportOut.decision, "deny", "transcript export --visual --out-dir ~/.gemini/config must be denied");
+
+  // agy-context uninstall removes ~/.gemini/cache/agy-context-px cleanly
+  const pxCacheTestDir = path.join(isoHome, ".gemini", "cache", "agy-context-px", "pack-0123456789ab");
+  fs.mkdirSync(pxCacheTestDir, { recursive: true });
+  fs.writeFileSync(path.join(pxCacheTestDir, "manifest.json"), "{}\n");
+  execFileSync(process.execPath, [cliPath, "uninstall"], {
+    cwd: rootDir,
+    encoding: "utf8",
+    env: { ...isoEnv, AGY_TEST_PROFILE_DIR: isoHome }
+  });
+  assert.equal(fs.existsSync(path.join(isoHome, ".gemini", "cache", "agy-context-px")), false, "uninstall must remove ~/.gemini/cache/agy-context-px");
+
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

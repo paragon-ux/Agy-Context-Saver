@@ -1864,6 +1864,119 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
   return { matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: false };
 }
 
+function parseAgyContextPackTokens(tokens, cwd = "") {
+  if (!Array.isArray(tokens) || tokens.length < 2) return null;
+  const cmd0 = normalizeCmdName(tokens[0]);
+  let subOffset = -1;
+  if ((cmd0 === "agy-context" || cmd0 === "agy-context-saver") && tokens[1] === "pack" && isAllowedAgyContextBinaryToken(tokens[0], cwd)) {
+    subOffset = 1;
+  } else if (cmd0 === "node" && tokens.length >= 3) {
+    for (let i = 1; i < tokens.length - 1; i++) {
+      if ((isAllowedAgyContextScriptPath(tokens[i], cwd) || ["agy-context", "agy-context-saver"].includes(normalizeCmdName(tokens[i]))) && tokens[i + 1] === "pack") {
+        subOffset = i + 1;
+        break;
+      }
+    }
+  }
+  if (subOffset === -1) return null;
+  return { subOffset, tokens };
+}
+
+function findAllAgyContextPackUsages(segments, cwd = "", depth = 0, out = []) {
+  if (depth > 4) return out;
+  for (let idx = 0; idx < segments.length; idx++) {
+    const seg = segments[idx];
+    let text = (seg.text || "").trim();
+    let inSub = false;
+    while (text.startsWith("(") && text.endsWith(")")) { inSub = true; text = text.slice(1, -1).trim(); }
+    const { prefix: envPrefix, body } = splitEnvPrefix(text);
+    const detailed = tokenizeShellWordsDetailed(body || text);
+    const cleanDetailed = seg.hasRedirect ? (filterAllowedStderrRedirects(detailed) || detailed) : detailed;
+    const parsedDirect = parseAgyContextPackTokens(cleanDetailed.map((t) => t.value), cwd);
+    if (parsedDirect) {
+      out.push({ ...parsedDirect, seg, segIndex: idx, detailed: cleanDetailed, hadWrapper: inSub || Boolean(envPrefix.trim()) });
+    } else {
+      const fullDetailed = tokenizeShellWordsDetailed(text);
+      for (const startPos of collectSegmentCommandStartIndices(fullDetailed)) {
+        const cmdIdx = stripLeadingShellPrefixes(fullDetailed, startPos);
+        if (cmdIdx > 0 && cmdIdx < fullDetailed.length) {
+          const parsedPrefixed = parseAgyContextPackTokens(fullDetailed.slice(cmdIdx).map((t) => t.value), cwd);
+          if (parsedPrefixed) {
+            out.push({ ...parsedPrefixed, seg, segIndex: idx, detailed: fullDetailed.slice(cmdIdx), hadWrapper: true });
+            break;
+          }
+        }
+      }
+    }
+    const wrapped = extractSimpleWrappedScript(text);
+    if (wrapped?.innerScript) findAllAgyContextPackUsages(splitShellSegments(wrapped.innerScript), cwd, depth + 1, out);
+    for (const sub of seg.subshells || []) findAllAgyContextPackUsages(splitShellSegments(sub), cwd, depth + 1, out);
+  }
+  return out;
+}
+
+function extractPackFlagsFromTokens(tokens, startIdx) {
+  const outDirs = [];
+  let hasModel = false;
+  let hasForce = false;
+  let isHelp = false;
+  let doubleDashIndex = -1;
+  for (let i = startIdx; i < tokens.length; i++) {
+    const tok = String(tokens[i] ?? "");
+    if (tok === "--") { doubleDashIndex = i; break; }
+    if (tok === "--help" || tok === "-h") isHelp = true;
+    else if (tok === "--force") hasForce = true;
+    else if (tok === "--model") { hasModel = true; i++; }
+    else if (tok.startsWith("--model=")) hasModel = true;
+    else if (tok === "--out-dir") {
+      if (i + 1 < tokens.length) outDirs.push(String(tokens[++i] ?? ""));
+    } else if (tok.startsWith("--out-dir=")) {
+      outDirs.push(tok.slice("--out-dir=".length));
+    } else if (tok === "--include" || tok === "--exclude" || tok === "--diff" || tok === "--max-pages") {
+      i++;
+    }
+  }
+  return { outDirs, hasModel, hasForce, isHelp, doubleDashIndex };
+}
+
+function checkAgyContextPackCommand(segments, convId, ctx) {
+  const cwd = ctx?.cwd || "";
+  const usages = segments.length ? findAllAgyContextPackUsages(segments, cwd) : [];
+  if (!usages.length) return { matched: false, allowed: false };
+  const accessEval = evaluateCallerTranscriptAccess(convId, ctx);
+  for (const usage of usages) {
+    const info = extractPackFlagsFromTokens(usage.tokens, usage.subOffset + 1);
+    if (info.isHelp) continue;
+    for (const outDir of info.outDirs) {
+      if (!outDir || !outDir.trim()) {
+        return { matched: true, allowed: false, reason: "Antigravity Execution Governance: '--out-dir' in 'agy-context pack' requires a non-empty directory path." };
+      }
+      const resolvedOutDir = resolveHookPath(outDir, cwd);
+      if (
+        /^~/.test(outDir) || /\$|%[A-Za-z_][A-Za-z0-9_]*%/.test(outDir) || hasDotDotTraversal(outDir) ||
+        isProtectedInternalState(outDir) || isProtectedInternalState(resolvedOutDir) ||
+        isProtectedBenchmarkFilePath(outDir, cwd) || isProtectedGovernanceFileMutationPath(outDir, convId, ctx) ||
+        isProtectedGovernanceDirPath(resolvedOutDir, cwd) ||
+        isCrossConversationTargetDenied(resolvedOutDir, convId, ctx, accessEval)
+      ) {
+        return {
+          matched: true,
+          allowed: false,
+          reason: `Antigravity Execution Governance: '--out-dir' path '${outDir}' in 'agy-context pack' must stay outside protected internal state, governance, foreign brain, and benchmark directories.`
+        };
+      }
+      if (accessEval.mode === "self-only" && !isSafeSelfOnlyOutPath(outDir, resolvedOutDir, convId, { cwd })) {
+        return {
+          matched: true,
+          allowed: false,
+          reason: `Antigravity Execution Governance: '--out-dir' in 'agy-context pack' must stay under '<workspace>/scratch/' or '<brainDir>/${convId}/scratch/' in self-only mode (received '${outDir}').`
+        };
+      }
+    }
+  }
+  return { matched: true, allowed: true, usages };
+}
+
 // ============================================================================
 // Prose-Flag Exemptions, Shell Safety Inspection & Blocking Watch Loop Guard
 // ============================================================================
@@ -2853,6 +2966,11 @@ export async function handleRunCommand(ctx) {
       respond(result);
     }
     respond({ decision: "deny", reason: agyTranscriptCheck.reason });
+  }
+
+  const agyPackCheck = !agyTranscriptCheck.matched ? checkAgyContextPackCommand(segments, convId, ctx) : { matched: false, allowed: false };
+  if (agyPackCheck.matched && !agyPackCheck.allowed) {
+    respond({ decision: "deny", reason: agyPackCheck.reason });
   }
 
   let isSpillover = false, spilloverTok = null, taskMatch = null, taskState = null;

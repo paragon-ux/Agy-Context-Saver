@@ -7,7 +7,7 @@
  * context health diagnostics, and lifecycle management.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,6 +26,7 @@ import {
   isProtectedInternalOutPath,
   openRegularFile,
   readBoundedFile,
+  realOrNull,
   resolveRealOrAncestorPath,
   validateSafeExportOutPath
 } from "../lib/path-guards.mjs";
@@ -1462,6 +1463,8 @@ function isProtectedPackSourcePath(absPath, callerConvId) {
   if (/\/\.gemini\/antigravity(?:-cli|-ide)?\/(?:conversations|annotations|chapter_titles)\//i.test(norm)) return true;
   if (/\/\.gemini\/antigravity(?:-cli|-ide)?\/[^/]*conversation_summaries\.db/i.test(norm)) return true;
   if (/\/\.gemini\/config(?:\/|$)/i.test(norm)) return true;
+  if (/(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(norm)) return true;
+  if (/^\/etc\/(?:shadow|gshadow|master\.passwd)$/.test(norm)) return true;
   const brainDirs = getBrainDirs();
   const matchedBrain = isContainedInAnyBrainDir(canon, brainDirs);
   if (matchedBrain) {
@@ -1469,6 +1472,36 @@ function isProtectedPackSourcePath(absPath, callerConvId) {
     if (!callerConvId || targetConv !== callerConvId) return true;
   }
   return false;
+}
+
+function isLexicallyInsideDir(absTarget, baseDir) {
+  if (!absTarget || !baseDir) return false;
+  const fold = (p) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
+  const rel = path.relative(fold(path.resolve(baseDir)), fold(path.resolve(absTarget)));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function detectGitRepoRoot(dirPath) {
+  const res = spawnSync("git", ["-c", "core.safecrlf=false", "rev-parse", "--show-toplevel"], {
+    cwd: dirPath,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024
+  });
+  if (res.status !== 0 || res.error) return "";
+  return String(res.stdout || "").replace(/[\r\n]+$/, "");
+}
+
+function listGitNonIgnoredFiles(gitRoot, targetDir) {
+  const relDir = path.relative(gitRoot, targetDir).replace(/\\/g, "/");
+  const args = ["-c", "core.safecrlf=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"];
+  if (relDir && relDir !== ".") args.push("--", relDir);
+  const res = spawnSync("git", args, {
+    cwd: gitRoot,
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024
+  });
+  if (res.status !== 0 || res.error || typeof res.stdout !== "string") return null;
+  return res.stdout.split("\0").filter((s) => s.length > 0).sort((a, b) => a.localeCompare(b));
 }
 
 function resolveVisualOutBaseDir(explicitOutDir) {
@@ -1505,7 +1538,8 @@ function resolveVisualOutBaseDir(explicitOutDir) {
         throw new Error(`Refusing '--out-dir' inside Antigravity brain directory outside own scratch/: '${canon}'.`);
       }
     }
-    return { outBaseDir: canon, isManaged: false };
+    // Preserve lexical path so packEntriesToVisual rejects non-system symlinks instead of dereferencing them.
+    return { outBaseDir: resolved, isManaged: false };
   }
   if (callerId && STRICT_UUID_RE.test(callerId)) {
     const bDirs = getBrainDirs();
@@ -1519,7 +1553,7 @@ const MAX_PACK_FILES = 256;
 const MAX_PACK_DEPTH = 16;
 const MAX_PACK_SKIPPED_EXAMPLES = 64;
 
-function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null, baseDir = process.cwd() } = {}) {
+function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null, baseDir = process.cwd(), containmentRoot = "" } = {}) {
   const files = [];
   const skipped = [];
   const seen = new Set();
@@ -1541,28 +1575,40 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(absPath);
   };
 
-  const pushFile = (absPath, { fromWalk = false } = {}) => {
-    const canon = resolveRealOrAncestorPath(absPath);
-    if (seen.has(canon)) return;
-    seen.add(canon);
-    if (isProtectedPackSourcePath(absPath, callerConvId)) {
-      throw new Error(`Refusing to pack protected Antigravity internal/state/config path: '${absPath}'.`);
+  const effectiveRoot = containmentRoot || baseDir;
+
+  const pushFile = (absPath, { fromWalk = false, isSymlink = false } = {}) => {
+    const realTarget = realOrNull(absPath);
+    if (!realTarget) {
+      recordSkip(toLabel(absPath), "unreadable");
+      return;
     }
+    if (seen.has(realTarget)) return;
+    if (isProtectedPackSourcePath(absPath, callerConvId) || isProtectedPackSourcePath(realTarget, callerConvId)) {
+      if (fromWalk) return;
+      throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${absPath}'.`);
+    }
+    if (effectiveRoot && isLexicallyInsideDir(absPath, effectiveRoot) && !isContainedInDir(realTarget, effectiveRoot)) {
+      if (fromWalk) {
+        recordSkip(toLabel(absPath), "symlink_escape");
+        return;
+      }
+      throw new Error(`Refusing symlink escaping workspace root: '${absPath}' -> '${realTarget}'.`);
+    }
+    seen.add(realTarget);
     const label = toLabel(absPath);
     if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) return;
     if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) return;
-    if (fromWalk) {
-      const pathSkip = isSkippablePackPath(label);
-      if (pathSkip) {
-        recordSkip(label, pathSkip);
-        return;
-      }
-      if (files.length >= MAX_PACK_FILES) {
-        omittedByFileCap++;
-        return;
-      }
+    const pathSkip = isSkippablePackPath(label);
+    if (pathSkip) {
+      recordSkip(label, pathSkip);
+      return;
     }
-    files.push({ absPath, label });
+    if (fromWalk && files.length >= MAX_PACK_FILES) {
+      omittedByFileCap++;
+      return;
+    }
+    files.push({ absPath, realPath: realTarget, isSymlink, label });
   };
 
   const walkDir = (dirPath, depth = 0) => {
@@ -1585,23 +1631,79 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
         walkDir(full, depth + 1);
       } else if (ent.isFile()) {
         if (isProtectedPackSourcePath(full, callerConvId)) continue;
-        pushFile(full, { fromWalk: true });
+        pushFile(full, { fromWalk: true, isSymlink: false });
       }
     }
+  };
+
+  const walkDirectoryTarget = (dirPath) => {
+    const gitRoot = detectGitRepoRoot(dirPath);
+    if (gitRoot && isContainedInDir(dirPath, gitRoot)) {
+      const gitFiles = listGitNonIgnoredFiles(gitRoot, dirPath);
+      if (gitFiles) {
+        const seenOverDepth = new Set();
+        for (const rel of gitFiles) {
+          const full = path.resolve(gitRoot, rel);
+          const relFromTarget = path.relative(dirPath, full).replace(/\\/g, "/");
+          if (!relFromTarget || relFromTarget.startsWith("..") || path.isAbsolute(relFromTarget)) continue;
+          const segs = relFromTarget.split("/").filter(Boolean);
+          const parentSegs = segs.slice(0, -1);
+          if (parentSegs.some((seg) => PACK_SKIP_DIRS.has(seg))) continue;
+          if (parentSegs.length > MAX_PACK_DEPTH) {
+            const overflowDir = parentSegs.slice(0, MAX_PACK_DEPTH + 1).join("/");
+            if (!seenOverDepth.has(overflowDir)) {
+              seenOverDepth.add(overflowDir);
+              omittedByDepthCap++;
+              if (depthExamples < 5) {
+                recordSkip(toLabel(path.join(dirPath, overflowDir)), "max_depth_cap");
+                depthExamples++;
+              }
+            }
+            continue;
+          }
+          let lst;
+          try { lst = fs.lstatSync(full); } catch { continue; }
+          if (lst.isSymbolicLink() || !lst.isFile()) continue;
+          if (isProtectedPackSourcePath(full, callerConvId)) continue;
+          pushFile(full, { fromWalk: true, isSymlink: false });
+        }
+        return;
+      }
+    }
+    walkDir(dirPath, 0);
   };
 
   for (const rawTarget of targets) {
     const resolved = path.resolve(baseDir, rawTarget);
     if (isProtectedPackSourcePath(resolved, callerConvId)) {
-      throw new Error(`Refusing to pack protected Antigravity internal/state/config path: '${rawTarget}'.`);
+      throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${rawTarget}'.`);
     }
-    let st;
-    try { st = fs.statSync(resolved); } catch {
+    let lst;
+    try { lst = fs.lstatSync(resolved); } catch {
       recordSkip(rawTarget, "not_found");
       continue;
     }
-    if (st.isDirectory()) walkDir(resolved);
-    else if (st.isFile()) pushFile(resolved);
+    const isSymlink = lst.isSymbolicLink();
+    let st = lst;
+    if (isSymlink) {
+      const realTarget = realOrNull(resolved);
+      if (!realTarget) {
+        recordSkip(rawTarget, "not_found");
+        continue;
+      }
+      if (isProtectedPackSourcePath(realTarget, callerConvId)) {
+        throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${rawTarget}'.`);
+      }
+      if (effectiveRoot && isLexicallyInsideDir(resolved, effectiveRoot) && !isContainedInDir(realTarget, effectiveRoot)) {
+        throw new Error(`Refusing symlink escaping workspace root: '${rawTarget}' -> '${realTarget}'.`);
+      }
+      try { st = fs.statSync(resolved); } catch {
+        recordSkip(rawTarget, "not_found");
+        continue;
+      }
+    }
+    if (st.isDirectory()) walkDirectoryTarget(resolved);
+    else if (st.isFile()) pushFile(resolved, { fromWalk: false, isSymlink });
   }
   if (skippedOverflowCount > 0) {
     skipped.push({ label: `+${skippedOverflowCount} more skipped file(s)`, reason: "skipped_overflow" });
@@ -1681,17 +1783,34 @@ function handlePackCommand(rest) {
       const safeUntracked = [];
       for (const rel of untracked) {
         const abs = path.resolve(gitRoot, rel);
+        const label = rel.replace(/\\/g, "/");
         if (isProtectedPackSourcePath(abs, callerConvId)) {
-          skipped.push({ label: rel.replace(/\\/g, "/"), reason: "protected" });
+          skipped.push({ label, reason: "protected" });
+          continue;
+        }
+        try {
+          if (fs.lstatSync(abs).isSymbolicLink()) {
+            const realTarget = realOrNull(abs);
+            if (!realTarget || !isContainedInDir(realTarget, gitRoot)) {
+              skipped.push({ label, reason: "symlink_escape" });
+              continue;
+            }
+          }
+        } catch {
+          skipped.push({ label, reason: "unreadable" });
           continue;
         }
         safeUntracked.push(rel);
       }
-      const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId, baseDir: gitRoot });
+      const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId, baseDir: gitRoot, containmentRoot: gitRoot });
       for (const s of collected.skipped) skipped.push(s);
       for (const f of collected.files) {
         if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
-        const opened = openRegularFile(f.absPath, { followSymlinks: true });
+        let opened;
+        try { opened = openRegularFile(f.absPath, { followSymlinks: Boolean(f.isSymlink), expectedPath: f.realPath }); } catch {
+          skipped.push({ label: f.label, reason: "unreadable" });
+          continue;
+        }
         if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
         try {
           const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
@@ -1699,8 +1818,8 @@ function handlePackCommand(rest) {
           if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
           entries.push({ label: f.label, content: cls.text });
           totalBytes += buf.length;
-        } catch {
-          skipped.push({ label: f.label, reason: "oversized" });
+        } catch (err) {
+          skipped.push({ label: f.label, reason: err?.code === "EFBIG" ? "oversized" : "unreadable" });
         } finally {
           fs.closeSync(opened.fd);
         }
@@ -1708,7 +1827,8 @@ function handlePackCommand(rest) {
     }
   } else {
     const targets = positional.length > 0 ? positional : ["."];
-    const collected = collectPackFiles(targets, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId });
+    const containmentRoot = detectGitRepoRoot(process.cwd()) || process.cwd();
+    const collected = collectPackFiles(targets, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId, containmentRoot });
     for (const s of collected.skipped) skipped.push(s);
     if (collected.omittedByFileCap > 0 || collected.omittedByDepthCap > 0) {
       const parts = [];
@@ -1718,7 +1838,11 @@ function handlePackCommand(rest) {
     }
     for (const f of collected.files) {
       if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
-      const opened = openRegularFile(f.absPath, { followSymlinks: true });
+      let opened;
+      try { opened = openRegularFile(f.absPath, { followSymlinks: Boolean(f.isSymlink), expectedPath: f.realPath }); } catch {
+        skipped.push({ label: f.label, reason: "unreadable" });
+        continue;
+      }
       if (!opened) { skipped.push({ label: f.label, reason: "unreadable" }); continue; }
       try {
         const buf = readBoundedFile(opened, PX_MAX_FILE_BYTES);
@@ -1726,8 +1850,8 @@ function handlePackCommand(rest) {
         if (!cls.eligible) { skipped.push({ label: f.label, reason: cls.reason }); continue; }
         entries.push({ label: f.label, content: cls.text });
         totalBytes += buf.length;
-      } catch {
-        skipped.push({ label: f.label, reason: "oversized" });
+      } catch (err) {
+        skipped.push({ label: f.label, reason: err?.code === "EFBIG" ? "oversized" : "unreadable" });
       } finally {
         fs.closeSync(opened.fd);
       }

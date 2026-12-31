@@ -113,15 +113,16 @@ Running `agy-context setup` makes seven scoped changes on your machine:
 5. Installs `agy-context` and `agy-context-saver` shims into `~/.gemini/antigravity/bin/` (plus a managed `rtk` shim when a local plugin-bundled `rtk` binary is provisioned and no compatible `rtk` is on `PATH`), and cleans up any legacy managed Windows `node.cmd` wrapper (restoring `node.cmd.bak` if present).
 6. Reuses an existing `rtk >= 1.1.0` binary on `PATH` (making zero network calls) or downloads pinned `rtk v1.1.0` from GitHub into `~/.gemini/config/plugins/agy-context-saver/bin/` (`npx` installs) or `<repo>/bin/` (writable local checkouts), failing closed on any SHA-256 checksum mismatch (this is the only network request setup ever makes), and sets `suppress_hook_warning = true` in RTK's `config.toml` without changing global Git settings.
 7. Stores hook backoff timers, one-shot confirmation overrides (capability grants), the RTK environment cache, and transcript access policies in `$XDG_STATE_HOME/agy-context-saver` (POSIX, defaulting to `~/.local/state/agy-context-saver`) or `%LOCALAPPDATA%\agy-context-saver` (Windows), and removes legacy temp-folder state from v1.x releases.
+8. When Visual Context Pack (`agy-context pack`, `transcript export --visual`, or `read_many_files` auto-pack) runs, it writes content-addressed `pack-<hash>/` PNG pages, `factsheet.txt`, and `manifest.json` (`0700` dirs / `0600` files, auto-pruned past `20` packs or `24` hours) into `<ownBrainDir>/scratch/px/` during active Antigravity sessions, or into `~/.gemini/cache/agy-context-px/` during standalone terminal runs.
 
 ### What uninstall leaves untouched
 
-Running `agy-context uninstall` removes the plugin link or copy (including any copy-mode bundled `bin/rtk`), global `hooks.json` entry, `plugins["agy-context-saver"]` entry in `config.json`, legacy `mcp_config.json` entries and `mcp/agy-context-saver*` caches, legacy hook mirror, legacy Windows `node.cmd`, CLI shims, managed `rtk` shim, and runtime state directory, while leaving these items untouched:
+Running `agy-context uninstall` removes the plugin link or copy (including any copy-mode bundled `bin/rtk`), global `hooks.json` entry, `plugins["agy-context-saver"]` entry in `config.json`, legacy `mcp_config.json` entries and `mcp/agy-context-saver*` caches, legacy hook mirror, legacy Windows `node.cmd`, CLI shims, managed `rtk` shim, runtime state directory, and standalone Visual Context Pack cache (`~/.gemini/cache/agy-context-px/`), while leaving these items untouched:
 
 - Foreign entries in `~/.gemini/config/hooks.json`, `~/.gemini/config/config.json`, and `~/.gemini/config/mcp_config.json`.
 - Any pre-existing user-installed `rtk` binary and RTK's `config.toml` (plus `<repo>/bin/rtk` in symlink-mode local checkouts).
 - Namespaced `.bak` backup files, which remain untouched even after `agy-context uninstall --restore-backups` or `agy-context restore-backups` restores their entries.
-- Exported Markdown files in `~/.gemini/transcripts/`.
+- Exported Markdown files in `~/.gemini/transcripts/` and per-session `<ownBrainDir>/scratch/` artifacts.
 - Manual `PATH` lines you added to `~/.bashrc`, `~/.zshrc`, or Windows Environment variables.
 
 ---

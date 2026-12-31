@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getStateDir } from "../state-dir.mjs";
-import { getProfileHomeDir, getBrainDirs, realOrNull, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
+import { getProfileHomeDir, getBrainDirs, isContainedInDir, realOrNull, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
 import {
   MAX_SAFE_SLICE_LINES,
   MAX_SMALL_AUTO_ALLOW_LINES,
@@ -460,8 +460,10 @@ export async function handleInspectionTool(ctx) {
         const profile = px.resolvePxModelProfile(ctx?.modelName || "");
         if (profile.supported) {
           const pxEligible = [];
+          const pxPreSkipped = [];
           let totalRawBytes = 0;
           let canAutoPack = true;
+          const wsRoot = ctx?.workspacePath || cwd || "";
           for (const cand of allCandidates) {
             if (safeHarborCandidates.has(cand) || isAntigravitySpecialFile(cand, cwd) || SAFE_MULTIMODAL_MEDIA_RE.test(cand)) {
               canAutoPack = false;
@@ -472,7 +474,23 @@ export async function handleInspectionTool(ctx) {
               canAutoPack = false;
               break;
             }
-            const opened = openRegularFile(resolved, { followSymlinks: true });
+            const realPath = realOrNull(resolved);
+            if (!realPath || /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(realPath.replace(/\\/g, "/"))) {
+              canAutoPack = false;
+              break;
+            }
+            if (wsRoot && !isContainedInDir(realPath, wsRoot)) {
+              canAutoPack = false;
+              break;
+            }
+            const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
+            const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
+            const pathSkip = px.isSkippablePackPath(label);
+            if (pathSkip === "secret_file") {
+              pxPreSkipped.push({ label, reason: pathSkip });
+              continue;
+            }
+            const opened = openRegularFile(resolved, { followSymlinks: true, expectedPath: realPath });
             if (!opened) { canAutoPack = false; break; }
             try {
               const rawBuf = readBoundedFile(opened, px.PX_MAX_FILE_BYTES);
@@ -483,8 +501,6 @@ export async function handleInspectionTool(ctx) {
               totalRawBytes += rawBuf.length;
               // Copy tightly when readBoundedFile returns a slice backed by a larger slab buffer
               const ownedBuf = rawBuf.buffer.byteLength > rawBuf.byteLength * 2 ? Buffer.from(rawBuf) : rawBuf;
-              const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
-              const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
               pxEligible.push({ label, buf: ownedBuf });
             } finally {
               fs.closeSync(opened.fd);
@@ -493,7 +509,7 @@ export async function handleInspectionTool(ctx) {
           if (canAutoPack && totalRawBytes >= px.PX_MIN_PACK_BYTES) {
             const atlas = px.loadSpleenAtlas();
             const entries = [];
-            const skipped = [];
+            const skipped = [...pxPreSkipped];
             for (const item of pxEligible) {
               const cls = px.classifyPackFile(item.label, item.buf, atlas);
               if (cls.eligible) entries.push({ label: item.label, content: cls.text });

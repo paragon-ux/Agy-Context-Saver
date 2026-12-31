@@ -109,6 +109,7 @@ export function resolveProfilePaths() {
     antigravityMcpRootDir,
     antigravityMcpDir: path.join(antigravityMcpRootDir, "agy-context-saver"),
     antigravityBinDir: path.join(homeDir, ".gemini", "antigravity", "bin"),
+    pxCacheDir: path.join(homeDir, ".gemini", "cache", "agy-context-px"),
     pluginHookScript,
     pluginHookScriptNormalized: pluginHookScript.replace(/\\/g, "/"),
     destHook,
@@ -1064,11 +1065,21 @@ export async function runUninstall(options = {}) {
   }
   await cleanupLegacyWindowsNodeCmd({ geminiConfigDir, log, warn });
 
-  // 5. Remove hook state folder and legacy temp-folder state
+  // 5. Remove hook state folder, standalone Visual Context Pack cache, and legacy temp-folder state
   const stateDir = getStateDir();
   if (fs.existsSync(stateDir)) {
     try { await fsPromises.rm(stateDir, { recursive: true, force: true }); log(`[OK] Removed hook state folder: ${stateDir}`); }
     catch (err) { warn(`[WARN] Could not remove hook state folder: ${err.message}`); }
+  }
+  const { pxCacheDir } = resolveProfilePaths();
+  try {
+    const pxStat = fs.lstatSync(pxCacheDir, { throwIfNoEntry: false });
+    if (pxStat && !pxStat.isSymbolicLink() && pxStat.isDirectory()) {
+      await fsPromises.rm(pxCacheDir, { recursive: true, force: true });
+      log(`[OK] Removed Visual Context Pack cache: ${pxCacheDir}`);
+    }
+  } catch (err) {
+    warn(`[WARN] Could not remove Visual Context Pack cache: ${err.message}`);
   }
   for (const legacy of removeLegacyTmpState()) log(`[OK] Removed legacy temp-folder state: ${legacy}`);
 
