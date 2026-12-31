@@ -1658,6 +1658,15 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
 
   const effectiveRoot = containmentRoot || baseDir;
   const realEffectiveRoot = effectiveRoot ? (realOrNull(effectiveRoot) || path.resolve(effectiveRoot)) : "";
+  const gitRootByDirCache = new Map();
+  const getCachedRealGitRoot = (dirPath) => {
+    const key = path.resolve(dirPath);
+    if (gitRootByDirCache.has(key)) return gitRootByDirCache.get(key);
+    const detected = detectGitRepoRoot(key);
+    const real = detected ? (realOrNull(detected) || path.resolve(detected)) : "";
+    gitRootByDirCache.set(key, real);
+    return real;
+  };
   const ownScratchRoots = callerConvId && STRICT_UUID_RE.test(callerConvId)
     ? getBrainDirs().map((b) => resolveRealOrAncestorPath(path.join(b, callerConvId, "scratch"))).filter(Boolean)
     : [];
@@ -1667,7 +1676,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
   const isTargetUnderRoot = (absPath) =>
     Boolean(effectiveRoot) && (isLexicallyInsideDir(absPath, effectiveRoot) || isContainedInDir(path.dirname(absPath), effectiveRoot));
 
-  const pushFile = (absPath, { fromWalk = false, isSymlink = false, localRoot = "" } = {}) => {
+  const pushFile = (absPath, { fromWalk = false, isSymlink = false, localRoot = "", localGitRoot = undefined } = {}) => {
     const realTarget = realOrNull(absPath);
     if (!realTarget) {
       recordSkip(toLabel(absPath), "unreadable");
@@ -1709,8 +1718,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       }
     }
     if (!relForSecretCheck) {
-      const targetGit = detectGitRepoRoot(path.dirname(realTarget));
-      const realTargetGit = targetGit ? (realOrNull(targetGit) || path.resolve(targetGit)) : "";
+      const realTargetGit = localGitRoot !== undefined ? localGitRoot : getCachedRealGitRoot(path.dirname(realTarget));
       if (realTargetGit) {
         const relCand = path.relative(realTargetGit, realTarget).replace(/\\/g, "/");
         if (isRelativeContained(relCand)) relForSecretCheck = relCand;
@@ -1740,7 +1748,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     files.push({ absPath, realPath: realTarget, isSymlink, label });
   };
 
-  const walkDir = (dirPath, depth = 0, localRoot = "") => {
+  const walkDir = (dirPath, depth = 0, localRoot = "", localGitRoot = undefined) => {
     if (depth > MAX_PACK_DEPTH) {
       omittedByDepthCap++;
       if (depthExamples < 5) {
@@ -1757,9 +1765,9 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       const full = path.join(dirPath, ent.name);
       if (ent.isDirectory()) {
         if (PACK_SKIP_DIRS.has(ent.name)) continue;
-        walkDir(full, depth + 1, localRoot);
+        walkDir(full, depth + 1, localRoot, localGitRoot);
       } else if (ent.isFile()) {
-        pushFile(full, { fromWalk: true, isSymlink: false, localRoot });
+        pushFile(full, { fromWalk: true, isSymlink: false, localRoot, localGitRoot });
       }
     }
   };
@@ -1849,11 +1857,11 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
           continue;
         }
         if (!lst.isFile()) continue;
-        pushFile(full, { fromWalk: true, isSymlink: false, localRoot: realDir });
+        pushFile(full, { fromWalk: true, isSymlink: false, localRoot: realDir, localGitRoot: realGitRoot });
       }
       return;
     }
-    walkDir(dirPath, baseDepth, realDir);
+    walkDir(dirPath, baseDepth, realDir, "");
   };
 
   for (const rawTarget of targets) {

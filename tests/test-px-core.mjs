@@ -2390,10 +2390,16 @@ try {
   // 27e. Dotted secret dirs, camelCase secret filenames, AND ancestor-path safe workspace packing
   for (const extraSecret of [
     ".secrets/key.json", ".credentials/db.yaml", ".private-keys/id.txt",
-    "config/awsCredentials.json", "config/stripeSecrets.yaml", "config/clientSecret.json", "config/gcpServiceAccountKey.json"
+    "config/awsCredentials.json", "config/stripeSecrets.yaml", "config/clientSecret.json", "config/gcpServiceAccountKey.json",
+    "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "infra/terraform.tfstate.1700000.backup"
   ]) {
     assert.equal(isSkippablePackPath(extraSecret), "secret_file", `Expected secret_file skip for ${extraSecret}`);
   }
+  // Linear-time ReDoS regression guard on pathological repeated .tfstate. / .env. inputs
+  const redosStart = performance.now();
+  assert.equal(isSkippablePackPath(`${".tfstate.".repeat(4000)}txt`), "secret_file");
+  assert.equal(isSkippablePackPath(`${".env.".repeat(4000)}local`), "secret_file");
+  assert.ok(performance.now() - redosStart < 250, "isSkippablePackPath must run in linear time on repeated .tfstate./.env. strings");
   for (const safeCamel of ["src/credentialSchema.ts", "src/secretRoutes.ts", "config/credentialSchema.json", "config/publicConfig.json"]) {
     assert.equal(isSkippablePackPath(safeCamel), null, `Expected safe non-secret path allowed for ${safeCamel}`);
   }
@@ -2535,6 +2541,18 @@ try {
         "+++ /dev/null",
         "@@ -1,2 +0,0 @@",
         "-    DIFF_LIMIT: int = 100 // 2  # deleted py floor",
+        "diff --git a/src/two-line.js b/src/two-line.js",
+        "--- a/src/two-line.js",
+        "+++ b/src/two-line.js",
+        "@@ -1,3 +1,3 @@",
+        " const TOKEN_RE =",
+        "-  /^old$/;",
+        "+  /^new$/;",
+        'diff --git "a/py/quoted\\tcalc.py" "b/py/quoted\\tcalc.py"',
+        '--- "a/py/quoted\\tcalc.py"',
+        '+++ "b/py/quoted\\tcalc.py"',
+        "@@ -1,1 +1,2 @@",
+        "+    QUOTED_HALF: int = 100 // 2  # quoted py path",
         "diff --git a/py/calc.py b/py/calc.py",
         "--- a/py/calc.py",
         "+++ b/py/calc.py",
@@ -2552,6 +2570,10 @@ try {
   assert.ok(diffFs.text.includes("+DIFF_LIMIT = 42"), `Expected added diff constant, got:\n${diffFs.text}`);
   assert.ok(diffFs.text.includes("+DIFF_RE = /^ok-\\d+$/i"), `Expected added diff regex, got:\n${diffFs.text}`);
   assert.ok(diffFs.text.includes("-DIFF_LIMIT = 100 // 2"), `Deleted Python file after JS file must keep // floor division and distinct file dedup key, got:\n${diffFs.text}`);
+  assert.ok(diffFs.text.includes("-TOKEN_RE = /^old$/"), `Two-line diff regex replacement must mark old regex with '-', got:\n${diffFs.text}`);
+  assert.ok(diffFs.text.includes("+TOKEN_RE = /^new$/"), `Two-line diff regex replacement must emit new regex with '+', got:\n${diffFs.text}`);
+  assert.equal(diffFs.text.includes(" TOKEN_RE = /^old$/"), false, "Two-line diff regex replacement must not emit deleted regex as unmarked current value");
+  assert.ok(diffFs.text.includes("+QUOTED_HALF = 100 // 2"), `Quoted Python diff header must reset file rules and preserve // floor division, got:\n${diffFs.text}`);
   assert.ok(diffFs.text.includes("+HALF = 100 // 2"), `Expected Python floor-division diff constant with +++ b/py/calc.py tracking, got:\n${diffFs.text}`);
   assert.ok(diffFs.text.includes("+SHIFT_MASK = 1u64 << 32"), `Expected Rust typed-int shift constant, got:\n${diffFs.text}`);
   assert.equal(diffFs.text.includes("diff --git"), false, "Diff metadata headers must not leak into factsheet");
