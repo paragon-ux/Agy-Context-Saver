@@ -17,20 +17,18 @@ import {
   extractConvId,
   getBrainDirs,
   getProfileHomeDir,
-  getUserExportFixedDir,
+  hasUncOrDevicePrefix,
   isContainedInAnyBrainDir,
   isContainedInDir,
-  isProtectedBenchmarkPath,
-  isProtectedBrainSubpath,
-  isProtectedGeminiConfigFile,
-  isProtectedInternalOutPath,
+  isProtectedVisualTargetPath,
+  isSafeSelfOnlyOutPath,
   openRegularFile,
   readBoundedFile,
   realOrNull,
   resolveRealOrAncestorPath,
   validateSafeExportOutPath
 } from "../lib/path-guards.mjs";
-import { getCanonicalStateDir } from "../scripts/state-dir.mjs";
+import { resolveAgyPxModeWithSource, writePersistedPxMode } from "../scripts/state-dir.mjs";
 import {
   PX_MAX_FILE_BYTES,
   PX_MAX_PAGES_HARD,
@@ -40,11 +38,11 @@ import {
   isSkippablePackPath,
   loadSpleenAtlas,
   packEntriesToVisual,
-  readLastModelFromTranscript,
-  resolveAgyPxMode
+  readLastModelFromTranscript
 } from "../lib/px-core.mjs";
 import {
   consumeTranscriptAccessGrant,
+  evaluateCallerTranscriptAccessFromLineage,
   manageTranscriptAccessPolicy,
   resolveCallerEnvId,
   parseAnalyzeArgs
@@ -312,7 +310,7 @@ const SUBCOMMAND_HELP = {
       "  --model <id>           Model profile for --visual (default: gemini-4; claude-opus-5-6)",
       "  --max-pages <N>        Page ceiling for --visual (default: 16, max: 32)",
       "  --out-dir <dir>        Output base dir (default: own scratch/px/ or ~/.gemini/cache/agy-context-px)",
-      "  --force                Bypass 12 KiB floor, 35% profit gate, model, or AGY_PX_MODE=off",
+      "  --force                Bypass 12 KiB floor, 35% profit gate, model, or terminal AGY_PX_MODE=off",
       "  --user-export [dir]    User-only readable Markdown export (indexed filenames, default --level 2;",
       "                         in chat, ~/.gemini/transcripts (auto-created on approval); no --out/--full)",
       "  --level <1|2|3>        Detail level for --user-export: 1=Conversation, 2=Context (default), 3=Full",
@@ -343,7 +341,8 @@ const SUBCOMMAND_HELP = {
       "  --max-pages <N>        Maximum PNG pages to emit (default: 16, max: 32)",
       "  --out-dir <dir>        Output base dir (default: own scratch/px/ or ~/.gemini/cache/agy-context-px)",
       "  --no-line-numbers      Omit '<N>|' line-number prefixes in rendered source pages",
-      "  --force                Bypass 24 KiB CLI floor, 35% profit gate, model, or AGY_PX_MODE=off",
+      "  --set-mode <mode>      Persist default mode (auto|manual|off) for Desktop, IDE, and CLI",
+      "  --force                Bypass 24 KiB CLI floor, 35% profit gate, model, or terminal AGY_PX_MODE=off",
       "  --json                 Emit structured JSON manifest + page paths + factsheet"
     ],
     examples: [
@@ -734,7 +733,7 @@ function emitTranscriptResult(res, asJson, rawOut, safeOutPath, options) {
   else process.stdout.write(serializeTranscriptResult(res, asJson, options.maxBytes, options).content);
 }
 
-const PRE_PARSE_EXPORT_SKIP_VALS = new Set(["start", "end", "limit", "level", "max-chars", "out", "output"]);
+const PRE_PARSE_EXPORT_SKIP_VALS = new Set(["start", "end", "limit", "level", "max-chars", "out", "output", "model", "max-pages", "out-dir"]);
 
 function inferPreParseTarget(sub, rest, hasUserExport = false) {
   const isExport = sub === "export" || sub === "dump";
@@ -1242,8 +1241,21 @@ const TRANSCRIPT_HANDLERS = {
     if (opts.redact !== undefined || opts["redact-paths"] !== undefined) throw new Error("Flag '--redact'/'--redact-paths' on 'transcript export' is only supported with '--user-export [dir]'.");
 
     if (isVisual) {
+      if (opts.sanitized !== undefined) {
+        throw new Error("Conflicting flags: '--sanitized' and '--visual' are mutually exclusive on 'transcript export'.");
+      }
       if (opts.out !== undefined || opts.output !== undefined || opts.full !== undefined || opts["max-chars"] !== undefined) {
         throw new Error("Conflicting flags: '--visual' writes PNG pages + factsheet.txt to a directory ('--out-dir') and cannot be combined with '--out'/'--output', '--full', or '--max-chars'.");
+      }
+      const callerIdForModel = resolveCallerEnvId();
+      const pxModeInfo = resolveAgyPxModeWithSource();
+      const canForceOff = !callerIdForModel && Boolean(opts.force);
+      if (pxModeInfo.mode === "off" && !canForceOff) {
+        pendingErrorGrantContext = null;
+        const detail = "Visual Context Pack is disabled (AGY_PX_MODE=off). Use '--sanitized' Markdown export or plain-text transcript commands instead.";
+        if (asJson) console.log(JSON.stringify({ applied: false, reason: "disabled_by_env", detail, notices: [] }));
+        else console.log(`[Visual Pack Skipped: disabled_by_env] ${detail}`);
+        return;
       }
       const maxPages = parsePositiveInt(opts["max-pages"], "max-pages");
       if (maxPages !== undefined && maxPages > PX_MAX_PAGES_HARD) {
@@ -1295,12 +1307,11 @@ const TRANSCRIPT_HANDLERS = {
       if (entries.length === 0) {
         emitError("No transcript steps matched the requested selection for '--visual' export.", asJson);
       }
-      let callerIdForModel = null;
-      try { callerIdForModel = resolveCallerEnvId(); } catch {}
       const effectiveModel = opts.model || resolveCallerSessionModel(callerIdForModel);
       const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
       const packed = packEntriesToVisual(entries, {
         model: effectiveModel,
+        pxMode: pxModeInfo.mode,
         requireResolvedModel: Boolean(callerIdForModel) && !opts.model,
         maxPages,
         allowTruncated: opts["max-pages"] !== undefined,
@@ -1465,15 +1476,7 @@ function matchPackGlob(pattern, relPath) {
 
 function isProtectedPackSourcePath(absPath, callerConvId) {
   const canon = resolveRealOrAncestorPath(absPath);
-  const norm = canon.replace(/\\/g, "/");
-  if (isProtectedInternalOutPath(canon) || isProtectedBrainSubpath(canon) || isProtectedGeminiConfigFile(norm)) return true;
-  if (isContainedInDir(canon, getCanonicalStateDir())) return true;
-  if (isContainedInDir(canon, getUserExportFixedDir())) return true;
-  if (/\/\.gemini\/antigravity(?:-cli|-ide)?\/(?:conversations|annotations|chapter_titles)\//i.test(norm)) return true;
-  if (/\/\.gemini\/antigravity(?:-cli|-ide)?\/[^/]*conversation_summaries\.db/i.test(norm)) return true;
-  if (/\/\.gemini\/config(?:\/|$)/i.test(norm)) return true;
-  if (/(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(norm)) return true;
-  if (/^\/(?:private\/)?etc\/(?:shadow|gshadow|master\.passwd)$/.test(norm)) return true;
+  if (isProtectedVisualTargetPath(canon)) return true;
   const brainDirs = getBrainDirs();
   const matchedBrain = isContainedInAnyBrainDir(canon, brainDirs);
   if (matchedBrain) {
@@ -1517,34 +1520,41 @@ function listGitNonIgnoredFiles(gitRoot, targetDir) {
   const res = spawnSync("git", args, {
     cwd: gitRoot,
     encoding: "utf8",
-    maxBuffer: 8 * 1024 * 1024
+    maxBuffer: 32 * 1024 * 1024
   });
-  if (res.status !== 0 || res.error || typeof res.stdout !== "string") return null;
-  return res.stdout.split("\0").filter((s) => s.length > 0).sort((a, b) => a.localeCompare(b));
+  if (res.status !== 0 || res.error || typeof res.stdout !== "string") {
+    const detail = String(res.error?.code === "ENOBUFS" ? "ENOBUFS (output exceeded 32 MiB)" : (res.stderr || res.error?.message || `exit ${res.status}`)).trim();
+    return { ok: false, files: null, error: detail };
+  }
+  return { ok: true, files: res.stdout.split("\0").filter((s) => s.length > 0).sort((a, b) => a.localeCompare(b)), error: null };
 }
 
 function resolveVisualOutBaseDir(explicitOutDir) {
-  let callerId = null;
-  try { callerId = resolveCallerEnvId(); } catch {}
-  if (explicitOutDir !== undefined && explicitOutDir !== null && String(explicitOutDir).trim() !== "") {
+  const callerId = resolveCallerEnvId();
+  if (explicitOutDir !== undefined && explicitOutDir !== null) {
     const raw = String(explicitOutDir).trim();
+    if (!raw || raw.includes("\0")) {
+      throw new Error(`Invalid '--out-dir' '${explicitOutDir}': path must be a non-empty literal directory without NUL bytes.`);
+    }
+    if (/^~/.test(raw)) {
+      throw new Error(`Invalid '--out-dir' '${raw}': leading '~' is not expanded; pass an explicit directory path.`);
+    }
+    if (hasUncOrDevicePrefix(raw) || /^\\/.test(raw)) {
+      throw new Error(`Invalid '--out-dir' '${raw}': UNC, device, and leading-backslash paths are prohibited.`);
+    }
     if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw)) {
       throw new Error(`Invalid '--out-dir' '${raw}': path traversal ('..') is prohibited.`);
     }
     const resolved = path.resolve(process.cwd(), raw);
     const canon = resolveRealOrAncestorPath(resolved);
-    const norm = canon.replace(/\\/g, "/");
-    if (
-      isProtectedInternalOutPath(canon) ||
-      isProtectedBrainSubpath(canon) ||
-      isProtectedGeminiConfigFile(norm) ||
-      isProtectedBenchmarkPath(canon) ||
-      isContainedInDir(canon, getCanonicalStateDir()) ||
-      isContainedInDir(canon, getUserExportFixedDir()) ||
-      /\/\.gemini\/config(?:\/|$)/i.test(norm) ||
-      /\/\.gemini\/antigravity(?:-cli|-ide)?\/(?:conversations|annotations|chapter_titles)\//i.test(norm)
-    ) {
-      throw new Error(`Refusing '--out-dir' inside protected internal, governance, or benchmark directory: '${canon}'.`);
+    if (hasUncOrDevicePrefix(resolved) || hasUncOrDevicePrefix(canon)) {
+      throw new Error(`Invalid '--out-dir' '${raw}': UNC and device paths are prohibited.`);
+    }
+    if (canon === path.parse(canon).root) {
+      throw new Error(`Refusing '--out-dir' at filesystem root: '${canon}'.`);
+    }
+    if (isProtectedVisualTargetPath(canon)) {
+      throw new Error(`Refusing '--out-dir' inside protected internal, governance, credential, or benchmark directory: '${canon}'.`);
     }
     const bDirs = getBrainDirs();
     const matchedBrain = isContainedInAnyBrainDir(canon, bDirs);
@@ -1555,6 +1565,15 @@ function resolveVisualOutBaseDir(explicitOutDir) {
         : "";
       if (!ownScratch || !isContainedInDir(canon, ownScratch, { allowEqual: true })) {
         throw new Error(`Refusing '--out-dir' inside Antigravity brain directory outside own scratch/: '${canon}'.`);
+      }
+    }
+    if (callerId && callerId !== "global") {
+      const accessEval = evaluateCallerTranscriptAccessFromLineage(callerId, null, { brainDirs: bDirs });
+      if (accessEval.error) {
+        throw new Error(accessEval.error);
+      }
+      if (accessEval.mode === "self-only" && !isSafeSelfOnlyOutPath(raw, resolved, callerId, { cwd: process.cwd(), allowEqual: true })) {
+        throw new Error(`Refusing '--out-dir' '${raw}': in self-only mode, output must stay under '<workspace>/scratch/' or '<brainDir>/${callerId}/scratch/'.`);
       }
     }
     // Preserve lexical path so packEntriesToVisual rejects non-system symlinks instead of dereferencing them.
@@ -1633,10 +1652,16 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
   };
 
   const effectiveRoot = containmentRoot || baseDir;
+  const ownScratchRoots = callerConvId && STRICT_UUID_RE.test(callerConvId)
+    ? getBrainDirs().map((b) => resolveRealOrAncestorPath(path.join(b, callerConvId, "scratch"))).filter(Boolean)
+    : [];
+  const isInAllowedSessionRoot = (realTarget) =>
+    isContainedInDir(realTarget, effectiveRoot) ||
+    ownScratchRoots.some((sr) => isContainedInDir(realTarget, sr, { allowEqual: true }));
   const isTargetUnderRoot = (absPath) =>
     Boolean(effectiveRoot) && (isLexicallyInsideDir(absPath, effectiveRoot) || isContainedInDir(path.dirname(absPath), effectiveRoot));
 
-  const pushFile = (absPath, { fromWalk = false, isSymlink = false } = {}) => {
+  const pushFile = (absPath, { fromWalk = false, isSymlink = false, localRoot = "" } = {}) => {
     const realTarget = realOrNull(absPath);
     if (!realTarget) {
       recordSkip(toLabel(absPath), "unreadable");
@@ -1647,12 +1672,20 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       if (fromWalk) return;
       throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${absPath}'.`);
     }
-    if (isTargetUnderRoot(absPath) && !isContainedInDir(realTarget, effectiveRoot)) {
+    const checkRoot = localRoot || (isTargetUnderRoot(absPath) ? effectiveRoot : (isSymlink ? path.dirname(absPath) : ""));
+    if (checkRoot && !isContainedInDir(realTarget, checkRoot)) {
       if (fromWalk) {
         recordSkip(toLabel(absPath), "symlink_escape");
         return;
       }
       throw new Error(`Refusing symlink escaping workspace root: '${absPath}' -> '${realTarget}'.`);
+    }
+    if (callerConvId && !isInAllowedSessionRoot(realTarget)) {
+      if (fromWalk) {
+        recordSkip(toLabel(absPath), "outside_workspace");
+        return;
+      }
+      throw new Error(`Refusing path outside workspace containment root '${effectiveRoot}': '${absPath}'.`);
     }
     seen.add(realTarget);
     const label = toLabel(absPath);
@@ -1699,35 +1732,37 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     const gitRoot = detectGitRepoRoot(realDir);
     const realGitRoot = gitRoot ? (realOrNull(gitRoot) || path.resolve(gitRoot)) : "";
     if (realGitRoot && isContainedInDir(realDir, realGitRoot)) {
-      const gitFiles = listGitNonIgnoredFiles(realGitRoot, realDir);
-      if (gitFiles) {
-        const seenOverDepth = new Set();
-        for (const rel of gitFiles) {
-          const full = path.resolve(realGitRoot, rel);
-          const relFromTarget = path.relative(realDir, full).replace(/\\/g, "/");
-          if (!relFromTarget || relFromTarget.startsWith("..") || path.isAbsolute(relFromTarget)) continue;
-          const segs = relFromTarget.split("/").filter(Boolean);
-          const parentSegs = segs.slice(0, -1);
-          if (parentSegs.some((seg) => PACK_SKIP_DIRS.has(seg))) continue;
-          if (parentSegs.length > MAX_PACK_DEPTH) {
-            const overflowDir = parentSegs.slice(0, MAX_PACK_DEPTH + 1).join("/");
-            if (!seenOverDepth.has(overflowDir)) {
-              seenOverDepth.add(overflowDir);
-              omittedByDepthCap++;
-              if (depthExamples < 5) {
-                recordSkip(toLabel(path.join(realDir, overflowDir)), "max_depth_cap");
-                depthExamples++;
-              }
-            }
-            continue;
-          }
-          let lst;
-          try { lst = fs.lstatSync(full); } catch { continue; }
-          if (lst.isSymbolicLink() || !lst.isFile()) continue;
-          pushFile(full, { fromWalk: true, isSymlink: false });
-        }
-        return;
+      const gitRes = listGitNonIgnoredFiles(realGitRoot, realDir);
+      if (!gitRes.ok) {
+        throw new Error(`Refusing to scan Git repository '${realDir}' without .gitignore filtering (git ls-files failed: ${gitRes.error}). Pass narrower subdirectories or explicit file paths.`);
       }
+      const gitFiles = gitRes.files;
+      const seenOverDepth = new Set();
+      for (const rel of gitFiles) {
+        const full = path.resolve(realGitRoot, rel);
+        const relFromTarget = path.relative(realDir, full).replace(/\\/g, "/");
+        if (!relFromTarget || relFromTarget.startsWith("..") || path.isAbsolute(relFromTarget)) continue;
+        const segs = relFromTarget.split("/").filter(Boolean);
+        const parentSegs = segs.slice(0, -1);
+        if (parentSegs.some((seg) => PACK_SKIP_DIRS.has(seg))) continue;
+        if (parentSegs.length > MAX_PACK_DEPTH) {
+          const overflowDir = parentSegs.slice(0, MAX_PACK_DEPTH + 1).join("/");
+          if (!seenOverDepth.has(overflowDir)) {
+            seenOverDepth.add(overflowDir);
+            omittedByDepthCap++;
+            if (depthExamples < 5) {
+              recordSkip(toLabel(path.join(realDir, overflowDir)), "max_depth_cap");
+              depthExamples++;
+            }
+          }
+          continue;
+        }
+        let lst;
+        try { lst = fs.lstatSync(full); } catch { continue; }
+        if (lst.isSymbolicLink() || !lst.isFile()) continue;
+        pushFile(full, { fromWalk: true, isSymlink: false, localRoot: realDir });
+      }
+      return;
     }
     walkDir(dirPath, 0);
   };
@@ -1751,8 +1786,12 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     if (isProtectedPackSourcePath(realTarget, callerConvId)) {
       throw new Error(`Refusing to pack protected Antigravity internal/state/config/credential path: '${rawTarget}'.`);
     }
-    if (isTargetUnderRoot(resolved) && !isContainedInDir(realTarget, effectiveRoot)) {
+    const targetCheckRoot = isTargetUnderRoot(resolved) ? effectiveRoot : (isSymlink ? path.dirname(resolved) : "");
+    if (targetCheckRoot && !isContainedInDir(realTarget, targetCheckRoot)) {
       throw new Error(`Refusing symlink escaping workspace root: '${rawTarget}' -> '${realTarget}'.`);
+    }
+    if (callerConvId && !isInAllowedSessionRoot(realTarget)) {
+      throw new Error(`Refusing path outside workspace containment root '${effectiveRoot}': '${rawTarget}'.`);
     }
     let st = lst;
     if (isSymlink) {
@@ -1762,7 +1801,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
       }
     }
     if (st.isDirectory()) walkDirectoryTarget(resolved);
-    else if (st.isFile()) pushFile(resolved, { fromWalk: false, isSymlink });
+    else if (st.isFile()) pushFile(resolved, { fromWalk: false, isSymlink, localRoot: targetCheckRoot });
   }
   if (omittedByFileCap > 0) {
     skipCollector.addCapSummary(`+${omittedByFileCap} eligible file(s)`, "max_file_cap", omittedByFileCap);
@@ -1773,7 +1812,7 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
 function handlePackCommand(rest) {
   const { opts, positional } = parseFlags(rest, {
     booleans: ["git", "force", "json", "no-line-numbers"],
-    values: ["diff", "model", "max-pages", "out-dir"],
+    values: ["diff", "model", "max-pages", "out-dir", "set-mode"],
     multiValues: ["include", "exclude"]
   });
   if (opts.help) {
@@ -1782,10 +1821,32 @@ function handlePackCommand(rest) {
     process.exit(0);
   }
   const asJson = Boolean(opts.json);
-  const pxMode = resolveAgyPxMode();
-  if (pxMode === "off" && !opts.force) {
-    const detail = "Visual Context Pack is disabled (AGY_PX_MODE=off). Use plain text read_file or pass --force to override.";
-    if (asJson) console.log(JSON.stringify({ applied: false, reason: "disabled_by_env", detail, skipped: [] }, null, 2));
+  const callerConvId = resolveCallerEnvId();
+  if (opts["set-mode"] !== undefined) {
+    if (callerConvId) {
+      throw new Error("Changing persistent Visual Context Pack mode ('--set-mode') is only allowed from a user terminal, not inside autonomous sessions.");
+    }
+    if (
+      positional.length > 0 ||
+      opts.git || opts.diff !== undefined || opts.model !== undefined || opts["max-pages"] !== undefined ||
+      opts["out-dir"] !== undefined || opts["no-line-numbers"] || opts.force ||
+      (opts.include && opts.include.length > 0) || (opts.exclude && opts.exclude.length > 0)
+    ) {
+      throw new Error("Conflicting flags: '--set-mode <auto|manual|off>' cannot be combined with packing paths or render flags.");
+    }
+    const saved = writePersistedPxMode(opts["set-mode"]);
+    if (asJson) console.log(JSON.stringify({ ok: true, mode: saved.mode, configPath: saved.configPath }, null, 2));
+    else console.log(`[OK] Visual Context Pack default mode set to '${saved.mode}' (${saved.configPath}). Environment variable AGY_PX_MODE still overrides when set.`);
+    return;
+  }
+  const pxModeInfo = resolveAgyPxModeWithSource();
+  const pxMode = pxModeInfo.mode;
+  const canForceOff = !callerConvId && Boolean(opts.force);
+  if (pxMode === "off" && !canForceOff) {
+    const detail = callerConvId
+      ? "Visual Context Pack is disabled (AGY_PX_MODE=off). Use bounded plain-text read_file slices instead."
+      : "Visual Context Pack is disabled (AGY_PX_MODE=off). Use plain text read_file or pass --force in a terminal to override.";
+    if (asJson) console.log(JSON.stringify({ applied: false, reason: "disabled_by_env", detail, skipped: [], skippedTotal: 0 }, null, 2));
     else console.log(`[Visual Pack Skipped: disabled_by_env] ${detail}`);
     return;
   }
@@ -1797,8 +1858,6 @@ function handlePackCommand(rest) {
     throw new Error("Conflicting flags: pass either '--git' or '--diff <ref>', not both.");
   }
 
-  let callerConvId = null;
-  try { callerConvId = resolveCallerEnvId(); } catch {}
   const atlas = loadSpleenAtlas();
   const entries = [];
   const skipCollector = createSkippedCollector(MAX_PACK_SKIPPED_EXAMPLES);
@@ -2069,6 +2128,7 @@ function handlePackCommand(rest) {
   const { outBaseDir, isManaged } = resolveVisualOutBaseDir(opts["out-dir"]);
   const packed = packEntriesToVisual(entries, {
     model: effectiveModel,
+    pxMode,
     requireResolvedModel: Boolean(callerConvId) && !opts.model,
     maxPages,
     allowTruncated: opts["max-pages"] !== undefined,

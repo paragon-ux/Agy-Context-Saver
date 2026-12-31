@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getStateDir } from "../state-dir.mjs";
-import { getProfileHomeDir, getBrainDirs, isContainedInDir, realOrNull, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
+import { getProfileHomeDir, getBrainDirs, isContainedInDir, isContainedInAnyBrainDir, isProtectedVisualTargetPath, realOrNull, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
 import {
   MAX_SAFE_SLICE_LINES,
   MAX_SMALL_AUTO_ALLOW_LINES,
@@ -481,14 +481,11 @@ export async function handleInspectionTool(ctx) {
                 break;
               }
               const realPath = realOrNull(resolved);
-              const realNorm = realPath ? realPath.replace(/\\/g, "/") : "";
               if (
                 !realPath ||
                 !wsRoot ||
                 !isContainedInDir(realPath, wsRoot) ||
-                /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(realNorm) ||
-                /^\/(?:private\/)?etc\/(?:shadow|gshadow|master\.passwd)$/.test(realNorm) ||
-                /\/\.gemini\/config(?:\/|$)/i.test(realNorm) ||
+                isProtectedVisualTargetPath(realPath) ||
                 isProtectedUserExportDirPath(realPath, cwd)
               ) {
                 canAutoPack = false;
@@ -497,7 +494,7 @@ export async function handleInspectionTool(ctx) {
               const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
               const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
               const pathSkip = px.isSkippablePackPath(label) || px.isSkippablePackPath(realPath);
-              if (pathSkip === "secret_file") {
+              if (pathSkip) {
                 pxPreSkipped.push({ label, reason: pathSkip });
                 continue;
               }
@@ -528,10 +525,22 @@ export async function handleInspectionTool(ctx) {
               }
               if (entries.length >= 1) {
                 let outBaseDir = "";
-                if (ctx?.artifactDirectoryPath && !isProtectedInternalStatePath(ctx.artifactDirectoryPath, cwd)) {
-                  outBaseDir = path.join(ctx.artifactDirectoryPath, "scratch", "px");
-                } else if (convId && convId !== "global" && !/[/\\]/.test(convId)) {
-                  const bDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
+                const bDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
+                if (ctx?.artifactDirectoryPath && convId && convId !== "global" && !/[/\\]/.test(convId)) {
+                  const canonArt = resolveRealOrAncestorPath(ctx.artifactDirectoryPath);
+                  const matchedBrain = isContainedInAnyBrainDir(canonArt, bDirs);
+                  if (matchedBrain) {
+                    const ownConvDir = resolveRealOrAncestorPath(path.join(matchedBrain, convId));
+                    const ownScratchDir = resolveRealOrAncestorPath(path.join(ownConvDir, "scratch"));
+                    const fold = (p) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
+                    if (fold(canonArt) === fold(ownConvDir)) {
+                      outBaseDir = path.join(ctx.artifactDirectoryPath, "scratch", "px");
+                    } else if (isContainedInDir(canonArt, ownScratchDir, { allowEqual: true })) {
+                      outBaseDir = path.join(ctx.artifactDirectoryPath, "px");
+                    }
+                  }
+                }
+                if (!outBaseDir && convId && convId !== "global" && !/[/\\]/.test(convId)) {
                   const matched = bDirs.find((b) => fs.existsSync(path.join(b, convId))) || bDirs[0];
                   if (matched) outBaseDir = path.join(matched, convId, "scratch", "px");
                 }

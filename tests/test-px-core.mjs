@@ -27,7 +27,8 @@ import {
   formatSourceEntries,
   packEntriesToVisual,
   formatVisualPackSummary,
-  resolveAgyPxMode
+  resolveAgyPxMode,
+  readLastModelFromTranscript
 } from "../lib/px-core.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -661,7 +662,9 @@ try {
     modelName: "gemini-4-neon-high",
     toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs" } }
   }, { AGY_PX_MODE: "manual" });
-  assert.equal(manualPackShellHook.decision, "allow", "AGY_PX_MODE=manual must allow explicit agy-context pack");
+  assert.equal(manualPackShellHook.decision, "force_ask", "AGY_PX_MODE=manual must require confirmation on spontaneous agent agy-context pack");
+  assert.match(manualPackShellHook.reason, /manual mode/i);
+  assert.match(manualPackShellHook.overwrite?.CommandLine || "", /--model gemini-4-neon-high/);
 
   const offPackShellHook = runHook({
     conversationId: isoConv,
@@ -671,6 +674,7 @@ try {
   }, { AGY_PX_MODE: "0" });
   assert.equal(offPackShellHook.decision, "deny", "AGY_PX_MODE=0 must block spontaneous agy-context pack");
   assert.match(offPackShellHook.reason, /AGY_PX_MODE=off/i);
+  assert.doesNotMatch(offPackShellHook.reason, /--force/i, "AGY_PX_MODE=off hook denial must never advertise --force bypass");
 
   const offPackForceHook = runHook({
     conversationId: isoConv,
@@ -678,15 +682,17 @@ try {
     modelName: "gemini-4-neon-high",
     toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/access-policy.mjs lib/backoff.mjs --force" } }
   }, { AGY_PX_MODE: "off" });
-  assert.equal(offPackForceHook.decision, "allow", "AGY_PX_MODE=off must still allow explicit --force");
+  assert.equal(offPackForceHook.decision, "deny", "AGY_PX_MODE=off must be non-overridable inside PreToolUse even with --force");
+  assert.doesNotMatch(offPackForceHook.reason, /--force/i);
 
   const offVisualExportHook = runHook({
     conversationId: isoConv,
     cwd: rootDir,
     modelName: "gemini-4-neon-high",
-    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual" } }
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual --force" } }
   }, { AGY_PX_MODE: "false" });
-  assert.equal(offVisualExportHook.decision, "deny", "AGY_PX_MODE=false must block transcript export --visual without --force");
+  assert.equal(offVisualExportHook.decision, "deny", "AGY_PX_MODE=false must block transcript export --visual in hook even with --force");
+  assert.doesNotMatch(offVisualExportHook.reason, /--force/i);
 
   const offCliJson = JSON.parse(execFileSync(
     process.execPath,
@@ -955,7 +961,8 @@ try {
   );
   const statusJson = JSON.parse(statusRun.stdout);
   assert.equal(statusJson.details?.visualPack?.mode, "manual", "status --json must report AGY_PX_MODE=MANUAL as 'manual'");
-  assert.equal(statusJson.details?.visualPack?.atlasPresent, true, "status --json must report atlasPresent=true");
+  assert.equal(statusJson.details?.visualPack?.atlasPresent, false, "status --json in empty profile must check installed pluginDest (not repoRoot)");
+  assert.equal(statusJson.details?.visualPack?.atlasIntegrityOk, false);
 
   // 19. Engine & CLI fidelity: factsheet cap invariant + counts.dropped, multi-language extractors,
   //     Python/YAML indentation preservation, 2-bit/4-bit PLTE pixel decode, --diff/positional/lockfile/unborn HEAD,
@@ -1577,6 +1584,410 @@ try {
   const packSmallAgain = packEntriesToVisual(realEntries, { model: "gemini-4-neon", maxPages: 2, outBaseDir: staleBase, allowTruncated: true });
   assert.equal(packSmallAgain.applied, true);
   assert.equal(fs.existsSync(stalePageFile), false, "Stale page-NNN.png beyond rendered pageCount must be pruned on re-pack");
+
+  // 24. Milestone 2 regressions: T5 persistent config + manual force_ask + non-overridable off + installed atlas status,
+  //     T6 secret patterns, fail-closed git ls-files, npx hook interception, CLI/hook containment parity,
+  //     readTail O_NOFOLLOW, cross-OS junction tests, lockfile EFBIG pre-skip, --sanitized --visual exclusion, owned scratch cleanup.
+
+  // T5: Persistent --set-mode in terminal, blocked inside PreToolUse, env overrides config
+  const cfgHome = path.join(tmpRoot, "cfg-home");
+  const cfgState = path.join(tmpRoot, "cfg-state");
+  const cfgEnv = { ...standaloneEnv, HOME: cfgHome, USERPROFILE: cfgHome, XDG_STATE_HOME: cfgState, LOCALAPPDATA: cfgState, AGY_TEST_PROFILE_DIR: cfgHome };
+  delete cfgEnv.AGY_PX_MODE;
+  const setManualRes = JSON.parse(execFileSync(process.execPath, [cliPath, "pack", "--set-mode", "manual", "--json"], { cwd: rootDir, encoding: "utf8", env: cfgEnv }));
+  assert.equal(setManualRes.ok, true);
+  assert.equal(setManualRes.mode, "manual");
+  assert.equal(fs.existsSync(setManualRes.configPath), true);
+  // Hook respects persisted manual mode -> force_ask on pack and visual export; denies --set-mode inside agent session
+  const persistedManualHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/backoff.mjs" } }
+  }, { HOME: cfgHome, USERPROFILE: cfgHome, XDG_STATE_HOME: cfgState, LOCALAPPDATA: cfgState, AGY_TEST_PROFILE_DIR: cfgHome, AGY_PX_MODE: "" });
+  assert.equal(persistedManualHook.decision, "force_ask", "Persisted manual config must require force_ask in hook");
+  const setModeInHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack --set-mode auto" } }
+  }, { HOME: cfgHome, USERPROFILE: cfgHome, XDG_STATE_HOME: cfgState, LOCALAPPDATA: cfgState, AGY_TEST_PROFILE_DIR: cfgHome });
+  assert.equal(setModeInHook.decision, "deny", "Autonomous agent must be denied from changing --set-mode");
+  // Standalone terminal --force still overrides AGY_PX_MODE=off
+  const termOffForce = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "--force", "--out-dir", path.join(tmpRoot, "term-off-force"), "--json"],
+    { cwd: rootDir, encoding: "utf8", env: { ...cfgEnv, AGY_PX_MODE: "off" } }
+  ));
+  assert.equal(termOffForce.applied, true, "Standalone terminal --force must still override AGY_PX_MODE=off");
+  // Active session CLI --force MUST NOT override AGY_PX_MODE=off
+  const sessOffForce = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/access-policy.mjs", "lib/backoff.mjs", "--force", "--json"],
+    { cwd: rootDir, encoding: "utf8", env: { ...isoEnv, AGY_PX_MODE: "off" } }
+  ));
+  assert.equal(sessOffForce.applied, false);
+  assert.equal(sessOffForce.reason, "disabled_by_env");
+
+  // T5: agy-context status checks installed pluginDest atlas SHA-256 (not repoRoot) and gates isComplete
+  const statusPluginDir = path.join(cfgHome, ".gemini", "config", "plugins", "agy-context-saver");
+  fs.mkdirSync(path.join(statusPluginDir, "assets"), { recursive: true });
+  fs.writeFileSync(path.join(statusPluginDir, "package.json"), JSON.stringify({ name: "agy-context-saver", version: JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8")).version }));
+  const statusMissing = spawnSync(process.execPath, [cliPath, "status", "--json"], { cwd: rootDir, encoding: "utf8", env: cfgEnv });
+  const statusMissingJson = JSON.parse(statusMissing.stdout);
+  assert.equal(statusMissingJson.details.visualPack.mode, "manual");
+  assert.equal(statusMissingJson.details.visualPack.modeSource, "config");
+  assert.equal(statusMissingJson.details.visualPack.atlasPresent, false, "status must inspect installed pluginDest, not repoRoot");
+  assert.equal(statusMissingJson.details.visualPack.atlasIntegrityOk, false);
+  assert.equal(statusMissingJson.isComplete, false);
+  assert.notEqual(statusMissing.status, 0);
+  // Write corrupted atlas into pluginDest -> atlasPresent=true, atlasIntegrityOk=false
+  fs.writeFileSync(path.join(statusPluginDir, "assets", "spleen-5x8-gray.bin.gz"), "corrupt-atlas");
+  const statusCorrupt = spawnSync(process.execPath, [cliPath, "status", "--json"], { cwd: rootDir, encoding: "utf8", env: cfgEnv });
+  const statusCorruptJson = JSON.parse(statusCorrupt.stdout);
+  assert.equal(statusCorruptJson.details.visualPack.atlasPresent, true);
+  assert.equal(statusCorruptJson.details.visualPack.atlasIntegrityOk, false);
+  assert.match(String(statusCorruptJson.details.visualPack.atlasError || ""), /SHA-256 mismatch/i);
+  assert.equal(statusCorruptJson.isComplete, false);
+  // Copy valid atlas -> atlasIntegrityOk=true
+  fs.copyFileSync(path.join(rootDir, "assets", "spleen-5x8-gray.bin.gz"), path.join(statusPluginDir, "assets", "spleen-5x8-gray.bin.gz"));
+  const statusValidAtlas = spawnSync(process.execPath, [cliPath, "status", "--json"], { cwd: rootDir, encoding: "utf8", env: cfgEnv });
+  assert.equal(JSON.parse(statusValidAtlas.stdout).details.visualPack.atlasIntegrityOk, true);
+
+  // T6-A: Expanded secret patterns and directory segments
+  for (const secretPath of [
+    "infra/prod.tfvars", "infra/dev.auto.tfvars.json", "prod.env", "secrets.env.local",
+    "certs/apns.p8", "ssh/server.ppk", "keys/deploy_key", "keys/prod_rsa",
+    "secrets/prod.js", "src/credentials/db.ts", "private-keys/app.ts",
+    "config/secrets.properties", ".docker/config.json", ".vault-token"
+  ]) {
+    assert.equal(isSkippablePackPath(secretPath), "secret_file", `Expected secret_file skip for ${secretPath}`);
+  }
+  for (const safePath of [".env.example", "prod.env.example", "src/env.ts", "src/config.env.ts", "keys/prod_rsa.pub"]) {
+    assert.equal(isSkippablePackPath(safePath), null, `Expected safe path allowed for ${safePath}`);
+  }
+
+  // T6-C: npx agy-context pack intercepted by shell-guard, UNC/~/~/.ssh rejected, self-only ./scratch allowed
+  const npxOffHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "npx --package=agy-context-saver@latest agy-context pack lib/backoff.mjs" } }
+  }, { AGY_PX_MODE: "off" });
+  assert.equal(npxOffHook.decision, "deny", "npx agy-context pack must enforce AGY_PX_MODE=off");
+  const npxSelfOnlyOut = runHook({
+    conversationId: selfOnlyChild, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "npx -y agy-context-saver pack lib/backoff.mjs --out-dir /tmp/exfil" } }
+  });
+  assert.equal(npxSelfOnlyOut.decision, "deny", "npx agy-context-saver pack must enforce self-only --out-dir");
+
+  const selfOnlyExactScratch = runHook({
+    conversationId: selfOnlyChild, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/backoff.mjs --out-dir ./scratch" } }
+  });
+  assert.equal(selfOnlyExactScratch.decision, "allow", "self-only mode must allow --out-dir ./scratch (allowEqual: true)");
+
+  const uncHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context pack lib/backoff.mjs --out-dir \\\\evil-host\\share\\px" } }
+  });
+  assert.equal(uncHook.decision, "deny", "shell-guard must reject UNC --out-dir");
+  const sshOutHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: `agy-context pack lib/backoff.mjs --out-dir ${path.join(isoHome, ".ssh")}` } }
+  });
+  assert.equal(sshOutHook.decision, "deny", "shell-guard must reject ~/.ssh --out-dir");
+
+  // CLI resolveVisualOutBaseDir parity: rejects UNC, ~/, ~/.ssh, self-only outside scratch, and active-session out-of-workspace targets
+  for (const [badOut, pat] of [
+    ["\\\\evil-host\\share\\px", /UNC|backslash/i],
+    ["~/px-out", /tilde|~|expanded/i],
+    [path.join(isoHome, ".ssh"), /protected|credential/i]
+  ]) {
+    const r = spawnSync(process.execPath, [cliPath, "pack", "lib/backoff.mjs", "--force", "--out-dir", badOut], { cwd: rootDir, encoding: "utf8", env: standaloneEnv });
+    assert.notEqual(r.status, 0, `CLI must reject --out-dir ${badOut}`);
+    assert.match(String(r.stderr || ""), pat);
+  }
+  const cliSelfOnlyBad = spawnSync(
+    process.execPath,
+    [cliPath, "pack", "lib/backoff.mjs", "--force", "--out-dir", path.join(tmpRoot, "outside-self-only")],
+    { cwd: rootDir, encoding: "utf8", env: { ...isoEnv, ANTIGRAVITY_CONVERSATION_ID: selfOnlyChild } }
+  );
+  assert.notEqual(cliSelfOnlyBad.status, 0, "CLI resolveVisualOutBaseDir must enforce self-only containment directly");
+  assert.match(String(cliSelfOnlyBad.stderr || ""), /self-only/i);
+
+  const outsideHostFile = path.join(tmpRoot, "outside-workspace.js");
+  fs.writeFileSync(outsideHostFile, "export const OUTSIDE = 1;\n".repeat(10));
+  const sessionOutsideRun = spawnSync(process.execPath, [cliPath, "pack", outsideHostFile, "--force"], { cwd: rootDir, encoding: "utf8", env: isoEnv });
+  assert.notEqual(sessionOutsideRun.status, 0, "Active session CLI pack must refuse out-of-workspace source targets");
+  assert.match(String(sessionOutsideRun.stderr || ""), /outside workspace containment root/i);
+
+  // T6-D: Cross-platform junction/dir-symlink security & legitimate junctioned-cwd compatibility (runs on Windows CI too!)
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  const juncRoot = path.join(tmpRoot, "junction-tests");
+  const juncOutside = path.join(juncRoot, "outside");
+  const juncWork = path.join(juncRoot, "real-workspace");
+  const juncCwdAlias = path.join(juncRoot, "aliased-workspace");
+  const juncOutEscape = path.join(juncWork, "out-escape-link");
+  fs.mkdirSync(juncOutside, { recursive: true });
+  fs.mkdirSync(juncWork, { recursive: true });
+  fs.writeFileSync(path.join(juncOutside, "leak.js"), "export const LEAK = 1;\n");
+  fs.writeFileSync(path.join(juncWork, "ok.js"), "export const OK_VAL = 99;\n".repeat(10));
+  fs.symlinkSync(juncWork, juncCwdAlias, linkType);
+  fs.symlinkSync(juncOutside, juncOutEscape, linkType);
+  // 1. Caller-introduced junction in --out-dir must be refused on all OSes including Windows
+  const juncBadOut = spawnSync(process.execPath, [cliPath, "pack", "ok.js", "--force", "--out-dir", path.join(juncOutEscape, "sub")], { cwd: juncWork, encoding: "utf8", env: standaloneEnv });
+  assert.notEqual(juncBadOut.status, 0, "Junction/symlink in --out-dir must be refused on all platforms");
+  assert.match(String(juncBadOut.stderr || ""), /symlink/i);
+  // 2. Legitimate junctioned/symlinked workspace ancestor (cwd = juncCwdAlias) must succeed for --out-dir ./sub-out and logical PWD path
+  const juncGoodRel = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "ok.js", "--force", "--out-dir", "./sub-out-rel", "--json"],
+    { cwd: juncCwdAlias, encoding: "utf8", env: { ...standaloneEnv, PWD: juncCwdAlias } }
+  ));
+  assert.equal(juncGoodRel.applied, true, "Legitimate junctioned/symlinked workspace ancestor must allow relative --out-dir");
+  const juncGoodOut = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "ok.js", "--force", "--out-dir", path.join(juncCwdAlias, "sub-out"), "--json"],
+    { cwd: juncCwdAlias, encoding: "utf8", env: { ...standaloneEnv, PWD: juncCwdAlias } }
+  ));
+  assert.equal(juncGoodOut.applied, true, "Legitimate junctioned/symlinked workspace ancestor must allow logical PWD --out-dir");
+
+  // T6-E: read_many_files auto-pack skips >1 MiB package-lock.json cleanly without EFBIG aborting batch
+  const lockRepo = path.join(tmpRoot, "lockfile-autopack-repo");
+  fs.mkdirSync(lockRepo, { recursive: true });
+  fs.writeFileSync(path.join(lockRepo, "package-lock.json"), "{".padEnd(1.2 * 1024 * 1024, " ") + "}");
+  fs.copyFileSync(path.join(rootDir, "lib", "access-policy.mjs"), path.join(lockRepo, "a.mjs"));
+  fs.copyFileSync(path.join(rootDir, "lib", "backoff.mjs"), path.join(lockRepo, "b.mjs"));
+  fs.copyFileSync(path.join(rootDir, "scripts", "hook", "task-guard.mjs"), path.join(lockRepo, "c.mjs"));
+  const lockAutoHook = runHook({
+    conversationId: isoConv,
+    cwd: lockRepo,
+    workspacePath: lockRepo,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_many_files", args: { paths: ["package-lock.json", "a.mjs", "b.mjs", "c.mjs"] } }
+  });
+  assert.equal(lockAutoHook.decision, "deny");
+  assert.match(lockAutoHook.reason, /auto-packed into dense visual pages/i, ">1 MiB lockfile must be pre-skipped without EFBIG abort");
+  assert.match(lockAutoHook.reason, /package-lock\.json \(lockfile_or_minified\)/);
+
+  // T6-F: --sanitized --visual mutual exclusion in BOTH CLI and hook + uninstall owned scratch/px cleanup
+  const conflictExpCli = spawnSync(process.execPath, [cliPath, "transcript", "export", isoConv, "--sanitized", "--visual"], { cwd: rootDir, encoding: "utf8", env: isoEnv });
+  assert.notEqual(conflictExpCli.status, 0, "CLI must reject --sanitized --visual");
+  assert.match(String(conflictExpCli.stderr || ""), /mutually exclusive/i);
+  const conflictExpHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --sanitized --visual" } }
+  });
+  assert.equal(conflictExpHook.decision, "deny", "shell-guard must reject --sanitized --visual");
+  assert.match(conflictExpHook.reason, /mutually exclusive/i);
+
+  // Owned brain scratch/px pack cleanup on uninstall preserves user-owned files
+  const cleanHome = path.join(tmpRoot, "clean-uninstall-home");
+  const cleanConv = "abababab-abab-4bab-8bab-abababababab";
+  const cleanPxRoot = path.join(cleanHome, ".gemini", "antigravity", "brain", cleanConv, "scratch", "px");
+  const cleanPacked = packEntriesToVisual(realEntries, { model: "gemini-4-neon", outBaseDir: cleanPxRoot });
+  assert.equal(cleanPacked.applied, true);
+  const userKeepFile = path.join(cleanHome, ".gemini", "antigravity", "brain", cleanConv, "scratch", "user-notes.md");
+  fs.writeFileSync(userKeepFile, "keep me");
+  const unownedDir = path.join(cleanPxRoot, "my-custom-dir");
+  fs.mkdirSync(unownedDir, { recursive: true });
+  fs.writeFileSync(path.join(unownedDir, "keep.txt"), "user file");
+  execFileSync(process.execPath, [cliPath, "uninstall"], {
+    cwd: rootDir,
+    encoding: "utf8",
+    env: { ...standaloneEnv, HOME: cleanHome, USERPROFILE: cleanHome, AGY_TEST_PROFILE_DIR: cleanHome }
+  });
+  assert.equal(fs.existsSync(cleanPacked.outDir), false, "uninstall must remove owned .acs-px-pack scratch dir");
+  assert.equal(fs.existsSync(userKeepFile), true, "uninstall must never remove user files in scratch/");
+  assert.equal(fs.existsSync(path.join(unownedDir, "keep.txt")), true, "uninstall must never remove unowned dirs inside scratch/px/");
+
+  // Gate 2 Security & Parity Regression Suite (Block 25)
+  // 1. Native conversation DB / mcp / non-existent stateDir denied as --out-dir in BOTH CLI and hook
+  const convDbDir = path.join(isoHome, ".gemini", "antigravity", "conversations");
+  const mcpDir = path.join(isoHome, ".gemini", "antigravity", "mcp");
+  for (const badDir of [convDbDir, mcpDir]) {
+    const cliPackBad = spawnSync(process.execPath, [cliPath, "pack", "lib/backoff.mjs", "--force", "--out-dir", badDir], { cwd: rootDir, encoding: "utf8", env: standaloneEnv });
+    assert.notEqual(cliPackBad.status, 0, `CLI pack must reject protected --out-dir ${badDir}`);
+    const cliExpBad = spawnSync(process.execPath, [cliPath, "transcript", "export", isoConv, "--visual", "--force", "--out-dir", badDir], { cwd: rootDir, encoding: "utf8", env: isoEnv });
+    assert.notEqual(cliExpBad.status, 0, `CLI transcript export --visual must reject protected --out-dir ${badDir}`);
+    const hookPackBad = runHook({
+      conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: `agy-context pack lib/backoff.mjs --out-dir "${badDir}"` } }
+    });
+    assert.equal(hookPackBad.decision, "deny", `hook pack must reject protected --out-dir ${badDir}`);
+    const hookExpBad = runHook({
+      conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: `agy-context transcript export current --visual --out-dir "${badDir}"` } }
+    });
+    assert.equal(hookExpBad.decision, "deny", `hook transcript export --visual must reject protected --out-dir ${badDir}`);
+  }
+  const freshStateProfile = path.join(tmpRoot, "fresh-no-state-profile");
+  fs.mkdirSync(freshStateProfile, { recursive: true });
+  const freshStateTarget = process.platform === "win32"
+    ? path.join(freshStateProfile, "AppData", "Local", "agy-context-saver", "px")
+    : path.join(freshStateProfile, ".local", "state", "agy-context-saver", "px");
+  const cliFreshStateBad = spawnSync(process.execPath, [cliPath, "pack", "lib/backoff.mjs", "--force", "--out-dir", freshStateTarget], {
+    cwd: rootDir, encoding: "utf8",
+    env: { ...standaloneEnv, HOME: freshStateProfile, USERPROFILE: freshStateProfile, AGY_TEST_PROFILE_DIR: freshStateProfile }
+  });
+  assert.notEqual(cliFreshStateBad.status, 0, "CLI must reject non-existent stateDir as --out-dir");
+
+  // 2. Package-runner flag values, npm/pnpm leading flags, -c/--call unwrapping, and transcript runner denial
+  for (const runnerCmd of [
+    "npx --cache /tmp/c agy-context-saver pack lib/backoff.mjs",
+    "npm --yes exec -- agy-context-saver pack lib/backoff.mjs",
+    "pnpm --silent dlx agy-context-saver pack lib/backoff.mjs",
+    'npx -p agy-context-saver -c "agy-context pack lib/backoff.mjs"',
+    'npm --yes exec --call="agy-context pack lib/backoff.mjs"',
+    "AGY_PX_MODE=auto npx agy-context-saver pack lib/backoff.mjs"
+  ]) {
+    const res = runHook({
+      conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: runnerCmd } }
+    }, { AGY_PX_MODE: "off" });
+    assert.equal(res.decision, "deny", `Hook must intercept and deny in off mode: ${runnerCmd}`);
+  }
+  for (const txRunnerCmd of [
+    `npx agy-context-saver transcript export ${isoConv} --visual`,
+    `AGY_PX_MODE=auto npx agy-context-saver transcript export ${isoConv} --visual`,
+    `npx -p agy-context-saver -c "agy-context transcript export ${isoConv} --visual"`
+  ]) {
+    const res = runHook({
+      conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+      toolCall: { name: "run_command", args: { CommandLine: txRunnerCmd } }
+    });
+    assert.equal(res.decision, "deny", `Hook must hard-deny non-canonical runner transcript invocation: ${txRunnerCmd}`);
+  }
+
+  // 3. ctx.artifactDirectoryPath own-brain containment (rejects ~/.ssh & foreign brain, uses real own brain)
+  const fakeSshDir = path.join(tmpRoot, "fake-home", ".ssh");
+  const foreignConv = "99999999-9999-4999-8999-999999999999";
+  const foreignBrainDir = path.join(isoHome, ".gemini", "antigravity", "brain", foreignConv);
+  fs.mkdirSync(fakeSshDir, { recursive: true });
+  fs.mkdirSync(foreignBrainDir, { recursive: true });
+  for (const [label, badArtDir] of [["ssh", fakeSshDir], ["foreign-brain", foreignBrainDir]]) {
+    const artHook = runHook({
+      conversationId: isoConv,
+      cwd: lockRepo,
+      workspacePath: lockRepo,
+      artifactDirectoryPath: badArtDir,
+      modelName: "gemini-4-neon-xhigh",
+      toolCall: { name: "read_many_files", args: { paths: ["a.mjs", "b.mjs", "c.mjs"] } }
+    });
+    assert.equal(artHook.decision, "deny");
+    assert.match(artHook.reason, /auto-packed into dense visual pages/i);
+    assert.equal(fs.existsSync(path.join(badArtDir, "scratch")), false, `auto-pack must NEVER write under ${label} artifactDirectoryPath`);
+    assert.ok(artHook.reason.includes(isoConv), `auto-pack must fall back to own brain dir when artifactDirectoryPath is ${label}`);
+  }
+  const ownBrainArtHook = runHook({
+    conversationId: isoConv,
+    cwd: lockRepo,
+    workspacePath: lockRepo,
+    artifactDirectoryPath: path.join(isoHome, ".gemini", "antigravity", "brain", isoConv),
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_many_files", args: { paths: ["a.mjs", "b.mjs", "c.mjs"] } }
+  });
+  assert.equal(ownBrainArtHook.decision, "deny");
+  assert.match(ownBrainArtHook.reason, /auto-packed into dense visual pages/i);
+  assert.ok(ownBrainArtHook.reason.includes(path.join(isoConv, "scratch", "px")), "Real own brain artifactDirectoryPath must resolve to own scratch/px");
+
+  // 4. Conflicting caller env IDs fail closed (pack & --set-mode)
+  const conflictEnv = { ...isoEnv, ANTIGRAVITY_CONVERSATION_ID: isoConv, GEMINI_CONVERSATION_ID: foreignConv };
+  const conflictPack = spawnSync(process.execPath, [cliPath, "pack", "lib/backoff.mjs", "--force"], { cwd: rootDir, encoding: "utf8", env: conflictEnv });
+  assert.notEqual(conflictPack.status, 0, "Conflicting caller conversation env vars must fail closed on pack");
+  const conflictSetMode = spawnSync(process.execPath, [cliPath, "pack", "--set-mode", "manual"], { cwd: rootDir, encoding: "utf8", env: conflictEnv });
+  assert.notEqual(conflictSetMode.status, 0, "Conflicting caller conversation env vars must fail closed on --set-mode");
+
+  // 5. Active-session --set-mode refusal, --set-mode flag conflict rejection, and env overriding persisted config
+  const sessionSetMode = spawnSync(process.execPath, [cliPath, "pack", "--set-mode", "manual"], { cwd: rootDir, encoding: "utf8", env: isoEnv });
+  assert.notEqual(sessionSetMode.status, 0, "Active-session CLI must refuse --set-mode");
+  const conflictSetModeFlag = spawnSync(process.execPath, [cliPath, "pack", "--set-mode", "manual", "--force"], { cwd: rootDir, encoding: "utf8", env: standaloneEnv });
+  assert.notEqual(conflictSetModeFlag.status, 0, "--set-mode combined with --force must be rejected");
+  assert.match(String(conflictSetModeFlag.stderr || ""), /Conflicting flags/i);
+
+  // Env AGY_PX_MODE=auto overrides persisted px-config.json=off
+  const envOverrideProfile = path.join(tmpRoot, "env-override-profile");
+  fs.mkdirSync(envOverrideProfile, { recursive: true });
+  const envOverrideBase = { ...standaloneEnv, HOME: envOverrideProfile, USERPROFILE: envOverrideProfile, AGY_TEST_PROFILE_DIR: envOverrideProfile };
+  execFileSync(process.execPath, [cliPath, "pack", "--set-mode", "off"], { cwd: rootDir, encoding: "utf8", env: envOverrideBase });
+  const overriddenRun = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "lib/backoff.mjs", "--force", "--json"],
+    { cwd: rootDir, encoding: "utf8", env: { ...envOverrideBase, AGY_PX_MODE: "auto" } }
+  ));
+  assert.equal(overriddenRun.applied, true, "AGY_PX_MODE=auto env must override persisted px-config.json=off");
+
+  // 6. transcript export --visual manual mode triggers force_ask in hook
+  const expManualHook = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: "agy-context transcript export current --visual" } }
+  }, { AGY_PX_MODE: "manual" });
+  assert.equal(expManualHook.decision, "force_ask", "AGY_PX_MODE=manual must require confirmation for transcript export --visual");
+
+  // 7. Corrupt transcript-access.json fails closed on --out-dir in CLI & hook
+  const corruptProfile = path.join(tmpRoot, "corrupt-policy-profile");
+  const corruptStateDir = process.platform === "win32"
+    ? path.join(corruptProfile, "AppData", "Local", "agy-context-saver")
+    : path.join(corruptProfile, ".local", "state", "agy-context-saver");
+  fs.mkdirSync(corruptStateDir, { recursive: true });
+  fs.writeFileSync(path.join(corruptStateDir, "transcript-access.json"), "{corrupt-json");
+  const corruptCliOut = spawnSync(
+    process.execPath,
+    [cliPath, "pack", "lib/backoff.mjs", "--force", "--out-dir", path.join(tmpRoot, "corrupt-out")],
+    { cwd: rootDir, encoding: "utf8", env: { ...isoEnv, HOME: corruptProfile, USERPROFILE: corruptProfile, AGY_TEST_PROFILE_DIR: corruptProfile } }
+  );
+  assert.notEqual(corruptCliOut.status, 0, "Corrupt transcript-access.json must fail closed on CLI --out-dir");
+  const corruptHookOut = runHook({
+    conversationId: isoConv, cwd: rootDir, modelName: "gemini-4-neon-high",
+    toolCall: { name: "run_command", args: { CommandLine: `agy-context pack lib/backoff.mjs --out-dir "${path.join(tmpRoot, "corrupt-out")}"` } }
+  }, { HOME: corruptProfile, USERPROFILE: corruptProfile, AGY_TEST_PROFILE_DIR: corruptProfile });
+  assert.equal(corruptHookOut.decision, "deny", "Corrupt transcript-access.json must fail closed on hook --out-dir");
+
+  // 8. Intermediate scratch symlink NOT followed by uninstall sweep
+  const symScratchHome = path.join(tmpRoot, "sym-scratch-uninstall-home");
+  const symScratchConv = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
+  const externalScratchTarget = path.join(tmpRoot, "external-scratch-target");
+  const externalPxRoot = path.join(externalScratchTarget, "px");
+  const extPacked = packEntriesToVisual(realEntries, { model: "gemini-4-neon", outBaseDir: externalPxRoot });
+  assert.equal(extPacked.applied, true);
+  const symConvDir = path.join(symScratchHome, ".gemini", "antigravity", "brain", symScratchConv);
+  fs.mkdirSync(symConvDir, { recursive: true });
+  fs.symlinkSync(externalScratchTarget, path.join(symConvDir, "scratch"), linkType);
+  execFileSync(process.execPath, [cliPath, "uninstall"], {
+    cwd: rootDir, encoding: "utf8",
+    env: { ...standaloneEnv, HOME: symScratchHome, USERPROFILE: symScratchHome, AGY_TEST_PROFILE_DIR: symScratchHome }
+  });
+  assert.equal(fs.existsSync(extPacked.outDir), true, "uninstall must NOT follow symlinked scratch/ dir outside brain");
+
+  // 9. readLastModelFromTranscript refuses symlinked transcript.jsonl (O_NOFOLLOW)
+  if (process.platform !== "win32") {
+    const symTxTarget = path.join(tmpRoot, "real-tx-for-symlink.jsonl");
+    const symTxLink = path.join(tmpRoot, "linked-tx.jsonl");
+    fs.writeFileSync(symTxTarget, '{"step_index":0,"model":"gemini-4-neon-high"}\n');
+    fs.symlinkSync(symTxTarget, symTxLink);
+    assert.equal(readLastModelFromTranscript(symTxLink), "", "readLastModelFromTranscript must refuse symlinked transcript.jsonl");
+  }
+
+  // 10. Fail-closed git ls-files failure when inside a broken Git repo (refuses raw walk fallback)
+  const brokenGitRepo = path.join(tmpRoot, "broken-git-repo");
+  fs.mkdirSync(brokenGitRepo, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: brokenGitRepo });
+  fs.writeFileSync(path.join(brokenGitRepo, ".gitignore"), "secret.txt\n");
+  fs.writeFileSync(path.join(brokenGitRepo, "secret.txt"), "TOP_SECRET_VALUE\n");
+  fs.writeFileSync(path.join(brokenGitRepo, "app.js"), "export const APP = 1;\n".repeat(10));
+  // Corrupt .git/index so git rev-parse succeeds (inside git repo) while git ls-files fails non-zero
+  fs.writeFileSync(path.join(brokenGitRepo, ".git", "index"), "CORRUPT_INDEX_DATA");
+  const brokenGitPack = spawnSync(process.execPath, [cliPath, "pack", ".", "--force"], { cwd: brokenGitRepo, encoding: "utf8", env: standaloneEnv });
+  assert.notEqual(brokenGitPack.status, 0, "Corrupt Git repo must fail closed instead of falling back to raw walk");
+  assert.match(String(brokenGitPack.stderr || ""), /without \.gitignore filtering/i);
+
+  // 11. Standalone per-target symlink escaping target parent directory must be refused
+  if (process.platform !== "win32") {
+    const outsideTargetDir = path.join(tmpRoot, "outside-parent-dir");
+    const outsideSecretFile = path.join(tmpRoot, "sibling-secret.js");
+    fs.mkdirSync(outsideTargetDir, { recursive: true });
+    fs.writeFileSync(outsideSecretFile, "export const SIBLING_SECRET = 1;\n");
+    const escapingTargetLink = path.join(outsideTargetDir, "escape.js");
+    fs.symlinkSync(outsideSecretFile, escapingTargetLink);
+    const escapingTargetPack = spawnSync(process.execPath, [cliPath, "pack", escapingTargetLink, "--force"], { cwd: rootDir, encoding: "utf8", env: standaloneEnv });
+    assert.notEqual(escapingTargetPack.status, 0, "Standalone symlink escaping its parent directory must be refused");
+    assert.match(String(escapingTargetPack.stderr || ""), /symlink escaping/i);
+  }
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

@@ -10,7 +10,7 @@ import process from "node:process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { getCanonicalStateDir, getStateDir } from "../state-dir.mjs";
+import { getCanonicalStateDir, getStateDir, resolveAgyPxModeWithSource } from "../state-dir.mjs";
 import {
   getProfileHomeDir,
   getBrainDir,
@@ -870,11 +870,8 @@ export function extractTaskLogMatches(text, convId = "global", ctx = {}, extraTo
   return matches;
 }
 
-export function resolveAgyPxMode(raw = process.env.AGY_PX_MODE) {
-  const norm = String(raw ?? "auto").trim().toLowerCase();
-  if (norm === "off" || norm === "0" || norm === "false" || norm === "none" || norm === "disabled") return "off";
-  if (norm === "manual" || norm === "explicit" || norm === "cli") return "manual";
-  return "auto";
+export function resolveAgyPxMode(raw) {
+  return arguments.length > 0 ? resolveAgyPxModeWithSource(raw).mode : resolveAgyPxModeWithSource().mode;
 }
 
 const SAFE_UNQUOTED_MODEL_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
@@ -920,12 +917,17 @@ export function resolveEffectiveHookModel(ctx = {}, convId = "global") {
 export function readTail(file, bytes) {
   let fd;
   try {
-    fd = fs.openSync(file, "r");
-    const size = fs.fstatSync(fd).size;
+    const lst = fs.lstatSync(file);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    const size = st.size;
+    if (size <= 0) return { text: "", whole: true };
     const len = Math.min(size, bytes);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    return { text: buf.toString("utf-8"), whole: len === size };
+    const buf = Buffer.allocUnsafe(len);
+    const n = fs.readSync(fd, buf, 0, len, size - len);
+    return { text: buf.subarray(0, n).toString("utf-8"), whole: len === size };
   } catch { return null; } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
   }

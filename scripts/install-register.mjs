@@ -26,10 +26,10 @@ import {
   normalizePathDir,
   verifyLocalRtkBinary
 } from "./provision-rtk.mjs";
-import { getStateDir, removeLegacyTmpState } from "./state-dir.mjs";
+import { getStateDir, removeLegacyTmpState, resolveAgyPxModeWithSource } from "./state-dir.mjs";
 import { formatTranscriptAccessStatus } from "../lib/access-policy.mjs";
-import { openRegularFile, writeAtomicFile } from "../lib/path-guards.mjs";
-import { resolveAgyPxMode } from "../lib/px-core.mjs";
+import { getBrainDirs, openRegularFile, writeAtomicFile } from "../lib/path-guards.mjs";
+import { removeOwnedPxScratchPacks, verifySpleenAtlas } from "../lib/px-core.mjs";
 
 export { isManagedShimFile, isManagedShimFile as isManagedAgyShimFile };
 export const MIN_NODE_MAJOR = 22;
@@ -463,11 +463,18 @@ export function detectExistingInstallation(options = {}) {
     }
   }
 
+  const pxModeInfo = resolveAgyPxModeWithSource();
+  const pxAtlasPath = path.join(pluginDest, "assets", "spleen-5x8-gray.bin.gz");
+  const pxAtlasCheck = pluginExists
+    ? verifySpleenAtlas(pxAtlasPath)
+    : { ok: false, exists: false, path: pxAtlasPath, actualSha: null, error: "Plugin not installed" };
+
   const isInstalled = hasInstalledArtifacts || mcp.legacyMcpKeys.length > 0 || mcp.legacySchemaDirs.length > 0;
   const isComplete =
     pluginExists &&
     !pluginPointsElsewhere &&
     !pluginVersionMismatch &&
+    pxAtlasCheck.ok &&
     hookRegistered &&
     scriptExists &&
     !legacyHookPresent &&
@@ -488,6 +495,14 @@ export function detectExistingInstallation(options = {}) {
     isInstalled,
     isComplete,
     details: {
+      visualPack: {
+        mode: pxModeInfo.mode,
+        modeSource: pxModeInfo.source,
+        atlasPath: pxAtlasPath,
+        atlasPresent: pxAtlasCheck.exists,
+        atlasIntegrityOk: pxAtlasCheck.ok,
+        atlasError: pxAtlasCheck.error
+      },
       plugin: {
         exists: pluginExists,
         target: pluginTarget,
@@ -1082,6 +1097,26 @@ export async function runUninstall(options = {}) {
   } catch (err) {
     warn(`[WARN] Could not remove Visual Context Pack cache: ${err.message}`);
   }
+  // Sweep only sentinel-verified (.acs-px-pack) Visual Context Pack dirs under brain/<convId>/scratch/px/
+  let removedScratchPacks = 0;
+  for (const brainDir of getBrainDirs({ bypassCache: true })) {
+    try {
+      const bStat = fs.lstatSync(brainDir, { throwIfNoEntry: false });
+      if (!bStat || bStat.isSymbolicLink() || !bStat.isDirectory()) continue;
+      for (const ent of fs.readdirSync(brainDir, { withFileTypes: true })) {
+        if (ent.isSymbolicLink() || !ent.isDirectory()) continue;
+        const scratchDir = path.join(brainDir, ent.name, "scratch");
+        const sStat = fs.lstatSync(scratchDir, { throwIfNoEntry: false });
+        if (!sStat || sStat.isSymbolicLink() || !sStat.isDirectory()) continue;
+        const pxScratch = path.join(scratchDir, "px");
+        const swept = removeOwnedPxScratchPacks(pxScratch);
+        removedScratchPacks += swept.removedPacks;
+      }
+    } catch {}
+  }
+  if (removedScratchPacks > 0) {
+    log(`[OK] Removed ${removedScratchPacks} owned Visual Context Pack scratch folder(s) under brain scratch/px/`);
+  }
   for (const legacy of removeLegacyTmpState()) log(`[OK] Removed legacy temp-folder state: ${legacy}`);
 
   // 6. Optional: Restore configuration entries from backups if requested
@@ -1210,10 +1245,17 @@ export function runStatus(options = {}) {
   const policyStatus = ta.available === false
     ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
     : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (ta.launchRestrictionsError || lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
-  const pxMode = resolveAgyPxMode(process.env.AGY_PX_MODE);
-  const pxAtlasPath = path.join(repoRoot, "assets", "spleen-5x8-gray.bin.gz");
-  const pxAtlasOk = fs.existsSync(pxAtlasPath);
-  existing.details.visualPack = { mode: pxMode, atlasPresent: pxAtlasOk };
+  const vp = existing.details.visualPack;
+  const vpSourceLabel = vp.modeSource === "env"
+    ? `AGY_PX_MODE=${vp.mode}`
+    : vp.modeSource === "config"
+      ? "px-config.json"
+      : "default";
+  const vpAtlasLabel = vp.atlasIntegrityOk
+    ? "atlas OK (SHA-256 verified)"
+    : vp.atlasPresent
+      ? `atlas CORRUPT (${vp.atlasError || "SHA-256 mismatch"})`
+      : "atlas MISSING";
 
   log("Checking Agy-Context-Saver installation status...\n");
   log(`- Native Plugin Link: ${pluginNote}`);
@@ -1224,12 +1266,13 @@ export function runStatus(options = {}) {
   }
   log(`- CLI Shim (agy-context): ${cliShim.exists ? `INSTALLED (${antigravityBinDir})${cliShim.onPath ? "" : " [NOT ON PATH]"}` : "MISSING"}`);
   log(`- RTK Command Optimizer (>= 1.1.0): ${rtk ? `INSTALLED (${rtk.version})` : "MISSING"}`);
-  log(`- Visual Context Pack: ${pxMode.toUpperCase()} (AGY_PX_MODE=${pxMode}; atlas ${pxAtlasOk ? "OK" : "MISSING"})`);
+  log(`- Visual Context Pack: ${vp.mode.toUpperCase()} (${vpSourceLabel}; ${vpAtlasLabel})`);
   log(`- MCP Cleanup: ${mcp.corrupt ? `CORRUPT (${mcp.error})` : mcp.clean ? "CLEAN (0 duplicate MCP configs/schemas)" : `${mcp.duplicateCount} legacy MCP config/schema entries present`}`);
   log(`- Plugin Enabled (config.json): ${config.corrupt ? `CORRUPT (${config.error})` : config.enabled ? "ENABLED" : "DISABLED"}`);
   log(`- Transcript Access Policy: ${policyStatus}${lrNote}`);
 
-  const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt;
+  const atlasCorrupt = Boolean(plug.exists && vp.atlasPresent && !vp.atlasIntegrityOk);
+  const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt || atlasCorrupt;
   const overallLabel = existing.isComplete
     ? "HEALTHY & ACTIVE"
     : hasCorruption
@@ -1239,7 +1282,7 @@ export function runStatus(options = {}) {
         : "NOT INSTALLED";
   const onlyMissingRtk =
     !existing.isComplete && !hasCorruption && !rtk && plug.exists && !plug.pointsElsewhere &&
-    !plug.versionMismatch && hook.registered && !hook.legacyHookPresent && cliShim.exists && mcp.clean && config.enabled;
+    !plug.versionMismatch && vp.atlasIntegrityOk && hook.registered && !hook.legacyHookPresent && cliShim.exists && mcp.clean && config.enabled;
 
   log(`\nOverall Status: ${overallLabel}\n`);
   if (onlyMissingRtk) {

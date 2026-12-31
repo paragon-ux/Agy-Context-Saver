@@ -19,12 +19,14 @@ import {
   getProfileHomeDir,
   getUserExportFixedDir,
   getBrainDirs,
+  hasUncOrDevicePrefix,
   resolveRealOrAncestorPath,
   realOrNull,
   extractConvId,
   isContainedInDir,
   isContainedInAnyBrainDir,
   isProtectedExportOutPath,
+  isProtectedVisualTargetPath,
   isSafeSelfOnlyOutPath,
   resolveBrainChunkLogs,
   resolveUserExportOutDir,
@@ -675,6 +677,33 @@ function extractSimpleWrappedScript(segText) {
       if (["-command", "-c"].includes(detailed[i].value.toLowerCase())) return { hadEnvPrefix: Boolean(envPrefix.trim()), innerScript: detailed.slice(i + 1).map((t) => t.value).join(" ") };
     }
   }
+  if (cmd0 === "npx" || cmd0 === "bunx" || cmd0 === "npm" || cmd0 === "pnpm") {
+    let runnerStart = headIdx + 1;
+    if (cmd0 === "npm" || cmd0 === "pnpm") {
+      runnerStart = -1;
+      for (let i = headIdx + 1; i < detailed.length; i++) {
+        const v = detailed[i].value;
+        if (v === "--") break;
+        if ((cmd0 === "npm" && v === "exec") || (cmd0 === "pnpm" && (v === "exec" || v === "dlx"))) {
+          runnerStart = i + 1;
+          break;
+        }
+      }
+    }
+    if (runnerStart !== -1) {
+      for (let i = runnerStart; i < detailed.length; i++) {
+        const v = detailed[i].value;
+        if (v === "--") break;
+        if (v === "-c" || v === "--call" || /^-[a-zA-Z]*c$/.test(v)) {
+          if (i + 1 < detailed.length) return { hadEnvPrefix: true, innerScript: detailed[i + 1].value };
+          break;
+        }
+        if (v.startsWith("--call=")) {
+          return { hadEnvPrefix: true, innerScript: v.slice("--call=".length) };
+        }
+      }
+    }
+  }
   if (["sudo", "doas", "timeout", "nice"].includes(cmd0) || SIMPLE_WRAPPERS.has(cmd0)) {
     const nextIdx = stripLeadingShellPrefixes(detailed, headIdx);
     if (nextIdx > headIdx && nextIdx < detailed.length) return { hadEnvPrefix: true, innerScript: effective.slice(detailed[nextIdx].start) };
@@ -1316,6 +1345,34 @@ function isAllowedAgyContextBinaryToken(binToken, cwd = "") {
   return isAllowedAgyContextScriptPath(binToken, cwd) || /\/\.gemini\/antigravity(?:-cli|-ide)?\/bin\/agy-context(?:-saver)?(?:\.(?:exe|cmd|bat))?$/i.test(norm);
 }
 
+function matchPackageRunnerAgySubcommand(tokens, subcommand) {
+  if (!Array.isArray(tokens) || tokens.length < 3) return -1;
+  const cmd0 = normalizeCmdName(tokens[0]);
+  let start = -1;
+  if (cmd0 === "npx" || cmd0 === "bunx") {
+    start = 1;
+  } else if (cmd0 === "npm" || cmd0 === "pnpm") {
+    for (let i = 1; i < tokens.length - 2; i++) {
+      const tok = String(tokens[i] || "");
+      if (tok === "--") break;
+      if ((cmd0 === "npm" && tok === "exec") || (cmd0 === "pnpm" && (tok === "dlx" || tok === "exec"))) {
+        start = i + 1;
+        break;
+      }
+    }
+  }
+  if (start === -1) return -1;
+  for (let i = start; i < tokens.length - 1; i++) {
+    const tok = String(tokens[i] || "");
+    if (!tok || tok === "--" || tok.startsWith("-")) continue;
+    const pkgOrBin = normalizeCmdName(tok.replace(/(?<=.)@[^@/]+$/, ""));
+    if ((pkgOrBin === "agy-context" || pkgOrBin === "agy-context-saver") && tokens[i + 1] === subcommand) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
 function parseAgyContextTranscriptTokens(tokens, cwd = "") {
   if (!Array.isArray(tokens) || tokens.length === 0) return null;
   const cmd0 = normalizeCmdName(tokens[0]);
@@ -1333,6 +1390,12 @@ function parseAgyContextTranscriptTokens(tokens, cwd = "") {
         invalidBinaryPath = !isAllowedAgyContextScriptPath(tokens[i], cwd);
         break;
       }
+    }
+  } else {
+    const runnerSubIdx = matchPackageRunnerAgySubcommand(tokens, "transcript");
+    if (runnerSubIdx !== -1) {
+      subOffset = runnerSubIdx + 1;
+      invalidBinaryPath = true;
     }
   }
   if (subOffset === -1) return null;
@@ -1522,7 +1585,8 @@ function extractTargetConvIdFromTranscriptTokens(sub, restTokens, restDetailed =
     explicitFile: opts.file ? String(opts.file).trim() : null,
     sanitized,
     visual,
-    outDir: opts["out-dir"] ? String(opts["out-dir"]).trim() : null
+    hasOutDir: opts["out-dir"] !== undefined,
+    outDir: opts["out-dir"] !== undefined ? String(opts["out-dir"]).trim() : null
   };
 }
 
@@ -1810,13 +1874,33 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
     if (isExport && badUFlag) {
       return fail(`Antigravity Execution Governance: '--${badUFlag}' on 'agy-context transcript export' is only supported with '--user-export [dir]'.`);
     }
+    if (isExport && targetInfo.sanitized && targetInfo.visual) {
+      return fail("Antigravity Execution Governance: Conflicting flags '--sanitized' and '--visual' are mutually exclusive on 'agy-context transcript export'.");
+    }
     if (isExport && !targetInfo.sanitized && !targetInfo.visual) {
       return fail("Antigravity Execution Governance: Flag '--sanitized' (or '--visual') is required for 'agy-context transcript export' to enforce transcript isolation (raw transcript export is prohibited).");
     }
+    if (isExport && !targetInfo.visual) {
+      const badVFlag = ["pre-compaction", "model", "max-pages", "out-dir", "force"].find((f) => seenFlags.has(f));
+      if (badVFlag) {
+        return fail(`Antigravity Execution Governance: '--${badVFlag}' on 'agy-context transcript export' requires '--visual'.`);
+      }
+    }
     let injectVisualModelFlag = null;
+    let visualManualForceAsk = false;
+    let visualManualForceAskReason = "";
     if (isExport && targetInfo.visual) {
-      if (resolveAgyPxMode() === "off" && !seenFlags.has("force")) {
-        return fail("Antigravity Execution Governance: Visual Context Pack is disabled by AGY_PX_MODE=off. Use '--sanitized' Markdown export, plain text transcript commands, or pass '--force' to override.");
+      const conflictVFlag = ["out", "output", "full", "max-chars"].find((f) => seenFlags.has(f));
+      if (conflictVFlag) {
+        return fail(`Antigravity Execution Governance: Conflicting flags: '--visual' cannot be combined with '--${conflictVFlag}' on 'agy-context transcript export'.`);
+      }
+      const pxMode = resolveAgyPxMode();
+      if (pxMode === "off") {
+        return fail("Antigravity Execution Governance: Visual Context Pack is disabled (AGY_PX_MODE=off). Use '--sanitized' Markdown export or plain-text transcript commands instead.");
+      }
+      if (pxMode === "manual") {
+        visualManualForceAsk = true;
+        visualManualForceAskReason = "[VISUAL CONTEXT PACK (manual mode)] Run 'agy-context transcript export --visual' to render sanitized timeline PNGs? Manual mode disables spontaneous visual packing; approve only if you requested it.";
       }
       if (!seenFlags.has("model")) {
         const activeModel = resolveEffectiveHookModel(ctx, convId);
@@ -1824,7 +1908,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
         if (flag) injectVisualModelFlag = flag;
       }
     }
-    if (isExport && targetInfo.visual && targetInfo.outDir) {
+    if (isExport && targetInfo.visual && targetInfo.hasOutDir) {
       const outErr = validateVisualOutDirArg(targetInfo.outDir, "agy-context transcript export --visual", cwd, convId, ctx, accessEval);
       if (outErr) return outErr.isAccessDenial ? denyAccess(outErr.detail) : fail(outErr.reason);
     }
@@ -1839,7 +1923,7 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       ) {
         return fail(`Antigravity Execution Governance: '--out' path '${outPath}' in 'agy-context transcript ${subcommand}' must be a literal (no shell variables, '~', UNC, or device prefixes) safe .md/.json/.txt artifact outside protected internal state, governance, and benchmark directories.`);
       }
-      if (accessEval.mode === "self-only" && !isSafeSelfOnlyOutPath(outPath, resolvedOut, convId, { cwd })) {
+      if (accessEval.mode === "self-only" && !isSafeSelfOnlyOutPath(outPath, resolvedOut, convId, { cwd, activeTranscriptPath: ctx?.transcriptPath || "" })) {
         return denyAccess(`'--out' must stay under '<workspace>/scratch/' or '<brainDir>/${convId}/scratch/' in self-only mode (received '${outPath}').`);
       }
     }
@@ -1858,36 +1942,57 @@ function checkAgyContextTranscriptCommand(segments, convId, ctx) {
       }
       const wasCur = Boolean(targetInfo.targetId && targetInfo.targetId.toLowerCase() === "current");
       const injectSelfId = !targetInfo.explicitFile && (!targetInfo.targetId || wasCur) && convId && convId !== "global" ? convId : null;
-      return allowResult({ mode: "self-only", targetConvId: convId, injectSelfId, injectModelFlag: injectVisualModelFlag });
+      return allowResult({
+        mode: "self-only", targetConvId: convId, injectSelfId, injectModelFlag: injectVisualModelFlag,
+        ...(visualManualForceAsk ? { forceAsk: true, forceAskReason: visualManualForceAskReason } : {})
+      });
     }
 
     const tRes = resolveOpenTarget((msg) => denyAccess(msg));
     if (tRes.error) return tRes.error;
-    return allowResult({ targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId, injectParentId: tRes.injectParentId, injectModelFlag: injectVisualModelFlag });
+    return allowResult({
+      targetConvId: tRes.resolvedTarget, injectSelfId: tRes.injectSelfId, injectParentId: tRes.injectParentId, injectModelFlag: injectVisualModelFlag,
+      ...(visualManualForceAsk ? { forceAsk: true, forceAskReason: visualManualForceAskReason } : {})
+    });
   }
   return { matched: true, allowed: true, subcommand, mode: "open", needsReadGrant: false };
 }
 
 function validateVisualOutDirArg(outDir, cmdLabel, origCwd, convId, ctx, accessEval, effectiveCwds = null) {
-  if (!outDir || !String(outDir).trim()) {
-    return { isAccessDenial: false, reason: `Antigravity Execution Governance: '--out-dir' in '${cmdLabel}' requires a non-empty directory path.` };
+  if (accessEval?.error) {
+    return { isAccessDenial: false, reason: accessEval.error };
+  }
+  const raw = String(outDir ?? "");
+  if (!raw.trim() || raw.includes("\0")) {
+    return { isAccessDenial: false, reason: `Antigravity Execution Governance: '--out-dir' in '${cmdLabel}' requires a non-empty literal directory path without NUL bytes.` };
+  }
+  const trimmed = raw.trim();
+  if (hasUncOrDevicePrefix(trimmed) || /^\\/.test(trimmed)) {
+    return { isAccessDenial: false, reason: `Antigravity Execution Governance: '--out-dir' path '${outDir}' in '${cmdLabel}' cannot use UNC, device, or leading-backslash prefixes.` };
   }
   const cwdsToCheck = effectiveCwds?.length ? effectiveCwds : [origCwd];
   for (const c of cwdsToCheck) {
-    const resolvedOutDir = resolveHookPath(outDir, c);
+    const resolvedOutDir = resolveHookPath(trimmed, c);
+    const canonOutDir = resolveRealOrAncestorPath(resolvedOutDir);
     if (
-      /^~/.test(outDir) || /\$|%[A-Za-z_][A-Za-z0-9_]*%/.test(outDir) || hasDotDotTraversal(outDir) ||
-      isProtectedInternalState(outDir) || isProtectedInternalState(resolvedOutDir) ||
-      isProtectedBenchmarkFilePath(outDir, c) || isProtectedGovernanceFileMutationPath(outDir, convId, { ...ctx, cwd: c }) ||
+      /^~/.test(trimmed) || /\$|%[A-Za-z_][A-Za-z0-9_]*%/.test(trimmed) || hasDotDotTraversal(trimmed) ||
+      hasUncOrDevicePrefix(resolvedOutDir) || hasUncOrDevicePrefix(canonOutDir) ||
+      canonOutDir === path.parse(canonOutDir).root ||
+      isProtectedVisualTargetPath(trimmed, { cwd: c }) ||
+      isProtectedVisualTargetPath(canonOutDir) ||
+      isProtectedInternalState(trimmed) || isProtectedInternalState(resolvedOutDir) || isProtectedInternalState(canonOutDir) ||
+      isProtectedBenchmarkFilePath(trimmed, c) || isProtectedGovernanceFileMutationPath(trimmed, convId, { ...ctx, cwd: c }) ||
       isProtectedGovernanceDirPath(resolvedOutDir, c) ||
+      isProtectedUserExportDirPath(resolvedOutDir, c) || isProtectedUserExportDirPath(canonOutDir, c) ||
+      isNativeConversationDbPath(resolvedOutDir, c, ctx) || isNativeConversationDbPath(canonOutDir, c, ctx) ||
       isCrossConversationTargetDenied(resolvedOutDir, convId, { ...ctx, cwd: c }, accessEval)
     ) {
       return {
         isAccessDenial: false,
-        reason: `Antigravity Execution Governance: '--out-dir' path '${outDir}' in '${cmdLabel}' must stay outside protected internal state, governance, foreign brain, and benchmark directories.`
+        reason: `Antigravity Execution Governance: '--out-dir' path '${outDir}' in '${cmdLabel}' must stay outside protected internal state, governance, credential, foreign brain, and benchmark directories.`
       };
     }
-    if (accessEval.mode === "self-only" && !isSafeSelfOnlyOutPath(outDir, resolvedOutDir, convId, { cwd: origCwd })) {
+    if (accessEval?.mode === "self-only" && !isSafeSelfOnlyOutPath(trimmed, resolvedOutDir, convId, { cwd: origCwd, allowEqual: true, activeTranscriptPath: ctx?.transcriptPath || "" })) {
       return {
         isAccessDenial: true,
         detail: `'--out-dir' must stay under '<workspace>/scratch/' or '<brainDir>/${convId}/scratch/' in self-only mode (received '${outDir}').`,
@@ -1919,6 +2024,12 @@ function parseAgyContextPackTokens(tokens, cwd = "") {
         invalidBinaryPath = !isAllowedAgyContextScriptPath(tok, cwd) || i !== 1;
         break;
       }
+    }
+  } else {
+    const runnerSubIdx = matchPackageRunnerAgySubcommand(tokens, "pack");
+    if (runnerSubIdx !== -1) {
+      subOffset = runnerSubIdx;
+      invalidBinaryPath = true;
     }
   }
   if (subOffset === -1) return null;
@@ -1974,24 +2085,25 @@ function findAllAgyContextPackUsages(segments, cwd = "", depth = 0, out = [], in
 function extractPackFlagsFromTokens(tokens, startIdx) {
   const outDirs = [];
   let hasModel = false;
-  let hasForce = false;
+  let hasSetMode = false;
   let isHelp = false;
   for (let i = startIdx; i < tokens.length; i++) {
     const tok = String(tokens[i] ?? "");
     if (tok === "--") break;
     if (tok === "--help" || tok === "-h") isHelp = true;
-    else if (tok === "--force") hasForce = true;
+    else if (tok === "--set-mode") { hasSetMode = true; i++; }
+    else if (tok.startsWith("--set-mode=")) hasSetMode = true;
     else if (tok === "--model") { hasModel = true; i++; }
     else if (tok.startsWith("--model=")) hasModel = true;
     else if (tok === "--out-dir") {
-      if (i + 1 < tokens.length) outDirs.push(String(tokens[++i] ?? ""));
+      outDirs.push(i + 1 < tokens.length ? String(tokens[++i] ?? "") : "");
     } else if (tok.startsWith("--out-dir=")) {
       outDirs.push(tok.slice("--out-dir=".length));
     } else if (tok === "--include" || tok === "--exclude" || tok === "--diff" || tok === "--max-pages") {
       i++;
     }
   }
-  return { outDirs, hasModel, hasForce, isHelp };
+  return { outDirs, hasModel, hasSetMode, isHelp };
 }
 
 function checkAgyContextPackCommand(segments, convId, ctx) {
@@ -2003,25 +2115,38 @@ function checkAgyContextPackCommand(segments, convId, ctx) {
   const activeModel = resolveEffectiveHookModel(ctx, convId);
   const safeModelFlag = formatSafeModelFlag(activeModel);
   const modelInjections = [];
+  let forceAsk = false;
+  let forceAskReason = "";
   for (const usage of usages) {
     const info = extractPackFlagsFromTokens(usage.tokens, usage.subOffset + 1);
     if (info.isHelp) continue;
-    if (pxMode === "off" && !info.hasForce) {
+    if (info.hasSetMode) {
       return {
         matched: true,
         allowed: false,
-        reason: "Antigravity Execution Governance: Visual Context Pack is disabled by AGY_PX_MODE=off. Use bounded plain text 'read_file' slices instead, or pass '--force' to override."
+        reason: "Antigravity Execution Governance: Changing persistent Visual Context Pack mode ('--set-mode') is only allowed from a user terminal, not inside autonomous sessions."
+      };
+    }
+    if (pxMode === "off") {
+      return {
+        matched: true,
+        allowed: false,
+        reason: "Antigravity Execution Governance: Visual Context Pack is disabled (AGY_PX_MODE=off). Use bounded plain-text 'read_file' slices instead."
       };
     }
     for (const outDir of info.outDirs) {
       const outErr = validateVisualOutDirArg(outDir, "agy-context pack", cwd, convId, ctx, accessEval, usage.effectiveCwds);
       if (outErr) return { matched: true, allowed: false, reason: outErr.reason };
     }
+    if (pxMode === "manual") {
+      forceAsk = true;
+      forceAskReason = "[VISUAL CONTEXT PACK (manual mode)] Run 'agy-context pack' to render workspace files into PNG pages? Manual mode disables spontaneous agent packing; approve only if you explicitly requested it.";
+    }
     if (!info.hasModel && safeModelFlag && !usage.hadWrapper && !usage.invalidBinaryPath && Number.isInteger(usage.seg?.start) && Number.isInteger(usage.seg?.end)) {
       modelInjections.push({ segStart: usage.seg.start, segEnd: usage.seg.end, flag: safeModelFlag });
     }
   }
-  return { matched: true, allowed: true, usages, modelInjections };
+  return { matched: true, allowed: true, usages, modelInjections, ...(forceAsk ? { forceAsk, forceAskReason } : {}) };
 }
 
 function insertSafeFlagBeforeRedirOrDoubleDash(segCmd, flagAndVal) {
@@ -3050,8 +3175,11 @@ export async function handleRunCommand(ctx) {
     const expanded = expandStaticAgyAliases(rawCmd);
     if (expanded !== rawCmd) {
       const aliasPackCheck = checkAgyContextPackCommand(splitShellSegments(expanded), convId, ctx);
-      // Offsets from an expanded command cannot rewrite the original, only propagate denials.
+      // Offsets from an expanded command cannot rewrite the original, only propagate denials or manual force_ask.
       if (aliasPackCheck.matched && !aliasPackCheck.allowed) agyPackCheck = aliasPackCheck;
+      else if (aliasPackCheck.matched && aliasPackCheck.forceAsk) {
+        agyPackCheck = { ...agyPackCheck, matched: true, allowed: true, forceAsk: true, forceAskReason: aliasPackCheck.forceAskReason };
+      }
     }
   }
   if (agyPackCheck.matched && !agyPackCheck.allowed) {
@@ -3308,6 +3436,7 @@ export async function handleRunCommand(ctx) {
 
   const askReasons = [...new Set([
     agyTranscriptCheck.allowed && agyTranscriptCheck.forceAsk ? agyTranscriptCheck.forceAskReason : "",
+    agyPackCheck.allowed && agyPackCheck.forceAsk ? agyPackCheck.forceAskReason : "",
     mutVerdict?.reason || ""
   ].filter(Boolean))];
   const isAsk = askReasons.length > 0;
