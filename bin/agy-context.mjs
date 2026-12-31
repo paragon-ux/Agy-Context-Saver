@@ -36,6 +36,7 @@ import {
   PX_MAX_TOTAL_SOURCE_BYTES,
   classifyPackFile,
   formatVisualPackSummary,
+  isSkippablePackPath,
   loadSpleenAtlas,
   packEntriesToVisual
 } from "../lib/px-core.mjs";
@@ -1514,33 +1515,59 @@ function resolveVisualOutBaseDir(explicitOutDir) {
   return { outBaseDir: path.join(getProfileHomeDir(), ".gemini", "cache", "agy-context-px"), isManaged: true };
 }
 
-function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null } = {}) {
-  const cwd = process.cwd();
+const MAX_PACK_FILES = 256;
+const MAX_PACK_DEPTH = 16;
+
+function collectPackFiles(targets, { includes = [], excludes = [], callerConvId = null, baseDir = process.cwd() } = {}) {
   const files = [];
   const skipped = [];
   const seen = new Set();
+  let omittedByFileCap = 0;
+  let omittedByDepthCap = 0;
+  let depthExamples = 0;
 
-  const pushFile = (absPath) => {
+  const toLabel = (absPath) => {
+    const rel = path.relative(baseDir, absPath);
+    return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(absPath);
+  };
+
+  const pushFile = (absPath, { fromWalk = false } = {}) => {
     const canon = resolveRealOrAncestorPath(absPath);
     if (seen.has(canon)) return;
     seen.add(canon);
     if (isProtectedPackSourcePath(absPath, callerConvId)) {
       throw new Error(`Refusing to pack protected Antigravity internal/state/config path: '${absPath}'.`);
     }
-    const rel = path.relative(cwd, absPath);
-    const label = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : path.basename(absPath);
+    const label = toLabel(absPath);
     if (includes.length > 0 && !includes.some((g) => matchPackGlob(g, label))) return;
     if (excludes.length > 0 && excludes.some((g) => matchPackGlob(g, label))) return;
+    if (fromWalk) {
+      const pathSkip = isSkippablePackPath(label);
+      if (pathSkip) {
+        skipped.push({ label, reason: pathSkip });
+        return;
+      }
+      if (files.length >= MAX_PACK_FILES) {
+        omittedByFileCap++;
+        return;
+      }
+    }
     files.push({ absPath, label });
   };
 
   const walkDir = (dirPath, depth = 0) => {
-    if (depth > 16 || files.length >= 256) return;
+    if (depth > MAX_PACK_DEPTH) {
+      omittedByDepthCap++;
+      if (depthExamples < 5) {
+        skipped.push({ label: toLabel(dirPath), reason: "max_depth_cap" });
+        depthExamples++;
+      }
+      return;
+    }
     let ents = [];
     try { ents = fs.readdirSync(dirPath, { withFileTypes: true }); } catch { return; }
     ents.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of ents) {
-      if (files.length >= 256) break;
       if (ent.isSymbolicLink()) continue;
       const full = path.join(dirPath, ent.name);
       if (ent.isDirectory()) {
@@ -1548,13 +1575,13 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
         walkDir(full, depth + 1);
       } else if (ent.isFile()) {
         if (isProtectedPackSourcePath(full, callerConvId)) continue;
-        pushFile(full);
+        pushFile(full, { fromWalk: true });
       }
     }
   };
 
   for (const rawTarget of targets) {
-    const resolved = path.resolve(cwd, rawTarget);
+    const resolved = path.resolve(baseDir, rawTarget);
     if (isProtectedPackSourcePath(resolved, callerConvId)) {
       throw new Error(`Refusing to pack protected Antigravity internal/state/config path: '${rawTarget}'.`);
     }
@@ -1566,7 +1593,10 @@ function collectPackFiles(targets, { includes = [], excludes = [], callerConvId 
     if (st.isDirectory()) walkDir(resolved);
     else if (st.isFile()) pushFile(resolved);
   }
-  return { files, skipped };
+  if (omittedByFileCap > 0) {
+    skipped.push({ label: `+${omittedByFileCap} eligible file(s)`, reason: "max_file_cap" });
+  }
+  return { files, skipped, omittedByFileCap, omittedByDepthCap };
 }
 
 function handlePackCommand(rest) {
@@ -1594,20 +1624,24 @@ function handlePackCommand(rest) {
   const atlas = loadSpleenAtlas();
   const entries = [];
   const skipped = [];
+  const notices = [];
   let totalBytes = 0;
 
   if (opts.git || opts.diff !== undefined) {
     const ref = opts.diff !== undefined ? String(opts.diff).trim() : "HEAD";
     if (!ref || ref.startsWith("-")) throw new Error(`Invalid git diff ref '${ref}'.`);
+    const gitRoot = execFileSync("git", ["-c", "core.safecrlf=false", "rev-parse", "--show-toplevel"], {
+      cwd: process.cwd(), encoding: "utf8", maxBuffer: 64 * 1024
+    }).replace(/[\r\n]+$/, "");
     const includes = opts.include || [];
     const excludes = opts.exclude || [];
     const changedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "diff", "--name-only", "-z", ref], {
-      cwd: process.cwd(), encoding: "utf8", maxBuffer: 512 * 1024
+      cwd: gitRoot, encoding: "utf8", maxBuffer: 512 * 1024
     });
-    const changedPaths = changedRaw.split("\0").map((s) => s.trim()).filter(Boolean);
+    const changedPaths = changedRaw.split("\0").filter((s) => s.length > 0);
     const safeDiffPaths = [];
     for (const rel of changedPaths) {
-      const abs = path.resolve(process.cwd(), rel);
+      const abs = path.resolve(gitRoot, rel);
       const label = rel.replace(/\\/g, "/");
       if (isProtectedPackSourcePath(abs, callerConvId)) {
         skipped.push({ label, reason: "protected" });
@@ -1619,7 +1653,7 @@ function handlePackCommand(rest) {
     }
     if (safeDiffPaths.length > 0) {
       const diffOut = execFileSync("git", ["-c", "core.safecrlf=false", "diff", ref, "--", ...safeDiffPaths], {
-        cwd: process.cwd(), encoding: "utf8", maxBuffer: PX_MAX_TOTAL_SOURCE_BYTES
+        cwd: gitRoot, encoding: "utf8", maxBuffer: PX_MAX_TOTAL_SOURCE_BYTES
       });
       if (diffOut.trim()) {
         entries.push({ label: `git-diff:${ref}`, content: diffOut });
@@ -1628,19 +1662,19 @@ function handlePackCommand(rest) {
     }
     if (opts.git) {
       const untrackedRaw = execFileSync("git", ["-c", "core.safecrlf=false", "ls-files", "--others", "--exclude-standard", "-z"], {
-        cwd: process.cwd(), encoding: "utf8", maxBuffer: 512 * 1024
+        cwd: gitRoot, encoding: "utf8", maxBuffer: 512 * 1024
       });
-      const untracked = untrackedRaw.split("\0").map((s) => s.trim()).filter(Boolean);
+      const untracked = untrackedRaw.split("\0").filter((s) => s.length > 0);
       const safeUntracked = [];
       for (const rel of untracked) {
-        const abs = path.resolve(process.cwd(), rel);
+        const abs = path.resolve(gitRoot, rel);
         if (isProtectedPackSourcePath(abs, callerConvId)) {
           skipped.push({ label: rel.replace(/\\/g, "/"), reason: "protected" });
           continue;
         }
         safeUntracked.push(rel);
       }
-      const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId });
+      const collected = collectPackFiles(safeUntracked, { includes, excludes, callerConvId, baseDir: gitRoot });
       skipped.push(...collected.skipped);
       for (const f of collected.files) {
         if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
@@ -1663,6 +1697,12 @@ function handlePackCommand(rest) {
     const targets = positional.length > 0 ? positional : ["."];
     const collected = collectPackFiles(targets, { includes: opts.include || [], excludes: opts.exclude || [], callerConvId });
     skipped.push(...collected.skipped);
+    if (collected.omittedByFileCap > 0 || collected.omittedByDepthCap > 0) {
+      const parts = [];
+      if (collected.omittedByFileCap > 0) parts.push(`${collected.omittedByFileCap} eligible file(s) beyond ${MAX_PACK_FILES}-file cap`);
+      if (collected.omittedByDepthCap > 0) parts.push(`${collected.omittedByDepthCap} subdir(s) beyond depth ${MAX_PACK_DEPTH}`);
+      notices.push(`Directory scan truncated (${parts.join("; ")}). Pack narrower subdirectories or pass --include/--exclude to continue.`);
+    }
     for (const f of collected.files) {
       if (totalBytes >= PX_MAX_TOTAL_SOURCE_BYTES) { skipped.push({ label: f.label, reason: "total_byte_cap" }); continue; }
       const opened = openRegularFile(f.absPath, { followSymlinks: true });
@@ -1710,10 +1750,11 @@ function handlePackCommand(rest) {
       factsheetPath: packed.factsheetPath,
       manifestPath: packed.manifestPath,
       manifest: packed.manifest,
+      ...(notices.length ? { notices } : {}),
       factsheet: packed.factsheet.text
     }, null, 2));
   } else {
-    console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "code" }));
+    console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "code", notices }));
   }
 }
 

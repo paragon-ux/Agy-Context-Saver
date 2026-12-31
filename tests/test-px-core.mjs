@@ -359,6 +359,57 @@ try {
   assert.ok(!gitPackRes.factsheet.includes("SKIP_TOKEN"), "--git must honor --exclude globs");
   assert.ok(gitPackRes.manifest.skipped.some((s) => s.reason === "protected"), "--git must record skipped protected path");
 
+  // 14. Round-2 Greptile regressions: existing --out-dir perms preserved, --git from subfolder + trailing-space filenames, directory scan cap notice, and whole-summary maxInlineBytes bound
+  if (process.platform !== "win32") {
+    const sharedOut = path.join(tmpRoot, "shared-out-0755");
+    fs.mkdirSync(sharedOut, { recursive: true, mode: 0o755 });
+    fs.chmodSync(sharedOut, 0o755);
+    const sharedPack = packEntriesToVisual(realEntries, { model: "gemini-4-neon", outBaseDir: sharedOut, prune: false });
+    assert.equal(fs.statSync(sharedOut).mode & 0o777, 0o755, "Existing user --out-dir permissions must be preserved");
+    assert.equal(fs.statSync(sharedPack.outDir).mode & 0o777, 0o700, "Pack-owned child dir must remain 0700");
+
+    // Trailing-space tracked file + --git invoked from repo subfolder (src/)
+    const spacedName = "spaced .js";
+    fs.writeFileSync(path.join(gitTmp, "src", spacedName), "export const SPACED_VAL = 1000;\n");
+    execFileSync("git", [...gitCfg, "add", path.join("src", spacedName)], { cwd: gitTmp });
+    execFileSync("git", [...gitCfg, "commit", "-q", "-m", "add spaced"], { cwd: gitTmp });
+    fs.writeFileSync(path.join(gitTmp, "src", spacedName), "export const SPACED_VAL = 2000;\n" + "// pad\n".repeat(100));
+  }
+  const subGitRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", "--git", "--force", "--out-dir", path.join(tmpRoot, "sub-git-out"), "--json"],
+    { cwd: path.join(gitTmp, "src"), encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(subGitRes.applied, true, "--git must succeed when invoked from a repo subfolder");
+  assert.ok(subGitRes.manifest.entries.some((e) => e.label === "git-diff:HEAD"), "--git from subfolder must include repo diff");
+
+  // Directory scan cap notice + lockfiles/binaries skipped before consuming 256-file budget
+  const bigDir = path.join(tmpRoot, "dir-cap-fixture");
+  fs.mkdirSync(bigDir, { recursive: true });
+  for (let i = 0; i < 10; i++) fs.writeFileSync(path.join(bigDir, `asset-${i}.png`), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  for (let i = 0; i < 262; i++) fs.writeFileSync(path.join(bigDir, `mod-${String(i).padStart(3, "0")}.js`), `export const V_${i} = ${1000 + i};\n`);
+  const capRes = JSON.parse(execFileSync(
+    process.execPath,
+    [cliPath, "pack", bigDir, "--force", "--out-dir", path.join(tmpRoot, "cap-pack-out"), "--json"],
+    { cwd: tmpRoot, encoding: "utf8", env: isoEnv }
+  ));
+  assert.equal(capRes.applied, true);
+  assert.equal(capRes.manifest.entryCount, 256, "Binaries must not starve the 256-file source cap");
+  assert.ok(capRes.manifest.skipped.some((s) => s.reason === "max_file_cap"), "Directory scan cap must be recorded in skipped");
+  assert.ok(Array.isArray(capRes.notices) && capRes.notices.some((n) => /truncated/i.test(n)), "Directory scan cap must emit an actionable notice");
+
+  // Whole-summary maxInlineBytes bound even with 32 pages and 300-char paths
+  const longDir = "/a/very/long/workspace/path/" + "segment-".repeat(36);
+  const fakeHugePack = {
+    ...packed,
+    pagePaths: Array.from({ length: 32 }, (_, i) => `${longDir}page-${String(i + 1).padStart(3, "0")}.png`),
+    factsheetPath: `${longDir}factsheet.txt`,
+    manifestPath: `${longDir}manifest.json`
+  };
+  const boundedSummary = formatVisualPackSummary(fakeHugePack, { maxInlineBytes: 4000, kind: "code" });
+  assert.ok(Buffer.byteLength(boundedSummary, "utf8") <= 4000, `Whole summary must stay <= 4000 B (got ${Buffer.byteLength(boundedSummary, "utf8")} B)`);
+  assert.ok(boundedSummary.includes("full page list in"), "Overflowing page list must direct reader to manifest.json");
+
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
