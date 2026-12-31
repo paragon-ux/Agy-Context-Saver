@@ -19,7 +19,7 @@
       <stop offset="0%" stop-color="var(--bar-native)"/>
       <stop offset="100%" stop-color="var(--bar-native-end)"/>
     </linearGradient>
-    <linearGradient id="vpFlowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+    <linearGradient id="vpFlowGrad" gradientUnits="userSpaceOnUse" x1="376" y1="0" x2="536" y2="0">
       <stop offset="0%" stop-color="var(--accent)"/>
       <stop offset="55%" stop-color="var(--purple)"/>
       <stop offset="100%" stop-color="var(--green)"/>
@@ -27,6 +27,13 @@
     <pattern id="vpDotGrid" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="1" cy="1" r="0.85" fill="var(--grid-dot)"/>
     </pattern>
+
+    <!-- Long smooth paths spanning from file cards -> pack engine -> PNG stack & factsheet -->
+    <path id="vp-rail-in-1" d="M 376 147 C 396 147, 396 212, 412 212"/>
+    <path id="vp-rail-in-2" d="M 376 227 C 394 227, 396 227, 412 227"/>
+    <path id="vp-rail-in-3" d="M 376 279 C 396 279, 396 242, 412 242"/>
+    <path id="vp-rail-out-1" d="M 500 214 C 516 214, 518 176, 536 176"/>
+    <path id="vp-rail-out-2" d="M 500 242 C 516 242, 518 271, 536 271"/>
   </defs>
   <style>
     :root {
@@ -117,45 +124,49 @@
     .kpi-meta { font-size: 10px; fill: var(--muted); }
     .foot { font-size: 9.8px; fill: var(--muted); text-anchor: middle; }
 
-    /* Tasteful, always-legible continuous pipeline animation */
+    /* Clearly visible, purposeful, Frame-0-complete staged animation (8s loop) */
     @keyframes vpRailFlow {
       from { stroke-dashoffset: 32; }
       to { stroke-dashoffset: 0; }
     }
-    @keyframes vpEnginePulse {
-      0%, 100% { stroke-opacity: 0.65; }
-      50% { stroke-opacity: 1; }
+    @keyframes vpPixelWave {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.28; }
     }
-    @keyframes vpDotTravel {
-      0% { opacity: 0.25; }
-      35% { opacity: 1; }
-      70% { opacity: 1; }
-      100% { opacity: 0.25; }
+    @keyframes vpPageLift {
+      0%, 35%, 100% { transform: translateY(0px); }
+      55%, 70% { transform: translateY(-3px); }
     }
-    @keyframes vpCardGlow {
-      0%, 100% { stroke-opacity: 0.7; }
-      50% { stroke-opacity: 1; }
+    @keyframes vpBarSweep {
+      0%, 28% { transform: scaleX(1); }
+      35% { transform: scaleX(0.06); }
+      54%, 100% { transform: scaleX(1); }
     }
-    .rail-anim {
-      stroke-dasharray: 6 10;
-      animation: vpRailFlow 1.8s linear infinite;
+    @keyframes vpFilePulse {
+      0%, 35%, 65%, 100% { stroke: var(--card-border); }
+      46% { stroke: var(--accent); }
     }
-    .rail-anim-slow {
-      stroke-dasharray: 6 10;
-      animation: vpRailFlow 2.1s linear infinite;
+    @keyframes vpChipGlow {
+      0%, 48%, 82%, 100% { stroke: var(--chip-border); }
+      62% { stroke: var(--green); }
     }
-    .engine-box {
-      animation: vpEnginePulse 3.2s ease-in-out infinite;
-    }
-    .pulse-a { animation: vpDotTravel 3.6s ease-in-out infinite; }
-    .pulse-b { animation: vpDotTravel 3.6s ease-in-out 0.9s infinite; }
-    .pulse-c { animation: vpDotTravel 3.6s ease-in-out 1.8s infinite; }
-    .acs-highlight { animation: vpCardGlow 3.6s ease-in-out 1.2s infinite; }
+    .rail-anim { stroke-dasharray: 6 10; animation: vpRailFlow 1.5s linear infinite; }
+    .px-a { animation: vpPixelWave 1.6s ease-in-out 0.0s infinite; }
+    .px-b { animation: vpPixelWave 1.6s ease-in-out 0.35s infinite; }
+    .px-c { animation: vpPixelWave 1.6s ease-in-out 0.7s infinite; }
+    .px-d { animation: vpPixelWave 1.6s ease-in-out 1.05s infinite; }
+    .png-front-anim { animation: vpPageLift 7.5s ease-in-out infinite; }
+    .bar-nat-anim { transform-box: fill-box; transform-origin: left center; animation: vpBarSweep 7.5s ease-in-out infinite; }
+    .bar-acs-anim { transform-box: fill-box; transform-origin: left center; animation: vpBarSweep 7.5s ease-in-out 0.25s infinite; }
+    .file-card-a { animation: vpFilePulse 7.5s ease-in-out 0.0s infinite; }
+    .file-card-b { animation: vpFilePulse 7.5s ease-in-out 0.3s infinite; }
+    .chip-glow { animation: vpChipGlow 7.5s ease-in-out infinite; }
 
     @media (prefers-reduced-motion: reduce) {
-      .rail-anim, .rail-anim-slow, .engine-box, .pulse-a, .pulse-b, .pulse-c, .acs-highlight {
+      .rail-anim, .px-a, .px-b, .px-c, .px-d, .png-front-anim, .bar-nat-anim, .bar-acs-anim, .file-card-a, .file-card-b, .chip-glow {
         animation: none !important;
       }
+      .motion-orb { display: none !important; }
     }
   </style>
 
@@ -192,64 +203,60 @@
     <text class="sec-sub" x="30" y="116">8 raw text files loaded via read_file (full source tokens)</text>
 
     <!-- 2x4 Real Workload 3 File Cards -->
-    <!-- Row 1 -->
     <g transform="translate(30, 128)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-a" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">lib/</text>
       <text class="file-name" x="28" y="30">access-policy.mjs</text>
     </g>
     <g transform="translate(208, 128)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-b" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">lib/</text>
       <text class="file-name" x="28" y="30">backoff.mjs</text>
     </g>
 
-    <!-- Row 2 -->
     <g transform="translate(30, 172)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-a" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">lib/</text>
       <text class="file-name" x="28" y="30">path-guards.mjs</text>
     </g>
     <g transform="translate(208, 172)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-b" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">lib/</text>
       <text class="file-name" x="28" y="30">px-core.mjs</text>
     </g>
 
-    <!-- Row 3 -->
     <g transform="translate(30, 216)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-a" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">scripts/hook/</text>
       <text class="file-name" x="28" y="30">file-guard.mjs</text>
     </g>
     <g transform="translate(208, 216)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-b" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">scripts/hook/</text>
       <text class="file-name" x="28" y="30">task-guard.mjs</text>
     </g>
 
-    <!-- Row 4 -->
     <g transform="translate(30, 260)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-a" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">scripts/hook/</text>
       <text class="file-name" x="28" y="30">common.mjs</text>
     </g>
     <g transform="translate(208, 260)">
-      <rect width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+      <rect class="file-card-b" width="168" height="38" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
       <path d="M11 10 h7 l4 4 v14 h-11 z" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M18 10 v4 h4" fill="none" stroke="var(--muted)" stroke-width="1.1"/>
       <text class="file-dir" x="28" y="17">scripts/</text>
@@ -261,56 +268,11 @@
     <text class="meter-lbl" x="42" y="328">8-file workload median (N=3)</text>
     <text class="meter-lbl" x="364" y="328" text-anchor="end">100% baseline</text>
     <rect x="42" y="336" width="322" height="10" rx="5" fill="var(--bar-track)"/>
-    <rect x="42" y="336" width="322" height="10" rx="5" fill="url(#vpNativeBarGrad)"/>
+    <rect class="bar-nat-anim" x="42" y="336" width="322" height="10" rx="5" fill="url(#vpNativeBarGrad)"/>
     <text class="meter-num" x="42" y="366">100,027</text>
     <text class="meter-unit" x="103" y="366">fresh input</text>
     <text class="meter-num" x="205" y="366">100,026</text>
     <text class="meter-unit" x="266" y="366">peak context</text>
-  </g>
-
-  <!-- CENTER TRANSFORMATION PIPELINE -->
-  <g id="vp-bridge">
-    <!-- Input static rails -->
-    <path d="M 390 166 C 401 166, 401 215, 412 215" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
-    <path d="M 390 227 C 401 227, 401 227, 412 227" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
-    <path d="M 390 288 C 401 288, 401 239, 412 239" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
-
-    <!-- Input animated flow overlay -->
-    <path class="rail-anim" d="M 390 166 C 401 166, 401 215, 412 215" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2" stroke-linecap="round"/>
-    <path class="rail-anim-slow" d="M 390 227 C 401 227, 401 227, 412 227" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2" stroke-linecap="round"/>
-    <path class="rail-anim" d="M 390 288 C 401 288, 401 239, 412 239" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Output static rails -->
-    <path d="M 500 215 C 510 215, 511 180, 522 180" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
-    <path d="M 500 241 C 510 241, 511 272, 522 272" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
-
-    <!-- Output animated flow overlay -->
-    <path class="rail-anim" d="M 500 215 C 510 215, 511 180, 522 180" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
-    <path class="rail-anim-slow" d="M 500 241 C 510 241, 511 272, 522 272" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
-
-    <!-- Terminal flow indicators -->
-    <circle class="pulse-a" cx="390" cy="227" r="3" fill="var(--accent)"/>
-    <circle class="pulse-b" cx="522" cy="180" r="3.5" fill="var(--purple)"/>
-    <circle class="pulse-c" cx="522" cy="272" r="3.5" fill="var(--green)"/>
-
-    <!-- Renderer Pill -->
-    <rect class="engine-box" x="412" y="176" width="88" height="104" rx="10" fill="var(--card)" stroke="var(--purple)" stroke-width="1.5"/>
-    <!-- 3x3 pixel-grid glyph icon -->
-    <g transform="translate(445, 188)">
-      <rect x="0" y="0" width="5" height="5" rx="1" fill="var(--accent)"/>
-      <rect x="8" y="0" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect x="16" y="0" width="5" height="5" rx="1" fill="var(--accent)"/>
-      <rect x="0" y="8" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect x="8" y="8" width="5" height="5" rx="1" fill="var(--green)"/>
-      <rect x="16" y="8" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect x="0" y="16" width="5" height="5" rx="1" fill="var(--accent)"/>
-      <rect x="8" y="16" width="5" height="5" rx="1" fill="var(--purple)"/>
-      <rect x="16" y="16" width="5" height="5" rx="1" fill="var(--green)"/>
-    </g>
-    <text class="mono" x="456" y="226" font-size="9.5" font-weight="700" text-anchor="middle" style="fill:var(--purple)">agy-context</text>
-    <text class="mono" x="456" y="240" font-size="11" font-weight="700" text-anchor="middle">pack</text>
-    <text x="456" y="256" font-size="9" text-anchor="middle" style="fill:var(--muted)">Spleen 5x8</text>
-    <text x="456" y="269" font-size="9" text-anchor="middle" style="fill:var(--muted)">Node zlib</text>
   </g>
 
   <!-- RIGHT PANEL: CORE ACS VISUAL PACK -->
@@ -323,57 +285,56 @@
     <g id="vp-png-stack">
       <rect x="550" y="140" width="222" height="90" rx="6" fill="var(--page-back)" stroke="var(--card-border)" stroke-width="1"/>
       <rect x="543" y="135" width="222" height="90" rx="6" fill="var(--page-mid)" stroke="var(--card-border)" stroke-width="1"/>
-      <rect class="acs-highlight" x="536" y="130" width="222" height="90" rx="6" fill="var(--card)" stroke="var(--purple)" stroke-width="1.35"/>
+      <g class="png-front-anim">
+        <rect x="536" y="130" width="222" height="90" rx="6" fill="var(--card)" stroke="var(--purple)" stroke-width="1.4"/>
+        <!-- Mini PNG chrome bar -->
+        <rect x="537" y="131" width="220" height="16" rx="5" fill="var(--panel-native)"/>
+        <text class="mono" x="545" y="142" font-size="8.2" font-weight="600" style="fill:var(--muted)">page-001.png &#183; 1568x720 &#183; L1-L5554</text>
 
-      <!-- Mini PNG chrome bar -->
-      <rect x="537" y="131" width="220" height="16" rx="5" fill="var(--panel-native)"/>
-      <text class="mono" x="545" y="142" font-size="8.2" font-weight="600" style="fill:var(--muted)">page-001.png &#183; 1568x720 &#183; L1-L5554</text>
+        <!-- Micro-pixel line-numbered source bars inside PNG page (2 columns) -->
+        <g opacity="0.84">
+          <rect x="545" y="153" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="561" y="153" width="66" height="2.4" rx="1" fill="var(--purple)"/>
+          <rect x="545" y="159" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="561" y="159" width="78" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="545" y="165" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="566" y="165" width="58" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="545" y="171" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="566" y="171" width="72" height="2.4" rx="1" fill="var(--accent)"/>
+          <rect x="545" y="177" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="561" y="177" width="64" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="545" y="183" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="561" y="183" width="80" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="545" y="189" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="566" y="189" width="50" height="2.4" rx="1" fill="var(--green)"/>
+          <rect x="545" y="195" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="561" y="195" width="74" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="545" y="201" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="566" y="201" width="62" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="545" y="207" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="561" y="207" width="68" height="2.4" rx="1" fill="var(--code-ink)"/>
 
-      <!-- Micro-pixel line-numbered source bars inside PNG page (2 columns) -->
-      <g opacity="0.82">
-        <!-- Left column -->
-        <rect x="545" y="153" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="561" y="153" width="66" height="2.4" rx="1" fill="var(--purple)"/>
-        <rect x="545" y="159" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="561" y="159" width="78" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="545" y="165" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="566" y="165" width="58" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="545" y="171" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="566" y="171" width="72" height="2.4" rx="1" fill="var(--accent)"/>
-        <rect x="545" y="177" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="561" y="177" width="64" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="545" y="183" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="561" y="183" width="80" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="545" y="189" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="566" y="189" width="50" height="2.4" rx="1" fill="var(--green)"/>
-        <rect x="545" y="195" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="561" y="195" width="74" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="545" y="201" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="566" y="201" width="62" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="545" y="207" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="561" y="207" width="68" height="2.4" rx="1" fill="var(--code-ink)"/>
-
-        <!-- Right column -->
-        <rect x="654" y="153" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="670" y="153" width="74" height="2.4" rx="1" fill="var(--accent)"/>
-        <rect x="654" y="159" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="670" y="159" width="68" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="654" y="165" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="675" y="165" width="70" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="654" y="171" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="670" y="171" width="56" height="2.4" rx="1" fill="var(--purple)"/>
-        <rect x="654" y="177" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="675" y="177" width="66" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="654" y="183" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="670" y="183" width="78" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="654" y="189" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="675" y="189" width="60" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="654" y="195" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="670" y="195" width="72" height="2.4" rx="1" fill="var(--green)"/>
-        <rect x="654" y="201" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="670" y="201" width="64" height="2.4" rx="1" fill="var(--code-ink)"/>
-        <rect x="654" y="207" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
-        <rect x="675" y="207" width="54" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="654" y="153" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="670" y="153" width="74" height="2.4" rx="1" fill="var(--accent)"/>
+          <rect x="654" y="159" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="670" y="159" width="68" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="654" y="165" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="675" y="165" width="70" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="654" y="171" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="670" y="171" width="56" height="2.4" rx="1" fill="var(--purple)"/>
+          <rect x="654" y="177" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="675" y="177" width="66" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="654" y="183" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="670" y="183" width="78" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="654" y="189" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="675" y="189" width="60" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="654" y="195" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="670" y="195" width="72" height="2.4" rx="1" fill="var(--green)"/>
+          <rect x="654" y="201" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="670" y="201" width="64" height="2.4" rx="1" fill="var(--code-ink)"/>
+          <rect x="654" y="207" width="12" height="2.4" rx="1" fill="var(--code-gutter)"/>
+          <rect x="675" y="207" width="54" height="2.4" rx="1" fill="var(--code-ink)"/>
+        </g>
       </g>
 
       <!-- Page Stack Callout -->
@@ -391,17 +352,16 @@
       <text class="mono" x="546" y="257" font-size="10" font-weight="700" style="fill:var(--accent)">factsheet.txt</text>
       <text x="632" y="257" font-size="9.5" style="fill:var(--muted)">5.0 KB verbatim &#183; exact literals bound inline</text>
 
-      <!-- Tag chips -->
-      <rect x="546" y="264" width="76" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.8"/>
+      <rect class="chip-glow" x="546" y="264" width="76" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.9"/>
       <text class="chip-txt" x="584" y="275">[REGEXES] 22</text>
 
-      <rect x="628" y="264" width="90" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.8"/>
+      <rect class="chip-glow" x="628" y="264" width="90" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.9"/>
       <text class="chip-txt" x="673" y="275">[CONSTANTS] 44</text>
 
-      <rect x="724" y="264" width="96" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.8"/>
+      <rect class="chip-glow" x="724" y="264" width="96" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.9"/>
       <text class="chip-txt" x="772" y="275">[LOOP_BOUNDS] 32</text>
 
-      <rect x="826" y="264" width="56" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.8"/>
+      <rect class="chip-glow" x="826" y="264" width="56" height="16" rx="4" fill="var(--chip-bg)" stroke="var(--chip-border)" stroke-width="0.9"/>
       <text class="chip-txt" x="854" y="275">[UNICODE]</text>
 
       <text class="mono" x="546" y="293" font-size="8.4" style="fill:var(--muted)">REMOTE_CI_BUCKET_TTL_MS = 15 * 60 * 1000  |  n = 1; n &lt;= 10000</text>
@@ -411,20 +371,72 @@
     <rect x="536" y="310" width="354" height="68" rx="7" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.2"/>
     <text class="meter-lbl" x="548" y="328">8-file workload median (N=3)</text>
     <text x="878" y="328" font-size="10.5" font-weight="700" text-anchor="end" style="fill:var(--green)">-64.1% peak context</text>
-    <!-- Ghosted 100% baseline track + proportional 35.9% fill -->
     <rect x="548" y="336" width="330" height="10" rx="5" fill="var(--bar-track)" stroke="var(--card-border)" stroke-width="0.6" stroke-dasharray="3 2"/>
-    <rect x="548" y="336" width="119" height="10" rx="5" fill="url(#vpAcsBarGrad)"/>
+    <rect class="bar-acs-anim" x="548" y="336" width="119" height="10" rx="5" fill="url(#vpAcsBarGrad)"/>
     <text class="meter-num" x="548" y="366" style="fill:var(--green)">38,486</text>
     <text class="meter-unit" x="601" y="366">fresh input (-61.5%)</text>
     <text class="meter-num" x="730" y="366" style="fill:var(--green)">35,939</text>
     <text class="meter-unit" x="783" y="366">peak (-64.1%)</text>
   </g>
 
+  <!-- CENTER TRANSFORMATION PIPELINE (drawn above panels so traveling orbs glide cleanly across boundaries) -->
+  <g id="vp-bridge">
+    <!-- Base rails -->
+    <use href="#vp-rail-in-1" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
+    <use href="#vp-rail-in-2" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
+    <use href="#vp-rail-in-3" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
+    <use href="#vp-rail-out-1" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
+    <use href="#vp-rail-out-2" fill="none" stroke="var(--rail-base)" stroke-width="2"/>
+
+    <!-- Animated flow overlays -->
+    <use href="#vp-rail-in-1" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
+    <use href="#vp-rail-in-2" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
+    <use href="#vp-rail-in-3" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.2" stroke-linecap="round"/>
+    <use href="#vp-rail-out-1" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.4" stroke-linecap="round"/>
+    <use href="#vp-rail-out-2" class="rail-anim" fill="none" stroke="url(#vpFlowGrad)" stroke-width="2.4" stroke-linecap="round"/>
+
+    <!-- Traveling SMIL Signal Orbs -->
+    <g class="motion-orb">
+      <circle r="7.5" fill="var(--accent)" opacity="0.26"><animateMotion dur="2.1s" begin="0.0s" repeatCount="indefinite"><mpath href="#vp-rail-in-1"/></animateMotion></circle>
+      <circle r="3.6" fill="var(--accent)"><animateMotion dur="2.1s" begin="0.0s" repeatCount="indefinite"><mpath href="#vp-rail-in-1"/></animateMotion></circle>
+
+      <circle r="7.5" fill="var(--accent)" opacity="0.26"><animateMotion dur="2.1s" begin="0.7s" repeatCount="indefinite"><mpath href="#vp-rail-in-2"/></animateMotion></circle>
+      <circle r="3.6" fill="var(--accent)"><animateMotion dur="2.1s" begin="0.7s" repeatCount="indefinite"><mpath href="#vp-rail-in-2"/></animateMotion></circle>
+
+      <circle r="7.5" fill="var(--accent)" opacity="0.26"><animateMotion dur="2.1s" begin="1.4s" repeatCount="indefinite"><mpath href="#vp-rail-in-3"/></animateMotion></circle>
+      <circle r="3.6" fill="var(--accent)"><animateMotion dur="2.1s" begin="1.4s" repeatCount="indefinite"><mpath href="#vp-rail-in-3"/></animateMotion></circle>
+
+      <circle r="8" fill="var(--purple)" opacity="0.28"><animateMotion dur="2.0s" begin="0.3s" repeatCount="indefinite"><mpath href="#vp-rail-out-1"/></animateMotion></circle>
+      <circle r="3.8" fill="var(--purple)"><animateMotion dur="2.0s" begin="0.3s" repeatCount="indefinite"><mpath href="#vp-rail-out-1"/></animateMotion></circle>
+
+      <circle r="8" fill="var(--green)" opacity="0.28"><animateMotion dur="2.0s" begin="1.2s" repeatCount="indefinite"><mpath href="#vp-rail-out-2"/></animateMotion></circle>
+      <circle r="3.8" fill="var(--green)"><animateMotion dur="2.0s" begin="1.2s" repeatCount="indefinite"><mpath href="#vp-rail-out-2"/></animateMotion></circle>
+    </g>
+
+    <!-- Renderer Pill -->
+    <rect x="412" y="176" width="88" height="104" rx="10" fill="var(--card)" stroke="var(--purple)" stroke-width="1.6"/>
+    <!-- Animated 3x3 pixel-grid glyph icon -->
+    <g transform="translate(445, 188)">
+      <rect class="px-a" x="0" y="0" width="5" height="5" rx="1" fill="var(--accent)"/>
+      <rect class="px-b" x="8" y="0" width="5" height="5" rx="1" fill="var(--purple)"/>
+      <rect class="px-c" x="16" y="0" width="5" height="5" rx="1" fill="var(--accent)"/>
+      <rect class="px-b" x="0" y="8" width="5" height="5" rx="1" fill="var(--purple)"/>
+      <rect class="px-d" x="8" y="8" width="5" height="5" rx="1" fill="var(--green)"/>
+      <rect class="px-a" x="16" y="8" width="5" height="5" rx="1" fill="var(--purple)"/>
+      <rect class="px-c" x="0" y="16" width="5" height="5" rx="1" fill="var(--accent)"/>
+      <rect class="px-a" x="8" y="16" width="5" height="5" rx="1" fill="var(--purple)"/>
+      <rect class="px-d" x="16" y="16" width="5" height="5" rx="1" fill="var(--green)"/>
+    </g>
+    <text class="mono" x="456" y="226" font-size="9.5" font-weight="700" text-anchor="middle" style="fill:var(--purple)">agy-context</text>
+    <text class="mono" x="456" y="240" font-size="11" font-weight="700" text-anchor="middle">pack</text>
+    <text x="456" y="256" font-size="9" text-anchor="middle" style="fill:var(--muted)">Spleen 5x8</text>
+    <text x="456" y="269" font-size="9" text-anchor="middle" style="fill:var(--muted)">Node zlib</text>
+  </g>
+
   <!-- BOTTOM KPI STRIP: POOLED N=3 BENCHMARK ACROSS ALL 3 WORKLOADS -->
   <g id="vp-kpis">
     <text class="eyebrow" x="18" y="416">POOLED N=3 BENCHMARK ACROSS ALL 3 WORKLOADS (9 ACS VS. 9 PLUGIN-ISOLATED NATIVE &#183; 162 TO 265 KB &#183; 18 RUNS)</text>
 
-    <!-- KPI 1: Fresh Input -->
     <g transform="translate(16, 426)">
       <rect width="213" height="102" rx="8" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
       <text class="kpi-lbl" x="14" y="21">Fresh input tokens</text>
@@ -433,7 +445,6 @@
       <text class="kpi-meta" x="14" y="91">2.08x fewer &#183; 9/9 wins</text>
     </g>
 
-    <!-- KPI 2: Peak Context -->
     <g transform="translate(241, 426)">
       <rect width="213" height="102" rx="8" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
       <text class="kpi-lbl" x="14" y="21">Avg peak context</text>
@@ -442,7 +453,6 @@
       <text class="kpi-meta" x="14" y="91">2.14x smaller &#183; 9/9 wins</text>
     </g>
 
-    <!-- KPI 3: Est Net Billable + Combined -->
     <g transform="translate(466, 426)">
       <rect width="213" height="102" rx="8" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
       <text class="kpi-lbl" x="14" y="21">Est. net billable (1:0.1:5)</text>
@@ -451,7 +461,6 @@
       <text class="kpi-meta" x="14" y="91">-29.0% in+cache &#183; 9/9 wins</text>
     </g>
 
-    <!-- KPI 4: Automated Rubric -->
     <g transform="translate(691, 426)">
       <rect width="213" height="102" rx="8" fill="var(--card)" stroke="var(--audit-border)" stroke-width="1.2"/>
       <text class="kpi-lbl" x="14" y="21">Automated rubric</text>
