@@ -14,10 +14,15 @@ const REQUIRED = [
   "install.ps1",
   "assets/architecture-overview.svg",
   "assets/logo.svg",
+  "assets/PXPIPE_LICENSE.txt",
+  "assets/SPLEEN_LICENSE.txt",
+  "assets/UNIFONT_LICENSE.txt",
+  "assets/spleen-5x8-gray.bin.gz",
   "bin/agy-context.mjs",
   "lib/access-policy.mjs",
   "lib/backoff.mjs",
   "lib/path-guards.mjs",
+  "lib/px-core.mjs",
   "lib/transcript-core.mjs",
   "scripts/execution-guard-hook.mjs",
   "scripts/hook/common.mjs",
@@ -40,6 +45,7 @@ const REQUIRED = [
   "skills/context-governance/references/transcript-export.md",
   "skills/context-governance/references/transcript-query.md",
   "skills/context-governance/references/transcript-read-step.md",
+  "skills/context-governance/references/visual-pack.md",
   "docs/architecture.md",
   "docs/context-savings.md",
   "docs/core-acs/index.md",
@@ -99,6 +105,9 @@ function validate(packages) {
       lower === "docs/reviews" ||
       lower.startsWith("docs/reviews/") ||
       lower === "docs/assets/social-preview.png" ||
+      lower === "docs/assets/visual-pack-benchmark.svg" ||
+      lower === "docs/assets/visual-pack-example.png" ||
+      lower === "scripts/build-px-atlas.mjs" ||
       lower === "scripts/release-preflight.mjs"
     );
   };
@@ -135,6 +144,9 @@ function selfTest() {
     "docs/reviews",
     "docs/reviews/audit.md",
     "docs/assets/social-preview.png",
+    "docs/assets/visual-pack-benchmark.svg",
+    "docs/assets/visual-pack-example.png",
+    "scripts/build-px-atlas.mjs",
     "scripts/release-preflight.mjs",
     "docs/package.tgz",
     "scripts/debug.log",

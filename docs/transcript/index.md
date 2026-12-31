@@ -1,6 +1,6 @@
 # ACS-Transcript
 
-ACS-Transcript (`agy-context transcript`) is a high-speed local transcript engine for Google Antigravity logs, unifying log tracing, cross-surface discovery, token and compaction telemetry, post-compaction recall, cohort auditing, and Markdown exports that stay out of model context. It lives behind a dedicated module boundary (`lib/transcript-core.mjs`) separate from Core ACS's hook code so its `6` core query and export commands stay portable and zero-dependency. Six of the `10` bundled local `context-governance` reference pages cover ACS-Transcript workflows so the agent loads only the specific reference it needs on demand.
+ACS-Transcript (`agy-context transcript`) is a high-speed local transcript engine for Google Antigravity logs, unifying log tracing, cross-surface discovery, token and compaction telemetry, post-compaction recall, cohort auditing, and Markdown exports that stay out of model context. It lives behind a dedicated module boundary (`lib/transcript-core.mjs`) separate from Core ACS's hook code so its `6` core query and export commands stay portable and zero-dependency. Six of the `11` bundled local `context-governance` reference pages cover ACS-Transcript workflows so the agent loads only the specific reference it needs on demand.
 
 ![Native Antigravity logs vs. agy-context Transcript CLI](../assets/transcript-cli-vs-native.svg)
 
@@ -30,7 +30,7 @@ Outside chat in any terminal (Node.js 22+):
 | `query` | Chat & terminal | Searches conversation text and tool calls across compact and full logs, returning matching `[L#]` line numbers, preceding tool pointers, and compaction labels. |
 | `step` | Chat & terminal | Pulls full pre-compaction commands, individual tool calls (`494#7`), outputs, or targeted line slices (`--line-start` / `--line-end`). |
 | `analyze` | In-session only | Runs bounded local `jq` filters (requires trusted system `jq` `1.7` or `1.8`) for cross-step counts and joins; auto-clamps top-level JSON arrays at `9.2 KB` up to a `64 KiB` raw `jq` stdout fail-closed ceiling, while non-arrays and arrays whose first item exceeds `9.2 KB` fail closed. |
-| `export` | Chat & terminal | Writes readable Markdown snapshots (`--user-export`, with `logs/chunks/` fallback on explicit IDs or `--parent`) or sanitized summary indexes (`--sanitized`). |
+| `export` | Chat & terminal | Writes readable Markdown snapshots (`--user-export`, with `logs/chunks/` fallback on explicit IDs or `--parent`), sanitized summary indexes (`--sanitized`), or visual PNG timeline indexes (`--visual [--pre-compaction]`). |
 | `access` | Live governance | Sets child transcript visibility (`open`, `allowlist`, `self-only`, or `deny`) for subagents and `/swarm` workers. |
 
 ## Export a conversation

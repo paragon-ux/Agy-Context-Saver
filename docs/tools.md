@@ -3,7 +3,7 @@
 `Agy-Context-Saver` ships two CLI and runtime surfaces through `bin/agy-context.mjs` (installed to `~/.gemini/antigravity/bin/agy-context`):
 
 - **ACS-Transcript (`agy-context transcript`, Sections 1 to 7):** Local transcript discovery, health checks, search, line-bounded step extraction, bounded `jq` analysis, Markdown exports, and optional parent-to-child access policies. For benchmarks and workflow guidance against native Antigravity JSONL logs, see [ACS-Transcript vs. Native Antigravity](transcript-cli.md).
-- **Core ACS (`agy-context` + `PreToolUse` hook + RTK `>= 1.1.0`, Workspace File Bounds below and Section 8):** The single global `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`), and lifecycle commands (`status`, `setup`, `uninstall`, `restore-backups`).
+- **Core ACS (`agy-context` + `PreToolUse` hook + RTK `>= 1.1.0`, Workspace File Bounds below and Section 8):** The single global `PreToolUse` hook (`scripts/execution-guard-hook.mjs` routing dynamically to `scripts/hook/{file,shell,task}-guard.mjs`), Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`), Visual Context Pack (`agy-context pack` and `read_many_files` auto-pack; `AGY_PX_MODE=auto|manual|off`), and lifecycle commands (`status`, `setup`, `uninstall`, `restore-backups`).
 
 ![Agy-Context-Saver and RTK execution topology](assets/architecture-overview.svg)
 
@@ -16,7 +16,7 @@ Native `grep_search`, `find_by_name`, and `list_dir` run directly on workspace p
 | Target | Enforced Guardrail |
 | :--- | :--- |
 | **Workspace files (`<= 800L` & `<= 45 KiB`) & media** | Files `<= 800` lines and `<= 45 KiB`, safe multimodal media (`.png`, `.jpg`, `.webp`, `.pdf`, audio/video), and Antigravity special files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, customization rules/skills, Antigravity MCP files, permitted brain artifacts, own non-symlink `.system_generated/swarm/plan.json`, `swarm_view/`, `.gemini/config/`) need no line bounds. |
-| **Large workspace files (`> 800L` or `> 45 KiB`)** | Omitted bounds are denied; pass explicit `StartLine` and/or `EndLine` (`<= 800` lines, EOF-clamped via `1 MiB` newline scan, single-bound supported) to `read_file` / `view_file` (batch parallel `<= 800L` slices in one turn when full coverage is needed). `read_many_files` is denied. Ordinary files require line bounds when using `ByteOffset`. |
+| **Large workspace files (`> 800L` or `> 45 KiB`) & bulk reads** | Omitted bounds are denied; pass explicit `StartLine` and/or `EndLine` (`<= 800` lines, EOF-clamped via `1 MiB` newline scan, single-bound supported) to `read_file` / `view_file` (batch parallel `<= 800L` slices in one turn when full coverage is needed). For bulk multi-file comprehension (`>= 64 KiB` spontaneous / `read_many_files` auto-pack; `>= 24 KiB` explicit CLI floor), use `agy-context pack [paths...]` (control via `AGY_PX_MODE=auto|manual|off`), then load the emitted PNGs via `read_file` (`MediaResolution: "high"`); always read edited files as verbatim text before `edit_file`. Ordinary files require line bounds when using `ByteOffset`. |
 | **Spillovers & completed task logs** | Own non-symlink `.system_generated/steps/<step>/output.txt` spillovers and `COMPLETED` `tasks/<taskId>.log` files allow single-shot `read_file` with omitted bounds when `<= 800` lines and `<= 45 KiB` (no `ByteOffset`), bounded `read_file` slices spanning at most 800 lines on larger files, or single unchained `rtk read <path>` (`cat` and single unquoted forward-slash `head -n <N>` / `tail -n <N>` auto-rewrite via `rtk`; `--head-lines 800` / `--tail-lines 800` required above `45 KiB`; `RUNNING` task logs are always denied). Without RTK, use `read_file` or a single bounded `head -n 800` or `tail -n 800` command. |
 
 ---
@@ -212,25 +212,27 @@ agy-context transcript list --parent 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --line
 ## 6. `agy-context transcript export`
 
 - **Alias:** `dump`
-- **Usage:** `agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] (--sanitized [index options] | --user-export [dir] [--level 1|2|3] [--include-thinking] [--redact] [--redact-paths]) [--start N] [--end N] [--limit N] [--file <path>] [--json]`
+- **Usage:** `agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] (--sanitized [index options] | --visual [--pre-compaction] [--model <id>] [--max-pages <N>] [--out-dir <dir>] [--force] | --user-export [dir] [--level 1|2|3] [--include-thinking] [--redact] [--redact-paths]) [--start N] [--end N] [--limit N] [--file <path>] [--json]`
 
-Supports two mutually exclusive export modes:
+Supports three mutually exclusive export modes:
 
 - **Sanitized index (`--sanitized`):** Generates a transcript-isolated sanitized Markdown (or `--json`) summary index of executed steps and compact tool calls, omitting raw `.system_generated/` JSONL lines, `thinking` blocks, and large file bodies while redacting embedded media/base64 payloads and token strings. Inline stdout exports (including inline `--max-chars` and direct TTY `--full`) obey the `9,200`-byte inline ceiling, while piped `--full` or `--out` raises the ceiling to the `524,288`-byte (`512 KB`) deep tier (`--max-chars` sets any custom ceiling up to `9,200` bytes inline or `524,288` bytes with `--out` or piped `--full`, sizing Markdown and JSON independently in UTF-8 bytes and failing nonzero without overwriting existing files if metadata cannot fit).
+- **Visual timeline index (`--visual`):** Renders up to `500` sanitized steps (`>= 12 KiB` default floor; `--pre-compaction` slices up to the latest `CHECKPOINT` before applying `--limit`) into `<= 1568x728` PNG pages (`page-NNN.png`) plus `factsheet.txt` and `manifest.json` under own `<brainDir>/<convId>/scratch/px/` (or `~/.gemini/cache/agy-context-px/` in standalone terminals; custom `--out-dir` stays confined to own `scratch/` under `self-only`). Inside `PreToolUse`, `AGY_PX_MODE=manual` prompts for confirmation (`force_ask`) and `AGY_PX_MODE=off` denies without `--force` bypass. Mutually exclusive with `--sanitized`, `--user-export`, `--out`, `--full`, and `--max-chars`.
 - **User-only readable export (`--user-export [dir]`):** Streams unclamped, human-readable Markdown into indexed owner-only `0600` files (`<convId>.md`, `<convId>-2.md`, `<convId>-3.md`, published atomically via `linkSync` so earlier snapshots are never overwritten; non-hard-link filesystems such as WSL `/mnt/c` DrvFS, FAT32/exFAT, and SMB fail cleanly without falling back to an overwriting rename) from `transcript_full.jsonl` (falling back to `transcript.jsonl` with a compact-source header warning, or contained multi-chunk `logs/chunks/` files when primary files are absent). Each export writes bolded header metadata with the full `Source Log` and resolved `Workspace` paths, preserves source blank lines and indentation without ragged trailing newlines, strips host timestamp headers before fencing tool outputs, places `**Error:**` outside code fences, and reports already-written files if a multi-session export fails mid-batch. Use `--level 1|2|3` (default `2`) to select detail: Level `1` (`Conversation`) keeps dialogue and strips `USER_INPUT` XML wrappers outside fenced code blocks; Level `2` (`Context`, default) adds `SYSTEM_MESSAGE` (with host preamble and outer XML tags stripped), `CHECKPOINT` (badged `[auto-compact]` or `[manual /compact]`), error steps, and compact `Tool Activity` (`name` plus scrubbed `toolSummary` or safe allowlisted metadata hints such as file basename, `focus`, `Role`, `TypeName`, or `Action`); Level `3` (`Full`) retains all step types (including unknown future step types and badged `CHECKPOINT` headers), raw XML wrappers, structured fenced JSON tool call blocks (`**Tool:**` + dynamic JSON fence), and fenced tool outputs. Pass `--include-thinking` to include model thinking blocks, `--redact` for best-effort secret redaction (otherwise ACS prints a stderr warning when potential credentials appear), and `--redact-paths` to replace workspace and home paths with `<workspace>` and `<home>` in both the header and body. Inside Antigravity chat, `PreToolUse` validates flags, ranges, targets, and destinations before prompting via `force_ask` for verified top-level user sessions, binds effective options in the single-use grant via `requestDigest`, locks exports to `<profileHome>/.gemini/transcripts` (auto-created with mode `0700` strictly after grant approval and source validation, rejecting world-writable directories), hard-denies all child, subagent, swarm, and unverified sessions, hard-denies direct agent mutations against `<profileHome>/.gemini/transcripts`, and blocks restricted children from reading it. Standalone terminal runs auto-initialize bare or explicit `~/.gemini/transcripts` when absent and require any other custom directory to already exist. Path rules for `--user-export`: exact leading `~/` expands via `getProfileHomeDir()`, while bare `~`, `~user/`, and unexpanded environment variables stay rejected; Windows local paths and same-distro WSL loopback UNC paths (`\\wsl.localhost\<distro>\...`, `\\wsl$\<distro>\...`) work while remote UNC paths, `~/.ssh`/`~/.gnupg`/`~/.aws`/`~/.kube`, filesystem roots, and protected Antigravity directories stay blocked.
 
 | Flag / Argument | Value | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `[<id>]` / `--id` | `<uuid[,uuid...]>` | Active / auto | One or more conversation UUIDs (positional, comma-separated, or repeatable `--id`). |
 | `--parent` | `<uuid \| current>` | `(none)` | Export all child sessions belonging to `<uuid>`. |
-| `--sanitized` | `(none)` | Required for index | Explicit sanitization opt-in for agent-safe summary exports. Mutually exclusive with `--user-export`. |
+| `--sanitized` | `(none)` | Required for index | Explicit sanitization opt-in for agent-safe summary exports. Mutually exclusive with `--user-export` and `--visual`. |
+| `--visual` | `(none)` | `false` | Render a sanitized visual PNG timeline index (`page-NNN.png` + `factsheet.txt` + `manifest.json`, `<= 1568x728`, `>= 12 KiB` default floor) for multi-step session navigation. Supports `--pre-compaction` (slice up to the latest `CHECKPOINT` before applying `--limit`), `--model <id>` (auto-injected by `PreToolUse` in chat), `--max-pages <N>` (default `16`, max `32`), `--out-dir <dir>` (default own `<brainDir>/<convId>/scratch/px/` or `~/.gemini/cache/agy-context-px/`, restricted to own `scratch/` under `self-only`), and `--force` (bypass `12 KiB` floor, `35%` profitability gate, unsupported-model gate, or terminal `AGY_PX_MODE=off`). Mutually exclusive with `--sanitized` and `--user-export`. |
 | `--user-export` | `[dir]` | `~/.gemini/transcripts` | User-only readable Markdown export writing non-overwriting indexed `<convId>[-N].md` files (in chat, locked to `<profileHome>/.gemini/transcripts`, auto-created `0700` on first approved export; standalone custom dirs must already exist). Mutually exclusive with `--sanitized`, `--out`/`--output`, `--full`, and `--max-chars`. |
 | `--level` | `<1\|2\|3>` | `2` (`Context`) | Detail level for `--user-export` only (rejected on `--sanitized` and other subcommands): `1`=`Conversation`, `2`=`Context` (default), `3`=`Full`. Exact string `"1"`, `"2"`, or `"3"` only. |
 | `--include-thinking` | `(none)` | `false` | Include model `thinking` blocks in `--user-export` Markdown files across all detail levels (rejected on `--sanitized`). |
 | `--redact` | `(none)` | `false` | Best-effort redaction of detected tokens, keys, PEM private keys, JWTs, and credential assignments in `--user-export` output (rejected on `--sanitized`). When omitted, ACS prints a stderr warning if potential secrets appear. |
 | `--redact-paths` | `(none)` | `false` | Replace detected workspace and home directory paths with `<workspace>` and `<home>` across the `--user-export` header and body (rejected on `--sanitized`). |
 | `--start` / `--end` | `<N>` | `(none)` | Inclusive `step_index` range filter. |
-| `--limit` | `<N>` | `150` (max `500`) / unlimited | Maximum retained steps per exported session (`150` default / `500` max with `--sanitized`; unlimited with `--user-export`, counted after level filtering). |
+| `--limit` | `<N>` | `150` (`500` `--visual`) / unlimited | Maximum retained steps per exported session (`150` default / `500` max with `--sanitized`; `500` default with `--visual`; unlimited with `--user-export`, counted after level filtering). |
 | `--full` | `(none)` | `false` | Opt into the deep `524,288`-byte (`512 KB`) rendering tier when piped or paired with `--out` (direct TTY stdout caps at `9,200` bytes; sanitized mode only). |
 | `--max-chars` | `<N>` | `(tier default)` | Override the serialized UTF-8 byte ceiling (capped at `9,200` bytes inline; up to `524,288` bytes with `--out` or piped `--full`) in sanitized mode only. With `--out`, applies to the written artifact. |
 | `--out` / `--output` | `<path>` | `(stdout)` | Safely write a sanitized index to a literal `.md`, `.json`, or `.txt` path (no `~/` expansion; for example `./transcript-index.md`, up to `524,288` bytes), rejecting `..`, symlinks, UNC paths, and protected state/config paths. Add `scratch/` to `.gitignore` or `.git/info/exclude` if you store exports there. |
@@ -239,6 +241,10 @@ Supports two mutually exclusive export modes:
 ```bash
 # Agent-safe sanitized summary index
 agy-context transcript export --parent 68cbb7bc-ce63-4be7-accb-b0e3d37f8ecc --sanitized --out ./transcript-index.md
+
+# Visual sanitized PNG timeline index (all matching steps or pre-compaction slice)
+agy-context transcript export current --visual
+agy-context transcript export current --visual --pre-compaction
 
 # User-only readable Markdown export (auto-initializes ~/.gemini/transcripts on first use; indexed snapshots never overwrite)
 agy-context transcript export current --user-export
@@ -271,16 +277,33 @@ See [Lifecycle Governance](governance.md#parent-transcript-access-control) for f
 
 ---
 
-## 8. `agy-context status`, `setup`, `uninstall` & `restore-backups`
+## 8. `agy-context pack`, `status`, `setup`, `uninstall` & `restore-backups`
 
-Audits, synchronizes, removes, or restores validated non-clobbering backups for the plugin link, single global `PreToolUse` hook, CLI shims, RTK configuration, and stale MCP entries (reload Antigravity Desktop IDE or start a new session after `setup` or `uninstall` so hook registrations activate or clear from memory cleanly):
+Packs multi-file workspace code (or `git diff` via `--git` / `--diff <ref>`) into line-numbered `1568x728` Spleen `5x8` PNG pages (`page-NNN.png`) plus a deterministic verbatim factsheet (`[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[UNICODE_VERBATIM]`, `[TOKENS]`) using Node's built-in `zlib`, and manages the plugin installation lifecycle. Directory walks enforce `.gitignore` in Git workspaces (failing closed if Git listing fails), skip secret files (`.env*`, `*.tfvars*`, `*.pem`, `*.key`, SSH private keys, `*credentials*`, `*secrets*`, `*.tfstate*`, `secrets/`/`credentials/`/`private-keys/`), lockfiles, minified bundles, binaries, and symlink/junction escapes, and switch automatically to 3-column indentation-preserving layouts for `.py`, `.pyi`, `.yaml`, `.yml`, `Makefile`, `GNUmakefile`, `.mk`, `Dockerfile`, `Justfile`, `.hs`, and `.nim` (and 2 columns with line breaks preserved for `git diff`).
 
 ```bash
+agy-context pack [paths...] [--include <glob>] [--exclude <glob>] [--git|--diff <ref>] [--model <name>] [--max-pages <N>] [--out-dir <dir>] [--no-line-numbers] [--set-mode <auto|manual|off>] [--force] [--json]
 agy-context status [--json]
 agy-context setup [--check] [--allow-degraded]
 agy-context uninstall [--restore-backups]
 agy-context restore-backups
 ```
+
+| Flag / Argument | Value | Default | Description |
+| :--- | :---: | :---: | :--- |
+| `[paths...]` | `<file\|dir...>` | `.` | Optional files or directories to pack (defaults to `.`; also scopes `--git` and `--diff <ref>` when provided alongside them). |
+| `--include` / `--exclude` | `<glob>` | `(none)` | Repeatable path globs (`*`, `**`, `?`; backslashes normalized) filtering candidate files. |
+| `--git` | `(none)` | `false` | Pack uncommitted `git diff HEAD` (or staged changes on unborn `HEAD`) plus non-ignored untracked text files, skipping secrets, lockfiles, minified files, and binaries before diffing. Mutually exclusive with `--diff`. |
+| `--diff` | `<ref>` | `(none)` | Pack `git diff <ref>` (single ref or range such as `HEAD~3` or `main...HEAD`), skipping secrets, lockfiles, minified files, and binaries before diffing. Mutually exclusive with `--git`. |
+| `--model` | `<id>` | Active session (fail-closed) / `gemini-4` standalone | Vision profile selector (`PreToolUse` auto-injects the active session model, falling back to trailing `transcript.jsonl`; active sessions fail closed if unresolved while standalone terminals default to `gemini-4`). Declines unsupported weak vision models unless `--force` is passed. |
+| `--max-pages` | `<N>` | `16` (max `32`) | Maximum PNG pages to render per pack. |
+| `--out-dir` | `<dir>` | Own `scratch/px/` or `~/.gemini/cache/agy-context-px/` | Output base directory (rejects `..`, non-trusted symlinks/junctions, and protected state/config/credential/foreign-brain directories; `self-only` children stay confined to own `scratch/`). Managed directories auto-prune past `20` packs or `24` hours. |
+| `--no-line-numbers` | `(none)` | `false` | Omit `<N>|` line-number prefixes in rendered source pages. |
+| `--set-mode` | `auto \| manual \| off` | `(none)` | Terminal-only persistent default mode saved to `<stateDir>/px-config.json` for Antigravity Desktop, IDE, and CLI (overridden when `AGY_PX_MODE` is set; blocked inside autonomous sessions and `PreToolUse`). |
+| `--force` | `(none)` | `false` | Bypass the `24 KiB` CLI byte floor, the `35%` estimated profitability gate, the unsupported-model gate, or terminal `AGY_PX_MODE=off` (cannot override `AGY_PX_MODE=off` inside `PreToolUse`). |
+| `--json` | `(none)` | `false` | Emit structured JSON (`applied`, `outDir`, `pagePaths`, `factsheetPath`, `manifestPath`, `manifest`, `factsheet`, plus `notices` when truncated). |
+
+**Exit-`0` graceful skip contract:** When `agy-context pack` declines a request cleanly without error (`disabled_by_env` under `AGY_PX_MODE=off`, `unsupported_model`, `unresolved_model`, `below_min_bytes` under `24 KiB`, `not_profitable` under `35%` estimated savings, or `truncated_pages`), it exits with status `0` and emits `[Visual Pack Skipped: <reason>] ...` (or `{ "applied": false, "reason": "...", "detail": "..." }` with `--json`) so callers fall back to plain-text `read_file`. Invalid flags, conflicting `--git`/`--diff` or `--set-mode`, protected paths, workspace-escaping symlinks, or zero eligible files exit non-zero.
 
 Sample `agy-context status` output:
 
@@ -290,6 +313,7 @@ Checking Agy-Context-Saver installation status...
 - Execution Governor Hook (agy-context-saver): ACTIVE (global hooks.json)
 - CLI Shim (agy-context): INSTALLED (~/.gemini/antigravity/bin)
 - RTK Command Optimizer (>= 1.1.0): INSTALLED (rtk 1.1.0)
+- Visual Context Pack: AUTO (default; atlas OK (SHA-256 verified))
 - MCP Cleanup: CLEAN (0 duplicate MCP configs/schemas)
 - Plugin Enabled (config.json): ENABLED
 - Transcript Access Policy: OPEN (default)   # or OPEN (parent CLI policy) | Recent launch-restricted children: ... when Tier 4 child locks are active

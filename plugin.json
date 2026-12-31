@@ -3,7 +3,7 @@
   "name": "agy-context-saver",
   "displayName": "Agy-Context-Saver",
   "version": "2.4.0",
-  "description": "Save tokens and stop context leaks in Google Antigravity: RTK shell compression, file-read caps, polling backoff, and local transcript recall after compaction.",
+  "description": "Save tokens in Google Antigravity: RTK shell compression, Visual Context Pack bulk PNGs, file-read caps, polling backoff, and local transcript recall.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "paragon-ux",
@@ -11,13 +11,15 @@
   },
   "homepage": "https://paragon-ux.github.io/Agy-Context-Saver/",
   "repository": "https://github.com/paragon-ux/Agy-Context-Saver",
-  "license": "MIT",
+  "license": "MIT AND BSD-2-Clause AND (OFL-1.1 OR GPL-2.0-or-later WITH Font-exception-2.0)",
   "keywords": [
     "token-optimization",
     "context-window",
     "context-management",
     "lifecycle-hooks",
     "rtk",
+    "visual-context",
+    "pxpipe",
     "transcript-search",
     "agent-governance",
     "agentic-coding"

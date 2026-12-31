@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver Registration & Installation Engine (v2.3.0)
+ * Agy-Context-Saver Registration & Installation Engine (v2.4.0)
  * Zero-delay cross-platform installer with CLI-first shim provisioning,
  * unified hook registration, and legacy MCP retirement/sweep.
  *
@@ -26,9 +26,10 @@ import {
   normalizePathDir,
   verifyLocalRtkBinary
 } from "./provision-rtk.mjs";
-import { getStateDir, removeLegacyTmpState } from "./state-dir.mjs";
+import { getStateDir, removeLegacyTmpState, resolveAgyPxModeWithSource } from "./state-dir.mjs";
 import { formatTranscriptAccessStatus } from "../lib/access-policy.mjs";
-import { openRegularFile, writeAtomicFile } from "../lib/path-guards.mjs";
+import { getBrainDirs, openRegularFile, writeAtomicFile } from "../lib/path-guards.mjs";
+import { removeOwnedPxScratchPacks, verifySpleenAtlas } from "../lib/px-core.mjs";
 
 export { isManagedShimFile, isManagedShimFile as isManagedAgyShimFile };
 export const MIN_NODE_MAJOR = 22;
@@ -56,9 +57,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const PACKAGE_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.3.0";
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "2.4.0";
   } catch {
-    return "2.3.0";
+    return "2.4.0";
   }
 })();
 
@@ -109,6 +110,7 @@ export function resolveProfilePaths() {
     antigravityMcpRootDir,
     antigravityMcpDir: path.join(antigravityMcpRootDir, "agy-context-saver"),
     antigravityBinDir: path.join(homeDir, ".gemini", "antigravity", "bin"),
+    pxCacheDir: path.join(homeDir, ".gemini", "cache", "agy-context-px"),
     pluginHookScript,
     pluginHookScriptNormalized: pluginHookScript.replace(/\\/g, "/"),
     destHook,
@@ -461,11 +463,19 @@ export function detectExistingInstallation(options = {}) {
     }
   }
 
+  const pxModeInfo = resolveAgyPxModeWithSource();
+  const pxAtlasPath = path.join(pluginDest, "assets", "spleen-5x8-gray.bin.gz");
+  const pxAtlasCheck = pluginExists
+    ? verifySpleenAtlas(pxAtlasPath)
+    : { ok: false, exists: false, path: pxAtlasPath, actualSha: null, error: "Plugin not installed" };
+
   const isInstalled = hasInstalledArtifacts || mcp.legacyMcpKeys.length > 0 || mcp.legacySchemaDirs.length > 0;
   const isComplete =
     pluginExists &&
     !pluginPointsElsewhere &&
     !pluginVersionMismatch &&
+    pxAtlasCheck.ok &&
+    !pxModeInfo.corrupt &&
     hookRegistered &&
     scriptExists &&
     !legacyHookPresent &&
@@ -486,6 +496,16 @@ export function detectExistingInstallation(options = {}) {
     isInstalled,
     isComplete,
     details: {
+      visualPack: {
+        mode: pxModeInfo.mode,
+        modeSource: pxModeInfo.source,
+        configCorrupt: Boolean(pxModeInfo.corrupt),
+        configError: pxModeInfo.error || null,
+        atlasPath: pxAtlasPath,
+        atlasPresent: pxAtlasCheck.exists,
+        atlasIntegrityOk: pxAtlasCheck.ok,
+        atlasError: pxAtlasCheck.error
+      },
       plugin: {
         exists: pluginExists,
         target: pluginTarget,
@@ -871,8 +891,8 @@ export async function runInstall(options = {}) {
     const parts = rel.split(path.sep);
     if (COPY_EXCLUDED_TOP_DIRS.has(parts[0])) return false;
     if (parts[0] === "docs" && DOC_EXCLUDED_ENTRIES.has(parts[1])) return false;
-    if (parts[0] === "docs" && parts[1] === "assets" && parts[2] === "social-preview.png") return false;
-    if (parts[0] === "scripts" && parts[1] === "release-preflight.mjs") return false;
+    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-example.png")) return false;
+    if (parts[0] === "scripts" && (parts[1] === "release-preflight.mjs" || parts[1] === "build-px-atlas.mjs")) return false;
     return true;
   };
 
@@ -997,7 +1017,7 @@ export async function runInstall(options = {}) {
   const elapsed = (performance.now() - startTime).toFixed(1);
   log(`\nInstallation ${existing.isInstalled ? "synchronized & up-to-date" : "completed"} in ${elapsed}ms!\n`);
   log("Next steps:");
-  log("  1. Reload Antigravity Desktop IDE or start a new session so hooks, rules, and skills activate.");
+  log("  1. Reload Antigravity Desktop / IDE or start a new CLI session so hooks, rules, and skills activate.");
   log("  2. Verify installation health: agy-context status\n");
   if (!isDirOnPath(antigravityBinDir)) {
     for (const line of formatPathOnboardingLines(antigravityBinDir)) log(line);
@@ -1064,11 +1084,41 @@ export async function runUninstall(options = {}) {
   }
   await cleanupLegacyWindowsNodeCmd({ geminiConfigDir, log, warn });
 
-  // 5. Remove hook state folder and legacy temp-folder state
+  // 5. Remove hook state folder, standalone Visual Context Pack cache, and legacy temp-folder state
   const stateDir = getStateDir();
   if (fs.existsSync(stateDir)) {
     try { await fsPromises.rm(stateDir, { recursive: true, force: true }); log(`[OK] Removed hook state folder: ${stateDir}`); }
     catch (err) { warn(`[WARN] Could not remove hook state folder: ${err.message}`); }
+  }
+  const { pxCacheDir } = resolveProfilePaths();
+  try {
+    const pxStat = fs.lstatSync(pxCacheDir, { throwIfNoEntry: false });
+    if (pxStat && !pxStat.isSymbolicLink() && pxStat.isDirectory()) {
+      await fsPromises.rm(pxCacheDir, { recursive: true, force: true });
+      log(`[OK] Removed Visual Context Pack cache: ${pxCacheDir}`);
+    }
+  } catch (err) {
+    warn(`[WARN] Could not remove Visual Context Pack cache: ${err.message}`);
+  }
+  // Sweep only sentinel-verified (.acs-px-pack) Visual Context Pack dirs under brain/<convId>/scratch/px/
+  let removedScratchPacks = 0;
+  for (const brainDir of getBrainDirs({ bypassCache: true })) {
+    try {
+      const bStat = fs.lstatSync(brainDir, { throwIfNoEntry: false });
+      if (!bStat || bStat.isSymbolicLink() || !bStat.isDirectory()) continue;
+      for (const ent of fs.readdirSync(brainDir, { withFileTypes: true })) {
+        if (ent.isSymbolicLink() || !ent.isDirectory()) continue;
+        const scratchDir = path.join(brainDir, ent.name, "scratch");
+        const sStat = fs.lstatSync(scratchDir, { throwIfNoEntry: false });
+        if (!sStat || sStat.isSymbolicLink() || !sStat.isDirectory()) continue;
+        const pxScratch = path.join(scratchDir, "px");
+        const swept = removeOwnedPxScratchPacks(pxScratch);
+        removedScratchPacks += swept.removedPacks;
+      }
+    } catch {}
+  }
+  if (removedScratchPacks > 0) {
+    log(`[OK] Removed ${removedScratchPacks} owned Visual Context Pack scratch folder(s) under brain scratch/px/`);
   }
   for (const legacy of removeLegacyTmpState()) log(`[OK] Removed legacy temp-folder state: ${legacy}`);
 
@@ -1077,7 +1127,7 @@ export async function runUninstall(options = {}) {
 
   log("\nUninstallation complete.\n");
   log("Next step:");
-  log("  Reload Antigravity Desktop IDE or start a new session so cached PreToolUse hook registrations clear.\n");
+  log("  Reload Antigravity Desktop / IDE or start a new CLI session so cached PreToolUse hook registrations clear.\n");
 }
 
 function selectLegacyBackup(legacyPath, ownsParsed, rawMarkerRe) {
@@ -1198,6 +1248,19 @@ export function runStatus(options = {}) {
   const policyStatus = ta.available === false
     ? `UNAVAILABLE (${ta.launchRestrictionsError === undefined ? "policy state" : "launch restrictions"}: ${ta.error})`
     : ta.active ? `${ta.mode.toUpperCase()} (owner: ${ta.ownerId})` : (ta.launchRestrictionsError || lr?.restrictedCount > 0 ? "OPEN (parent CLI policy)" : "OPEN (default)");
+  const vp = existing.details.visualPack;
+  const vpSourceLabel = vp.modeSource === "corrupt-config"
+    ? `px-config.json CORRUPT (${vp.configError || "invalid JSON"})`
+    : vp.modeSource === "env"
+      ? `AGY_PX_MODE=${vp.mode}${vp.configCorrupt ? `; px-config.json CORRUPT (${vp.configError || "invalid JSON"})` : ""}`
+      : vp.modeSource === "config"
+        ? "px-config.json"
+        : "default";
+  const vpAtlasLabel = vp.atlasIntegrityOk
+    ? "atlas OK (SHA-256 verified)"
+    : vp.atlasPresent
+      ? `atlas CORRUPT (${vp.atlasError || "SHA-256 mismatch"})`
+      : "atlas MISSING";
 
   log("Checking Agy-Context-Saver installation status...\n");
   log(`- Native Plugin Link: ${pluginNote}`);
@@ -1208,11 +1271,14 @@ export function runStatus(options = {}) {
   }
   log(`- CLI Shim (agy-context): ${cliShim.exists ? `INSTALLED (${antigravityBinDir})${cliShim.onPath ? "" : " [NOT ON PATH]"}` : "MISSING"}`);
   log(`- RTK Command Optimizer (>= 1.1.0): ${rtk ? `INSTALLED (${rtk.version})` : "MISSING"}`);
+  log(`- Visual Context Pack: ${vp.mode.toUpperCase()} (${vpSourceLabel}; ${vpAtlasLabel})`);
   log(`- MCP Cleanup: ${mcp.corrupt ? `CORRUPT (${mcp.error})` : mcp.clean ? "CLEAN (0 duplicate MCP configs/schemas)" : `${mcp.duplicateCount} legacy MCP config/schema entries present`}`);
   log(`- Plugin Enabled (config.json): ${config.corrupt ? `CORRUPT (${config.error})` : config.enabled ? "ENABLED" : "DISABLED"}`);
   log(`- Transcript Access Policy: ${policyStatus}${lrNote}`);
 
-  const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt;
+  const atlasCorrupt = Boolean(plug.exists && vp.atlasPresent && !vp.atlasIntegrityOk);
+  const pxConfigCorrupt = Boolean(vp.configCorrupt);
+  const hasCorruption = hook.corrupt || mcp.corrupt || config.corrupt || atlasCorrupt || pxConfigCorrupt;
   const overallLabel = existing.isComplete
     ? "HEALTHY & ACTIVE"
     : hasCorruption
@@ -1222,7 +1288,7 @@ export function runStatus(options = {}) {
         : "NOT INSTALLED";
   const onlyMissingRtk =
     !existing.isComplete && !hasCorruption && !rtk && plug.exists && !plug.pointsElsewhere &&
-    !plug.versionMismatch && hook.registered && !hook.legacyHookPresent && cliShim.exists && mcp.clean && config.enabled;
+    !plug.versionMismatch && vp.atlasIntegrityOk && !pxConfigCorrupt && hook.registered && !hook.legacyHookPresent && cliShim.exists && mcp.clean && config.enabled;
 
   log(`\nOverall Status: ${overallLabel}\n`);
   if (onlyMissingRtk) {
@@ -1251,9 +1317,9 @@ Usage:
   node scripts/install-register.mjs [command/option]
 
 Commands & Options:
-  --status, status [--json]    Check live integration status (plugin, hook, CLI shim, RTK >= 1.1.0, MCP cleanup)
+  --status, status [--json]    Check live integration status (plugin, hook, CLI shim, RTK >= 1.1.0, Visual Pack, MCP)
   --check, -c                  Run read-only pre-flight validation check without writing changes
-  --uninstall, uninstall       Remove governor hook, plugin link, CLI shims, and legacy MCP configs/schemas
+  --uninstall, uninstall       Remove hook, plugin link, shims, state/px cache, owned scratch packs, and legacy MCP
   --restore-backups            Merge managed hook and MCP entries from validated backups
   --allow-degraded             Allow installation to proceed even if RTK optimizer provisioning fails
   --help, -h, help             Show this help message

@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getStateDir } from "../state-dir.mjs";
-import { getProfileHomeDir, getBrainDirs, realOrNull, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
+import { getProfileHomeDir, getBrainDirs, isContainedInDir, isContainedInAnyBrainDir, isProtectedVisualTargetPath, realOrNull, resolveRealOrAncestorPath, tryRealpath, openRegularFile, readBoundedFile } from "../../lib/path-guards.mjs";
 import {
   MAX_SAFE_SLICE_LINES,
   MAX_SMALL_AUTO_ALLOW_LINES,
@@ -47,7 +47,9 @@ import {
   getTaskState,
   verifyCompletedTaskLog,
   resolveInternalReadStatPaths,
-  buildInternalStateToolDenial
+  buildInternalStateToolDenial,
+  resolveAgyPxMode,
+  resolveEffectiveHookModel
 } from "./common.mjs";
 
 const SAFE_MULTIMODAL_MEDIA_RE = /\.(?:png|jpe?g|gif|webp|bmp|ico|pdf|mp3|wav|ogg|flac|m4a|mp4|webm|mov)$/i;
@@ -451,13 +453,137 @@ export async function handleInspectionTool(ctx) {
   }
 
   // Check 2f: Block unbounded multi-file dumps BEFORE special-file / media allows
+  // When >=64 KiB of safe workspace code is requested on a verified Tier-1 vision model, auto-pack into
+  // dense Spleen 5x8 PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off|manual disables).
   if (toolName === "read_many_files") {
+    const pxMode = resolveAgyPxMode();
+    let autoPackErrNote = "";
+    if (pxMode === "auto" && allCandidates.length >= 2 && allCandidates.length <= 64) {
+      try {
+        const activeModel = resolveEffectiveHookModel(ctx, convId);
+        if (activeModel) {
+          const px = await import("../../lib/px-core.mjs");
+          const profile = px.resolvePxModelProfile(activeModel);
+          if (profile.supported && !profile.inferred) {
+            const pxEligible = [];
+            const pxPreSkipped = [];
+            let totalRawBytes = 0;
+            let canAutoPack = true;
+            const wsRoot = ctx?.workspacePath || cwd || "";
+            const realWsRoot = wsRoot ? (realOrNull(wsRoot) || path.resolve(wsRoot)) : "";
+            for (const cand of allCandidates) {
+              if (safeHarborCandidates.has(cand) || isAntigravitySpecialFile(cand, cwd) || SAFE_MULTIMODAL_MEDIA_RE.test(cand)) {
+                canAutoPack = false;
+                break;
+              }
+              const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(cand)), cwd);
+              if (!resolved || isProtectedInternalStatePath(resolved, cwd) || isNativeConversationDbPath(resolved, cwd, ctx)) {
+                canAutoPack = false;
+                break;
+              }
+              const realPath = realOrNull(resolved);
+              if (
+                !realPath ||
+                !wsRoot ||
+                !isContainedInDir(realPath, wsRoot) ||
+                isProtectedVisualTargetPath(realPath) ||
+                isProtectedUserExportDirPath(realPath, cwd)
+              ) {
+                canAutoPack = false;
+                break;
+              }
+              const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
+              const isRelInside = (r) => Boolean(r && r !== ".." && !r.startsWith("../") && !r.startsWith("..\\") && !path.isAbsolute(r));
+              const label = isRelInside(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
+              const realWsRel = realWsRoot ? path.relative(realWsRoot, realPath).replace(/\\/g, "/") : "";
+              const pathSkip =
+                px.isSkippablePackPath(label) ||
+                (isRelInside(realWsRel) ? px.isSkippablePackPath(realWsRel) : null) ||
+                px.isSkippablePackPath(realPath, { checkDirSegments: false });
+              if (pathSkip) {
+                pxPreSkipped.push({ label, reason: pathSkip });
+                continue;
+              }
+              const opened = openRegularFile(resolved, { followSymlinks: true, expectedPath: realPath });
+              if (!opened) { canAutoPack = false; break; }
+              try {
+                const rawBuf = readBoundedFile(opened, px.PX_MAX_FILE_BYTES);
+                if (totalRawBytes + rawBuf.length > px.PX_MAX_TOTAL_SOURCE_BYTES) {
+                  canAutoPack = false;
+                  break;
+                }
+                totalRawBytes += rawBuf.length;
+                // Copy tightly when readBoundedFile returns a slice backed by a larger slab buffer
+                const ownedBuf = rawBuf.buffer.byteLength > rawBuf.byteLength * 2 ? Buffer.from(rawBuf) : rawBuf;
+                pxEligible.push({ label, buf: ownedBuf });
+              } finally {
+                fs.closeSync(opened.fd);
+              }
+            }
+            if (canAutoPack && totalRawBytes >= px.PX_AUTO_PACK_MIN_BYTES) {
+              const atlas = px.loadSpleenAtlas();
+              const entries = [];
+              const skipped = [...pxPreSkipped];
+              for (const item of pxEligible) {
+                const cls = px.classifyPackFile(item.label, item.buf, atlas);
+                if (cls.eligible) entries.push({ label: item.label, content: cls.text });
+                else skipped.push({ label: item.label, reason: cls.reason });
+              }
+              if (entries.length >= 1) {
+                let outBaseDir = "";
+                const bDirs = getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" });
+                if (ctx?.artifactDirectoryPath && convId && convId !== "global" && !/[/\\]/.test(convId)) {
+                  const canonArt = resolveRealOrAncestorPath(ctx.artifactDirectoryPath);
+                  const matchedBrain = isContainedInAnyBrainDir(canonArt, bDirs);
+                  if (matchedBrain) {
+                    const ownConvDir = resolveRealOrAncestorPath(path.join(matchedBrain, convId));
+                    const ownScratchDir = resolveRealOrAncestorPath(path.join(ownConvDir, "scratch"));
+                    const fold = (p) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
+                    if (fold(canonArt) === fold(ownConvDir)) {
+                      outBaseDir = path.join(ctx.artifactDirectoryPath, "scratch", "px");
+                    } else if (isContainedInDir(canonArt, ownScratchDir, { allowEqual: true })) {
+                      outBaseDir = path.join(ctx.artifactDirectoryPath, "px");
+                    }
+                  }
+                }
+                if (!outBaseDir && convId && convId !== "global" && !/[/\\]/.test(convId)) {
+                  const matched = bDirs.find((b) => fs.existsSync(path.join(b, convId))) || bDirs[0];
+                  if (matched) outBaseDir = path.join(matched, convId, "scratch", "px");
+                }
+                if (!outBaseDir) outBaseDir = path.join(getProfileHomeDir(), ".gemini", "cache", "agy-context-px");
+                const packed = px.packEntriesToVisual(entries, {
+                  model: activeModel,
+                  requireResolvedModel: true,
+                  pxMode,
+                  minBytes: px.PX_AUTO_PACK_MIN_BYTES,
+                  allowTruncated: false,
+                  outBaseDir,
+                  prune: true,
+                  skipped
+                });
+                if (packed.applied) {
+                  const summary = px.formatVisualPackSummary(packed, { maxInlineBytes: 6000, kind: "code" });
+                  respond({
+                    decision: "deny",
+                    reason: `Antigravity Governance: Native 'read_many_files' was auto-packed into dense visual pages (full source preserved; trades ~2x slower short-turn latency / higher thinking tokens for ~2x fewer fresh input tokens).\n${summary}`
+                  });
+                }
+              }
+            }
+          }
+        }
+      } catch (err) {
+        const msg = String(err?.message || err || "error").replace(/\s+/g, " ").trim().slice(0, 120);
+        autoPackErrNote = ` (visual auto-pack skipped: ${msg})`;
+      }
+    }
     const hasRtk = await hasHostRtkAvailable();
+    const packHint = pxMode === "auto" ? "'agy-context pack <paths>' for bulk visual comprehension (>=64 KiB), " : "";
     respond({
       decision: "deny",
       reason: hasRtk
-        ? `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, or run 'rtk read <file>' via run_command for read-only logs and spillovers instead.`
-        : `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, or run bounded 'head -n ${MAX_SPILLOVER_SLICE_LINES} <file>' / 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <file>' via run_command for read-only logs and spillovers instead.`
+        ? `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds${autoPackErrNote}. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, ${packHint}or run 'rtk read <file>' via run_command for read-only logs and spillovers instead.`
+        : `Antigravity Governance: Native multi-file reading via 'read_many_files' bypasses context bounds${autoPackErrNote}. Use bounded 'read_file' slices ('<= ${MAX_SAFE_SLICE_LINES}' lines) for editable workspace code, ${packHint}or run bounded 'head -n ${MAX_SPILLOVER_SLICE_LINES} <file>' / 'tail -n ${MAX_SPILLOVER_SLICE_LINES} <file>' via run_command for read-only logs and spillovers instead.`
     });
   }
 

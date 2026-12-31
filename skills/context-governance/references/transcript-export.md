@@ -1,11 +1,12 @@
 # `agy-context transcript export`
 
-Use this page to create either an agent-safe redacted handoff index (`--sanitized`) or a user-requested human-readable Markdown archive (`--user-export`).
+Use this page to create an agent-safe redacted handoff index (`--sanitized`), a visual PNG timeline index (`--visual`), or a user-requested human-readable Markdown archive (`--user-export`).
 
 ## Commands (Alias: `dump`)
 
 ```bash
 agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] --sanitized [--start N] [--end N] [--limit N] [--full] [--max-chars N] [--out|--output <path>] [--file <path>] [--json]
+agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] --visual [--pre-compaction] [--model <id>] [--max-pages N] [--out-dir <dir>] [--force] [--start N] [--end N] [--limit N] [--file <path>] [--json]
 agy-context transcript export [<id>] [--id <conv[,conv...]>] [--parent <id>] --user-export [dir] [--level 1|2|3] [--include-thinking] [--redact] [--redact-paths] [--start N] [--end N] [--limit N] [--file <path>] [--json]
 ```
 
@@ -26,7 +27,9 @@ Invoke `--user-export` only when the user explicitly requests it. Add `--include
 | Audience | Agent-safe handoff index (`no force_ask`, subagent-safe). | User-only readable Markdown archive (top-level `force_ask`, child-denied). |
 | Output limits | `9,200` B inline; `512 KB` via piped `--full` or literal `--out`/`--output <path>`. | Writes non-overwriting indexed `<convId>[-N].md` files directly to disk. |
 | Destination | Workspace `--out` allowed; refuses `~/.gemini/transcripts`. | In chat: locked to `~/.gemini/transcripts` (auto-created after approval). Standalone terminal: defaults to `~/.gemini/transcripts` or accepts an existing safe custom directory (`~/`, local, or WSL path). |
-| Mutual exclusions | Mutually exclusive with `--user-export`. | Mutually exclusive with `--sanitized`, `--out`, `--full`, and `--max-chars`. |
+| Mutual exclusions | Mutually exclusive with `--visual` and `--user-export`. | Mutually exclusive with `--sanitized`, `--visual`, `--out`, `--full`, and `--max-chars`. |
+
+* **Visual timeline (`--visual`):** Renders up to `500` sanitized steps (`>= 12 KiB` default floor; `--pre-compaction` slices up to the latest `CHECKPOINT`) into `<= 1568x728` PNG pages + `factsheet.txt` under own `scratch/px/` (or `--out-dir`, confined to own `scratch/` in `self-only`). Mutually exclusive with `--sanitized`, `--user-export`, `--out`, `--full`, and `--max-chars`; prompts in `manual` mode and denies in `off` mode inside `PreToolUse`. See [Visual Context Pack](visual-pack.md).
 
 ## Limits and Gotchas
 
@@ -38,6 +41,7 @@ Invoke `--user-export` only when the user explicitly requests it. Add `--include
 
 ## See Also
 
+* [Visual Context Pack (`pack`, `export --visual`)](visual-pack.md)
 * [Transcript Access Policies (`access`)](access-policy.md)
 * [Transcript CLI Rules & Anti-Truncation](transcript-cli-rules.md)
 * [Reading & Step Extraction (`read`, `step`)](transcript-read-step.md)

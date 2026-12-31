@@ -1,11 +1,11 @@
 # Agy-Context-Saver
 
-Agy-Context-Saver stops the four compounding context leaks in long Google Antigravity sessions (noisy build/test output, full-file dumps, status-polling doomloops, and raw log spelunking) on Linux, macOS, and Windows (Node.js 22+, zero external npm dependencies). Across `4` matched transcript workloads against plugin-isolated native Antigravity, it cut combined input + cache tokens by **`-81.9%`** (`5.54x` fewer; `48.8%` less non-cache input, `84.2%` fewer cache reads; early `N=1` per workload pair), tool turns by **`-71.5%`**, and stdout spillovers from `54` to `0` (`1.59x` end-to-end faster); on the 214-step forensic audit, its audit tool phase ran **`7.06x` faster** (`47 s` vs. `332 s` before final report write, `N=1` final; `N=3` prior median `78 s`, `4.26x`).
+Agy-Context-Saver stops the four compounding context leaks in long Google Antigravity sessions (noisy build/test output, full-file dumps, status-polling doomloops, and raw log spelunking) on Linux, macOS, and Windows (Node.js 22+, zero external npm dependencies). Across `3` matched multi-file coding and audit workloads (`162 KB` to `265 KB` across 5 to 8 files, `N=3` / 18 runs), Core ACS Visual Context Pack cut fresh non-cache input tokens by **`-51.9%`** and average peak context occupancy by **`-53.2%`** (up to **`-64.1%`** median on 8-file reads, `9/9` pair wins) at `99/99` automated rubric parity. Across `4` matched transcript workloads against plugin-isolated native Antigravity, ACS-Transcript cut combined input + cache tokens by **`-81.9%`** (`5.54x` fewer; `48.8%` less non-cache input, `84.2%` fewer cache reads; early `N=1` per workload pair), tool turns by **`-71.5%`**, and stdout spillovers from `54` to `0` (`1.59x` end-to-end faster); on the 214-step forensic audit, its audit tool phase ran **`7.06x` faster** (`47 s` vs. `332 s` before final report write, `N=1` final; `N=3` prior median `78 s`, `4.26x`).
 
-One install ships two modules backed by `rules/AGENTS.md` (`3.4 KB`) and `10` on-demand local reference pages (`<= 5 KiB` each):
+One install ships two modules backed by `rules/AGENTS.md` (`3.4 KB`) and `11` on-demand local reference pages (`<= 5 KiB` each):
 
-- **Core ACS (`agy-context` + hook + RTK):** Live-session protection with `0` idle MCP schemas, selective `rtk 1.1.0` shell compression (`-60%` to `-96%` on local `git`/`cargo test` smoke fixtures), bounded workspace reads (`<= 800` lines / `<= 45 KiB`), `0`-turn background waits with backoff pacing, and parent-enforced child access controls.
-- **ACS-Transcript (`agy-context transcript`):** A high-speed local transcript engine covering cross-surface discovery, log tracing, token, model, timing, and automatic vs. manual compaction telemetry, post-compaction recall, and Markdown exports that stay out of model context.
+- **Core ACS (`agy-context` + hook + RTK):** Live-session protection with `0` idle MCP schemas, selective `rtk 1.1.0` shell compression (`-60%` to `-96%` on local `git`/`cargo test` smoke fixtures), pure-Node Visual Context Packing (`read_many_files` auto-pack `>= 64 KiB`; explicit CLI `agy-context pack` `>= 24 KiB`), bounded workspace reads (`<= 800` lines / `<= 45 KiB`), `0`-turn background waits with backoff pacing, and parent-enforced child access controls.
+- **ACS-Transcript (`agy-context transcript`):** A high-speed local transcript engine covering cross-surface discovery, log tracing, token, model, timing, and automatic vs. manual compaction telemetry, post-compaction recall, visual sanitized timeline indexes (`export --visual`), and Markdown exports that stay out of model context.
 
 Disabling the plugin pauses Core ACS's hook while the `6` zero-dependency transcript commands (`read`, `list`, `health`, `query`, `step`, `export`) keep working standalone in any terminal. In-session `analyze` and child `access` enforcement require the active Core ACS hook.
 
@@ -25,7 +25,7 @@ Start with the guide that matches your focus, or open setup and project referenc
 
 === "NPX"
     ```bash
-    npx --package=agy-context-saver agy-context setup
+    npx --package=agy-context-saver@latest agy-context setup
     ```
 
 === "Local checkout"
@@ -37,10 +37,10 @@ Start with the guide that matches your focus, or open setup and project referenc
     ```bash
     agy-context status
     # Or without editing PATH:
-    npx --package=agy-context-saver agy-context status
+    npx --package=agy-context-saver@latest agy-context status
     ```
 
-Reload Antigravity Desktop IDE or start a new session after setup or uninstall so hooks update cleanly.
+Reload Antigravity Desktop / IDE or start a new CLI session after setup or uninstall so hooks update cleanly.
 
 ## Related projects
 

@@ -5,7 +5,7 @@ Use this page for RTK command compression (`AGY_RTK_MODE`), Layer 3 synchronous 
 ## Architectural Boundary
 
 * **RTK (`>= 1.1.0`):** Compresses noisy test, build, lint, container, and git status/transfer stdout via the Narrow High-ROI Pre-Gate (`AGY_RTK_MODE=pregate|off`, default `pregate`), reads spillovers/completed task logs (`rtk read`), and remains directly callable (`rtk <cmd>`, `rtk err`, `rtk summary`).
-* **Agy-Context-Saver (`v2.3.x`):** Provides the `agy-context transcript` CLI (`9,200 B` inline / `512 KB` deep tiers) and enforces Layer 1 to 3 `PreToolUse` guardrails.
+* **Agy-Context-Saver (`v2.4.x`):** Provides Visual Context Pack (`agy-context pack`), the `agy-context transcript` CLI (`9,200 B` inline / `512 KB` deep tiers), and Layer 1 to 3 `PreToolUse` guardrails.
 
 ## Narrow High-ROI RTK Pre-Gate (`AGY_RTK_MODE=pregate|off`)
 
@@ -34,12 +34,12 @@ agy-context restore-backups
 
 | Command | Purpose |
 | --- | --- |
-| `agy-context status [--json]` | Audits plugin link, single global `PreToolUse` hook, CLI shims, RTK (`>= 1.1.0`), MCP cleanup, and `Transcript Access Policy` (including active `launchRestrictions`). |
+| `agy-context status [--json]` | Audits plugin link, single global `PreToolUse` hook, CLI shims, RTK (`>= 1.1.0`), Visual Context Pack (mode source + SHA-256 atlas check), MCP cleanup, and `Transcript Access Policy`. |
 | `agy-context setup [--check] [--allow-degraded]` | Synchronizes plugin link/copy, global `hooks.json`, shims, and RTK (`--check` is strictly read-only; `--allow-degraded` installs without RTK). |
-| `agy-context uninstall [--restore-backups]` | Removes plugin link, global hook entry, and shims (run only when explicitly requested by the user). |
+| `agy-context uninstall [--restore-backups]` | Removes plugin link, global hook entry, shims, standalone `px` cache, and owned `scratch/px/pack-*` folders (run only when explicitly requested by the user). |
 | `agy-context restore-backups` | Restores `hooks.json` / `mcp_config.json` backups (run only when explicitly requested by the user). |
 
-Reload Antigravity Desktop IDE or start a new session after `setup` or `uninstall` so hook registrations update cleanly.
+Reload Antigravity Desktop / IDE or start a new CLI session after `setup` or `uninstall` so hook registrations update cleanly.
 
 ## See Also
 

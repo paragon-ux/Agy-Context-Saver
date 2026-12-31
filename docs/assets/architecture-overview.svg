@@ -1,141 +1,372 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 548" width="820" height="548" style="max-width:100%;height:auto" role="img" aria-labelledby="acs-arch-title acs-arch-desc">
-  <title id="acs-arch-title">Agy-Context-Saver and RTK Execution Architecture</title>
-  <desc id="acs-arch-desc">Three-layer overview showing Google Antigravity agent tool calls intercepted by Agy-Context-Saver before execution and routed through RTK shell output compression, the agy-context transcript CLI, and event-driven wakeups.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 588" width="920" height="588" style="max-width:100%;height:auto" role="img" aria-labelledby="acs-arch-title acs-arch-desc">
+  <title id="acs-arch-title">Agy-Context-Saver Architecture: Core ACS, Visual Context Pack, and ACS-Transcript</title>
+  <desc id="acs-arch-desc">Animated three-tier architecture diagram showing Agy-Context-Saver in product hierarchy order: 1. Core ACS as the primary live-session PreToolUse guardrail governing Antigravity's native tools (RTK command compression, 800-line/45 KiB file bounds, 0-turn polling backoff, protected edits, and parent-scoped child access); 2. Visual Context Pack as a conditional Core ACS CLI capability for bulk 64 KiB+ auto-packed (24 KiB+ CLI) multi-file reads rendering lossless 1568x728 Spleen 5x8 PNG pages and a deterministic verbatim factsheet; and 3. ACS-Transcript as a separate local history and recall toolkit for searching, auditing, governing child access, and exporting Antigravity JSONL transcripts.</desc>
+  <defs>
+    <linearGradient id="archShieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="50%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="archCoreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="archPrimaryFlow" gradientUnits="userSpaceOnUse" x1="394" y1="0" x2="468" y2="0">
+      <stop offset="0%" stop-color="var(--accent)"/>
+      <stop offset="100%" stop-color="var(--green)"/>
+    </linearGradient>
+    <linearGradient id="archPackFlow" gradientUnits="userSpaceOnUse" x1="206" y1="0" x2="710" y2="0">
+      <stop offset="0%" stop-color="var(--purple)"/>
+      <stop offset="100%" stop-color="var(--green)"/>
+    </linearGradient>
+    <pattern id="archDotGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="0.85" fill="var(--grid-dot)"/>
+    </pattern>
+    <filter id="archGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+
+    <!-- Reusable motion paths for Tier 1 (Agent -> Core ACS Hook -> Guardrail Lanes) -->
+    <path id="arch-in-1" d="M 186 176 C 218 176, 218 202, 250 202"/>
+    <path id="arch-in-2" d="M 186 213 C 218 213, 218 213, 250 213"/>
+    <path id="arch-in-3" d="M 186 250 C 218 250, 218 224, 250 224"/>
+    <path id="arch-in-4" d="M 186 287 C 218 287, 218 235, 250 235"/>
+
+    <path id="arch-out-1" d="M 394 196 C 432 196, 432 135, 468 135"/>
+    <path id="arch-out-2" d="M 394 211 C 432 211, 432 188, 468 188"/>
+    <path id="arch-out-3" d="M 394 226 C 432 226, 432 241, 468 241"/>
+    <path id="arch-out-4" d="M 394 241 C 432 241, 432 294, 468 294"/>
+
+    <!-- Conditional Tier 1 -> Tier 2 branch -->
+    <path id="arch-cond-down" d="M 322 290 L 322 360"/>
+
+    <!-- Tier 2 (Visual Context Pack) continuous horizontal flow & connectors -->
+    <path id="arch-pack-1" d="M 206 423 L 244 423"/>
+    <path id="arch-pack-2" d="M 430 423 L 468 423"/>
+    <path id="arch-pack-3" d="M 672 423 L 710 423"/>
+    <path id="arch-pack-full" d="M 190 423 L 725 423"/>
+
+    <!-- Tier 3 (ACS-Transcript) continuous horizontal flow & connectors -->
+    <path id="arch-tx-1" d="M 244 535 L 284 535"/>
+    <path id="arch-tx-2" d="M 594 535 L 634 535"/>
+    <path id="arch-tx-full" d="M 230 535 L 648 535"/>
+  </defs>
   <style>
     :root {
       --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
       --bg: #ffffff;
       --fg: #1f2328;
       --muted: #57606a;
-      --line: #57606a;
+      --grid-dot: #d8dee4;
       --card: #ffffff;
-      --band-runtime: #f6f8fa;
-      --band-runtime-border: #d0d7de;
+      --card-border: #d0d7de;
       --band-acs: #f2f7fd;
       --band-acs-border: #80b3f2;
-      --band-engine: #f7f4fc;
-      --band-engine-border: #c2a8f0;
-      --card-border: #d0d7de;
+      --band-pack: #f4f3ff;
+      --band-pack-border: #c2b5f5;
+      --band-tx: #f6f8fa;
+      --band-tx-border: #d0d7de;
       --accent: #0969da;
+      --accent-badge-bg: #ddf4ff;
+      --accent-badge-border: #80b3f2;
       --purple: #6639ba;
+      --purple-badge-bg: #efe8fc;
+      --purple-badge-border: #c2a8f0;
+      --green: #1a7f37;
+      --audit-bg: #eef8f0;
+      --audit-border: #52a868;
+      --rail-base: #c5d0db;
+      --chip-bg: #f6f8fa;
+      --tx-badge-bg: #eaeef2;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #0d1117;
         --fg: #e6edf3;
         --muted: #9ea7b3;
-        --line: #8b949e;
+        --grid-dot: #21262d;
         --card: #161b22;
-        --band-runtime: #161b22;
-        --band-runtime-border: #30363d;
-        --band-acs: #121d2b;
-        --band-acs-border: #2f5d96;
-        --band-engine: #1b1726;
-        --band-engine-border: #55407d;
         --card-border: #30363d;
+        --band-acs: #101c2b;
+        --band-acs-border: #2f5d96;
+        --band-pack: #17152a;
+        --band-pack-border: #4a3f7a;
+        --band-tx: #141920;
+        --band-tx-border: #30363d;
         --accent: #58a6ff;
+        --accent-badge-bg: #12263a;
+        --accent-badge-border: #2f5d96;
         --purple: #bc8cff;
+        --purple-badge-bg: #2a2140;
+        --purple-badge-border: #55407d;
+        --green: #3fb950;
+        --audit-bg: #122117;
+        --audit-border: #2d7a43;
+        --rail-base: #30363d;
+        --chip-bg: #1c222b;
+        --tx-badge-bg: #21262d;
       }
     }
     text { font-family: var(--font); fill: var(--fg); }
-    .band-title { font-size: 13px; font-weight: 600; }
-    .band-sub { font-size: 12px; font-weight: 400; fill: var(--muted); }
-    .node-title { font-size: 14px; font-weight: 600; text-anchor: middle; }
-    .node-sub { font-size: 12px; font-weight: 400; fill: var(--muted); text-anchor: middle; }
-    .edge-label { font-size: 12px; font-weight: 500; fill: var(--muted); text-anchor: middle; }
-    .arrow-line { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-linecap: round; }
-    .arrow-head { fill: var(--line); }
+    .mono { font-family: var(--font-mono); }
+    .hdr-title { font-size: 18px; font-weight: 700; }
+    .hdr-sub { font-size: 11.5px; fill: var(--muted); }
+    .hdr-pill { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; fill: var(--accent); text-anchor: middle; }
+    .tier-badge { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.4px; text-anchor: middle; }
+    .tier-sub { font-size: 11px; fill: var(--muted); }
+    .card-title { font-size: 11.8px; font-weight: 700; }
+    .card-sub { font-size: 10px; fill: var(--muted); }
+    .tool-chip { font-family: var(--font-mono); font-size: 10px; font-weight: 600; fill: var(--fg); text-anchor: middle; }
+    .box-title { font-size: 11.2px; font-weight: 700; text-anchor: middle; }
+    .box-sub { font-size: 10px; fill: var(--muted); text-anchor: middle; }
+    .cond-pill { font-family: var(--font-mono); font-size: 9.8px; font-weight: 600; fill: var(--purple); text-anchor: middle; }
+    @media (prefers-reduced-motion: reduce) {
+      .motion-only { display: none !important; }
+    }
   </style>
 
-  <!-- Self-contained adaptive canvas background (seamless on GitHub/Zensical light and dark) -->
-  <rect x="0" y="0" width="820" height="548" rx="12" fill="var(--bg)"/>
+  <!-- Adaptive canvas -->
+  <rect x="0" y="0" width="920" height="588" rx="12" fill="var(--bg)"/>
+  <rect x="0" y="0" width="920" height="588" rx="12" fill="url(#archDotGrid)" opacity="0.5"/>
 
-  <!-- Layer 1: Google Antigravity Agent Tool Calls -->
-  <g id="layer-runtime">
-    <rect x="12" y="12" width="796" height="136" rx="10" fill="var(--band-runtime)" stroke="var(--band-runtime-border)" stroke-width="1.25"/>
-    <text class="band-title" x="28" y="36">Google Antigravity<tspan class="band-sub" dx="10">Native Agent Tool Calls</tspan></text>
+  <!-- HEADER -->
+  <g id="arch-header">
+    <g transform="translate(16, 13) scale(0.36)">
+      <path d="M 64 15 C 85 26 101 30 105 32 C 105 64 94 96 64 113 C 34 96 23 64 23 32 C 27 30 43 26 64 15 Z"
+            fill="none" stroke="url(#archShieldGrad)" stroke-width="6.5" stroke-linejoin="round"/>
+      <path d="M 64 24 C 81 33 92 36 96 38 C 96 65 86 90 64 104 C 42 90 32 65 32 38 C 36 36 47 33 64 24 Z"
+            fill="url(#archShieldGrad)" fill-opacity="0.14" stroke="url(#archCoreGrad)" stroke-width="3" stroke-linejoin="round"/>
+      <circle cx="64" cy="62" r="14" fill="none" stroke="url(#archCoreGrad)" stroke-width="3.5" stroke-dasharray="4 3"/>
+      <circle cx="64" cy="62" r="6" fill="url(#archCoreGrad)"/>
+      <line x1="64" y1="36" x2="64" y2="48" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round"/>
+      <line x1="64" y1="76" x2="64" y2="88" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round"/>
+      <line x1="42" y1="62" x2="50" y2="62" stroke="#818CF8" stroke-width="3.5" stroke-linecap="round"/>
+      <line x1="78" y1="62" x2="86" y2="62" stroke="#818CF8" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+    <line x1="68" y1="19" x2="68" y2="55" stroke="var(--card-border)" stroke-width="1.25"/>
+    <text class="hdr-title" x="82" y="35">Agy-Context-Saver Architecture</text>
+    <text class="hdr-sub" x="82" y="53">Core ACS live-session guardrails, conditional Visual Context Pack, and local ACS-Transcript toolkit</text>
 
-    <!-- Node A1 -->
-    <rect x="28" y="52" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="144" y="84">Shell &amp; CLI Commands</text>
-    <text class="node-sub" x="144" y="105">Git, tests, builds &amp; search</text>
-
-    <!-- Node A2 -->
-    <rect x="294" y="52" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="410" y="84">File Reads &amp; Edits</text>
-    <text class="node-sub" x="410" y="105">Workspace code &amp; skill docs</text>
-
-    <!-- Node A3 -->
-    <rect x="560" y="52" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="676" y="84">Background Tasks &amp; Timers</text>
-    <text class="node-sub" x="676" y="105">Async checks &amp; schedules</text>
+    <rect x="736" y="21" width="168" height="28" rx="14" fill="var(--accent-badge-bg)" stroke="var(--accent-badge-border)" stroke-width="1"/>
+    <text class="hdr-pill" x="820" y="39">Zero MCP &#183; Native Tools</text>
   </g>
 
-  <!-- Layer 1 to Layer 2 Connectors -->
-  <g id="connectors-1-2">
-    <line class="arrow-line" x1="240" y1="148" x2="240" y2="198"/>
-    <polygon class="arrow-head" points="240,206 235.5,197 244.5,197"/>
-    <rect x="140" y="165" width="200" height="22" rx="4" fill="var(--bg)"/>
-    <text class="edge-label" x="240" y="180">inspects calls before execution</text>
+  <!-- ====================================================================== -->
+  <!-- TIER 1: PRIMARY PRODUCT: CORE ACS (LIVE-SESSION PRETOOLUSE GUARDRAIL) -->
+  <!-- ====================================================================== -->
+  <g id="tier-1-core-acs">
+    <rect x="16" y="70" width="888" height="262" rx="10" fill="var(--band-acs)" stroke="var(--band-acs-border)" stroke-width="1.35"/>
 
-    <line class="arrow-line" x1="580" y1="206" x2="580" y2="156"/>
-    <polygon class="arrow-head" points="580,148 575.5,157 584.5,157"/>
-    <rect x="478" y="165" width="204" height="22" rx="4" fill="var(--bg)"/>
-    <text class="edge-label" x="580" y="180">compact output &amp; safe guidance</text>
+    <rect x="30" y="81" width="174" height="20" rx="10" fill="var(--accent-badge-bg)" stroke="var(--accent-badge-border)" stroke-width="0.9"/>
+    <text class="tier-badge" x="117" y="94.5" style="fill:var(--accent)">1 &#183; PRIMARY &#183; CORE ACS</text>
+    <text class="tier-sub" x="216" y="95">Live-session PreToolUse guardrail layer (governs native tools without replacing them)</text>
+
+    <!-- Left Node: Antigravity Agent -->
+    <rect x="30" y="112" width="156" height="206" rx="8" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.1"/>
+    <text x="108" y="133" font-size="12.5" font-weight="700" text-anchor="middle">Antigravity Agent</text>
+    <text x="108" y="148" font-size="9.8" text-anchor="middle" style="fill:var(--muted)">Native tool calls</text>
+
+    <rect x="42" y="161" width="132" height="30" rx="5" fill="var(--chip-bg)" stroke="var(--card-border)" stroke-width="0.9"/>
+    <text class="tool-chip" x="108" y="179.5">run_command</text>
+
+    <rect x="42" y="198" width="132" height="30" rx="5" fill="var(--chip-bg)" stroke="var(--card-border)" stroke-width="0.9"/>
+    <text class="tool-chip" x="108" y="216.5">read_file / many</text>
+
+    <rect x="42" y="235" width="132" height="30" rx="5" fill="var(--chip-bg)" stroke="var(--card-border)" stroke-width="0.9"/>
+    <text class="tool-chip" x="108" y="253.5">manage_task / timer</text>
+
+    <rect x="42" y="272" width="132" height="30" rx="5" fill="var(--chip-bg)" stroke="var(--card-border)" stroke-width="0.9"/>
+    <text class="tool-chip" x="108" y="290.5">edit_file / subagents</text>
+
+    <!-- Input Rails (Agent -> Core ACS Hook, pure SMIL dash flow) -->
+    <use href="#arch-in-1" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-in-2" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-in-3" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-in-4" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+
+    <path class="motion-only" d="M 186 176 C 218 176, 218 202, 250 202" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 186 213 C 218 213, 218 213, 250 213" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 186 250 C 218 250, 218 224, 250 224" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 186 287 C 218 287, 218 235, 250 235" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+
+    <!-- Calm Glowing Input Orbs (negative begin starts in-motion at t=0, zero (0,0) ghost dot) -->
+    <circle class="motion-only" r="4.0" fill="#38bdf8" filter="url(#archGlow)">
+      <animateMotion dur="2.6s" begin="0s" repeatCount="indefinite"><mpath href="#arch-in-2"/></animateMotion>
+    </circle>
+    <circle class="motion-only" r="3.6" fill="#38bdf8" filter="url(#archGlow)">
+      <animateMotion dur="2.6s" begin="-1.3s" repeatCount="indefinite"><mpath href="#arch-in-4"/></animateMotion>
+    </circle>
+
+    <!-- Center Hub: Core ACS PreToolUse Hook -->
+    <rect x="250" y="146" width="144" height="144" rx="10" fill="var(--card)" stroke="var(--accent)" stroke-width="1.75"/>
+    <g transform="translate(304, 155) scale(0.28)">
+      <path d="M 64 15 C 85 26 101 30 105 32 C 105 64 94 96 64 113 C 34 96 23 64 23 32 C 27 30 43 26 64 15 Z"
+            fill="url(#archShieldGrad)" fill-opacity="0.18" stroke="url(#archShieldGrad)" stroke-width="7" stroke-linejoin="round"/>
+      <circle cx="64" cy="62" r="14" fill="none" stroke="url(#archCoreGrad)" stroke-width="4.5"/>
+      <circle cx="64" cy="62" r="6" fill="url(#archCoreGrad)"/>
+    </g>
+    <text x="322" y="207" font-size="13.5" font-weight="800" text-anchor="middle" style="fill:var(--accent)">Core ACS</text>
+    <text class="mono" x="322" y="224" font-size="10.2" font-weight="700" text-anchor="middle">PreToolUse Hook</text>
+    <line x1="268" y1="234" x2="376" y2="234" stroke="var(--card-border)" stroke-width="0.9"/>
+    <text x="322" y="250" font-size="10" text-anchor="middle" style="fill:var(--muted)">Zero MCP schemas</text>
+    <text x="322" y="264" font-size="10" text-anchor="middle" style="fill:var(--muted)">Same native tools</text>
+    <text x="322" y="278" font-size="10" text-anchor="middle" style="fill:var(--muted)">Fail-closed guards</text>
+
+    <!-- Output Rails (Core ACS Hook -> 4 Live Guardrail Lanes, pure SMIL dash flow) -->
+    <use href="#arch-out-1" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-out-2" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-out-3" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-out-4" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+
+    <path class="motion-only" d="M 394 196 C 432 196, 432 135, 468 135" fill="none" stroke="url(#archPrimaryFlow)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 394 211 C 432 211, 432 188, 468 188" fill="none" stroke="url(#archPrimaryFlow)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 394 226 C 432 226, 432 241, 468 241" fill="none" stroke="url(#archPrimaryFlow)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 394 241 C 432 241, 432 294, 468 294" fill="none" stroke="url(#archPrimaryFlow)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.2s" repeatCount="indefinite"/>
+    </path>
+
+    <!-- Calm Glowing Output Orbs -->
+    <circle class="motion-only" r="4.0" fill="#34d399" filter="url(#archGlow)">
+      <animateMotion dur="2.6s" begin="-0.5s" repeatCount="indefinite"><mpath href="#arch-out-1"/></animateMotion>
+    </circle>
+    <circle class="motion-only" r="4.0" fill="#34d399" filter="url(#archGlow)">
+      <animateMotion dur="2.6s" begin="-1.8s" repeatCount="indefinite"><mpath href="#arch-out-3"/></animateMotion>
+    </circle>
+
+    <!-- 4 Live Guardrail Lanes -->
+    <rect x="468" y="112" width="422" height="46" rx="7" fill="var(--card)" stroke="var(--accent-badge-border)" stroke-width="1.15"/>
+    <text class="card-title" x="482" y="131">Shell &amp; Tests &#8594; RTK (&gt;= 1.1.0)</text>
+    <text class="card-sub" x="482" y="147">Compresses noisy build/test/git output (-60% to -96%); search untouched</text>
+
+    <rect x="468" y="165" width="422" height="46" rx="7" fill="var(--card)" stroke="var(--accent-badge-border)" stroke-width="1.15"/>
+    <text class="card-title" x="482" y="184">File Reads &#8594; &lt;= 800L / 45 KiB Bounds</text>
+    <text class="card-sub" x="482" y="200">Caps oversized dumps; allows bounded slices &amp; routes &gt;= 64 KiB bulk reads</text>
+
+    <rect x="468" y="218" width="422" height="46" rx="7" fill="var(--card)" stroke="var(--accent-badge-border)" stroke-width="1.15"/>
+    <text class="card-title" x="482" y="237">Background Waits &#8594; Event-Driven Backoff</text>
+    <text class="card-sub" x="482" y="253">Stops polling loops; clamps repeat timers (30s to 600s) for reactive wakeups</text>
+
+    <rect x="468" y="271" width="422" height="46" rx="7" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.15"/>
+    <text class="card-title" x="482" y="290" style="fill:var(--green)">Protected Edits &amp; Child Access Governance</text>
+    <text class="card-sub" x="482" y="306">Guards hooks, state &amp; DBs; enforces parent-scoped child transcript policies</text>
   </g>
 
-  <!-- Layer 2: Agy-Context-Saver Guard Hook -->
-  <g id="layer-guard">
-    <rect x="12" y="206" width="796" height="136" rx="10" fill="var(--band-acs)" stroke="var(--band-acs-border)" stroke-width="1.25"/>
-    <text class="band-title" x="28" y="230" style="fill:var(--accent)">Agy-Context-Saver<tspan class="band-sub" dx="10">Pre-Tool Execution Guard Hook</tspan></text>
-
-    <!-- Node B1 -->
-    <rect x="28" y="246" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="144" y="278">Command &amp; Log Guard</text>
-    <text class="node-sub" x="144" y="299">Routes shell; blocks raw logs</text>
-
-    <!-- Node B2 -->
-    <rect x="294" y="246" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="410" y="278">Focused File Reads</text>
-    <text class="node-sub" x="410" y="299">Caps huge files; allows skills</text>
-
-    <!-- Node B3 -->
-    <rect x="560" y="246" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="676" y="278">Poll Loop Protection</text>
-    <text class="node-sub" x="676" y="299">Stops busy checks; favors wait</text>
+  <!-- CONDITIONAL BRANCH CONNECTOR: CORE ACS -> VISUAL CONTEXT PACK -->
+  <g id="arch-cond-branch">
+    <use href="#arch-cond-down" fill="none" stroke="var(--rail-base)" stroke-width="1.8" stroke-dasharray="4 4"/>
+    <path class="motion-only" d="M 322 290 L 322 360" fill="none" stroke="var(--purple)" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 6">
+      <animate attributeName="stroke-dashoffset" from="20" to="0" dur="2.4s" repeatCount="indefinite"/>
+    </path>
+    <polygon points="322,360 317.5,351 326.5,351" fill="var(--purple)"/>
+    <circle class="motion-only" r="4.0" fill="#a78bfa" filter="url(#archGlow)">
+      <animateMotion dur="2.4s" begin="-0.6s" repeatCount="indefinite"><mpath href="#arch-cond-down"/></animateMotion>
+    </circle>
+    <rect x="184" y="324" width="276" height="19" rx="9.5" fill="var(--purple-badge-bg)" stroke="var(--purple-badge-border)" stroke-width="0.9"/>
+    <text class="cond-pill" x="322" y="337">conditional: &gt;= 64 KiB auto / 24 KiB CLI</text>
   </g>
 
-  <!-- Layer 2 to Layer 3 Connectors -->
-  <g id="connectors-2-3">
-    <line class="arrow-line" x1="240" y1="342" x2="240" y2="392"/>
-    <polygon class="arrow-head" points="240,400 235.5,391 244.5,391"/>
-    <rect x="144" y="359" width="192" height="22" rx="4" fill="var(--bg)"/>
-    <text class="edge-label" x="240" y="374">rewrites commands &amp; scopes CLI</text>
+  <!-- ====================================================================== -->
+  <!-- TIER 2: BUILT-IN CORE ACS CLI CAPABILITY: VISUAL CONTEXT PACK         -->
+  <!-- ====================================================================== -->
+  <g id="tier-2-visual-pack">
+    <rect x="16" y="360" width="888" height="102" rx="10" fill="var(--band-pack)" stroke="var(--band-pack-border)" stroke-width="1.25"/>
 
-    <line class="arrow-line" x1="580" y1="400" x2="580" y2="350"/>
-    <polygon class="arrow-head" points="580,342 575.5,351 584.5,351"/>
-    <rect x="478" y="359" width="204" height="22" rx="4" fill="var(--bg)"/>
-    <text class="edge-label" x="580" y="374">trimmed logs &amp; wakeup signals</text>
+    <rect x="30" y="370" width="256" height="20" rx="10" fill="var(--purple-badge-bg)" stroke="var(--purple-badge-border)" stroke-width="0.9"/>
+    <text class="tier-badge" x="158" y="383.5" style="fill:var(--purple)">2 &#183; CORE ACS CLI &#183; VISUAL CONTEXT PACK</text>
+    <text class="tier-sub" x="298" y="384">Conditional bulk comprehension path (small files &amp; edits stay plain text)</text>
+
+    <!-- Rails (pure SMIL dash flow) -->
+    <use href="#arch-pack-1" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-pack-2" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <use href="#arch-pack-3" fill="none" stroke="var(--rail-base)" stroke-width="1.8"/>
+    <path class="motion-only" d="M 206 423 L 244 423" fill="none" stroke="url(#archPackFlow)" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 430 423 L 468 423" fill="none" stroke="url(#archPackFlow)" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 672 423 L 710 423" fill="none" stroke="url(#archPackFlow)" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 9">
+      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="2.0s" repeatCount="indefinite"/>
+    </path>
+
+    <!-- Calm Continuous Tier-2 Flow Orbs (layered behind cards so orbs glide cleanly across connector gaps) -->
+    <circle class="motion-only" r="4.2" fill="#a78bfa" filter="url(#archGlow)">
+      <animateMotion dur="3.4s" begin="-0.3s" repeatCount="indefinite"><mpath href="#arch-pack-full"/></animateMotion>
+    </circle>
+    <circle class="motion-only" r="4.0" fill="#34d399" filter="url(#archGlow)">
+      <animateMotion dur="3.4s" begin="-2.0s" repeatCount="indefinite"><mpath href="#arch-pack-full"/></animateMotion>
+    </circle>
+
+    <!-- 4 Flow Nodes -->
+    <rect x="30" y="398" width="176" height="50" rx="7" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+    <text class="box-title" x="118" y="419">Multi-file code / git diff</text>
+    <text class="box-sub" x="118" y="435">&gt;= 64 KiB auto &#183; 24 KiB CLI</text>
+
+    <rect x="244" y="398" width="186" height="50" rx="7" fill="var(--card)" stroke="var(--purple-badge-border)" stroke-width="1.2"/>
+    <text class="box-title mono" x="337" y="419" style="fill:var(--purple)">agy-context pack</text>
+    <text class="box-sub" x="337" y="435">Spleen 5x8 &#183; zlib (pxpipe)</text>
+
+    <rect x="468" y="398" width="204" height="50" rx="7" fill="var(--card)" stroke="var(--purple-badge-border)" stroke-width="1.2"/>
+    <text class="box-title" x="570" y="419">1568x728 PNGs + factsheet</text>
+    <text class="box-sub" x="570" y="435">Exact regexes, constants, bounds</text>
+
+    <rect x="710" y="398" width="180" height="50" rx="7" fill="var(--audit-bg)" stroke="var(--audit-border)" stroke-width="1.2"/>
+    <text class="box-title mono" x="800" y="419" style="fill:var(--green)">read_file(high)</text>
+    <text class="box-sub" x="800" y="435">-51.9% in &#183; -53.2% peak</text>
   </g>
 
-  <!-- Layer 3: Compression, Transcript CLI and Host Wakeups -->
-  <g id="layer-engines">
-    <rect x="12" y="400" width="796" height="136" rx="10" fill="var(--band-engine)" stroke="var(--band-engine-border)" stroke-width="1.25"/>
-    <text class="band-title" x="28" y="424" style="fill:var(--purple)">Companion Tools &amp; Runtime<tspan class="band-sub" dx="10">Output Compression, Transcript CLI &amp; Wakeups</tspan></text>
+  <!-- ====================================================================== -->
+  <!-- TIER 3: COMPANION CAPABILITY: ACS-TRANSCRIPT                          -->
+  <!-- ====================================================================== -->
+  <g id="tier-3-transcript">
+    <rect x="16" y="476" width="888" height="96" rx="10" fill="var(--band-tx)" stroke="var(--band-tx-border)" stroke-width="1.15"/>
 
-    <!-- Node C1 -->
-    <rect x="28" y="440" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="144" y="472">RTK Output Compressor</text>
-    <text class="node-sub" x="144" y="493">Shrinks noisy shell &amp; test logs</text>
+    <rect x="30" y="486" width="218" height="20" rx="10" fill="var(--tx-badge-bg)" stroke="var(--card-border)" stroke-width="0.9"/>
+    <text class="tier-badge" x="139" y="499.5" style="fill:var(--muted)">3 &#183; COMPANION &#183; ACS-TRANSCRIPT</text>
+    <text class="tier-sub" x="260" y="500">On-demand local history, post-compaction recall &amp; child access (outside live hook)</text>
 
-    <!-- Node C2 -->
-    <rect x="294" y="440" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="410" y="472">agy-context CLI</text>
-    <text class="node-sub" x="410" y="493">Safe transcript search &amp; access</text>
+    <!-- Rails (pure SMIL dash flow) -->
+    <use href="#arch-tx-1" fill="none" stroke="var(--rail-base)" stroke-width="1.6"/>
+    <use href="#arch-tx-2" fill="none" stroke="var(--rail-base)" stroke-width="1.6"/>
+    <path class="motion-only" d="M 244 535 L 284 535" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="4 6">
+      <animate attributeName="stroke-dashoffset" from="20" to="0" dur="2.4s" repeatCount="indefinite"/>
+    </path>
+    <path class="motion-only" d="M 594 535 L 634 535" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="4 6">
+      <animate attributeName="stroke-dashoffset" from="20" to="0" dur="2.4s" repeatCount="indefinite"/>
+    </path>
 
-    <!-- Node C3 -->
-    <rect x="560" y="440" width="232" height="78" rx="6" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
-    <text class="node-title" x="676" y="472">Event-Driven Wakeups</text>
-    <text class="node-sub" x="676" y="493">Sleep idle, resume on finish</text>
+    <!-- Calm Continuous Tier-3 Flow Orb (layered behind cards so orb glides cleanly across connector gaps) -->
+    <circle class="motion-only" r="3.8" fill="#38bdf8" filter="url(#archGlow)">
+      <animateMotion dur="3.6s" begin="-1.0s" repeatCount="indefinite"><mpath href="#arch-tx-full"/></animateMotion>
+    </circle>
+
+    <!-- 3 Companion Nodes -->
+    <rect x="30" y="512" width="214" height="46" rx="7" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+    <text class="box-title" x="137" y="532">Local JSONL Logs</text>
+    <text class="box-sub" x="137" y="547">Desktop &#183; IDE &#183; CLI brain dirs</text>
+
+    <rect x="284" y="512" width="310" height="46" rx="7" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+    <text class="box-title mono" x="439" y="532">agy-context transcript</text>
+    <text class="box-sub mono" x="439" y="547" style="font-size:9.3px">health &#183; query &#183; step &#183; analyze &#183; export &#183; access</text>
+
+    <rect x="634" y="512" width="256" height="46" rx="7" fill="var(--card)" stroke="var(--card-border)" stroke-width="1"/>
+    <text class="box-title" x="762" y="532">Recall, Telemetry, Access &amp; Exports</text>
+    <text class="box-sub" x="762" y="547">-81.9% tokens &#183; 7.06x audit &#183; child scoping</text>
   </g>
 </svg>

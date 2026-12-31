@@ -1,9 +1,9 @@
 [project]
 site_url = "https://paragon-ux.github.io/Agy-Context-Saver/"
 site_name = "Agy-Context-Saver Documentation"
-site_description = "Save tokens and stop context leaks in Google Antigravity: RTK shell compression, file-read caps, polling backoff, and local transcript recall after compaction."
+site_description = "Save tokens in Google Antigravity: RTK shell compression, Visual Context Pack bulk PNGs, file-read caps, polling backoff, and local transcript recall."
 site_author = "paragon-ux"
-copyright = "Copyright &copy; 2026 paragon-ux. Released under the MIT License."
+copyright = "Copyright &copy; 2026 paragon-ux. Released under MIT AND BSD-2-Clause AND (OFL-1.1 OR GPL-2.0-or-later WITH Font-exception-2.0)."
 extra_css = [
   "stylesheets/extra.css",
 ]

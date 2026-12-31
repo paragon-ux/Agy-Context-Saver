@@ -10,7 +10,7 @@ import process from "node:process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { getCanonicalStateDir, getStateDir } from "../state-dir.mjs";
+import { formatPxOffSource, getCanonicalStateDir, getStateDir, resolveAgyPxModeWithSource } from "../state-dir.mjs";
 import {
   getProfileHomeDir,
   getBrainDir,
@@ -262,7 +262,7 @@ export function isProtectedInternalState(targetPath) {
     /\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+(?:[^\/\\\s'"]+[\/\\]?)?$/i.test(targetPath) ||
     isProtectedBrainSubpathShared(targetPath) ||
     /\.gemini[\/\\]+antigravity(?:-cli|-ide)?[\/\\]+brain[\/\\]+(?:[^\/\\\s'"]+[\/\\]+)?(?:\.(?!agents(?:$|[\/\\]))|[*?\[])/i.test(targetPath) ||
-    /\b(?:transcript-access|agy-session-governance-state|agy-rtk-rewrite-cache)\.json\b/i.test(targetPath) ||
+    /\b(?:transcript-access|agy-session-governance-state|agy-rtk-rewrite-cache|px-config)\.json\b/i.test(targetPath) ||
     /\bagy-session-[a-zA-Z0-9_-]+\.json\b/i.test(targetPath) ||
     /[\/\\](?:\.local[\/\\]+state|AppData[\/\\]+Local)[\/\\]+agy-context-saver(?:$|[\/\\'"`\s])/i.test(targetPath)
   ) return true;
@@ -282,7 +282,7 @@ export function isProtectedInternalStatePath(rawPath, cwd = "") {
 export const CODE_FILE_ACCESS_RE = /\b(?:open|read|readFile|readFileSync|readTextFile|readTextFileSync|readDir|readDirSync|createReadStream|readdir|listdir|scandir|walk|glob|iglob|readlines|Path|subprocess|popen|system|exec|spawn|eval|require|import|from\s+\w+\s+import|__import__|fs\.|os\.|io\.|path\.|Bun\.file)\b/i;
 
 const AGY_GUARD_SOURCE_RE =
-  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:access-policy|path-guards|backoff)\.mjs)$/i;
+  /(?:^|\/)(?:scripts\/hook\/[^/]+|execution-guard-hook\.mjs|install-register\.mjs|state-dir\.mjs|provision-rtk\.mjs|rtk-run\.mjs|hooks\.json|lib\/(?:access-policy|path-guards|backoff|px-core)\.mjs)$/i;
 const AGY_FEATURE_SOURCE_RE = /(?:^|\/)(?:lib\/transcript-core\.mjs|bin\/agy-context\.mjs)$/i;
 
 export const featureEditPrompt = (file) => `Restricted child session is editing '${file}' (Agy-Context-Saver feature code). Confirm to allow.`;
@@ -870,15 +870,66 @@ export function extractTaskLogMatches(text, convId = "global", ctx = {}, extraTo
   return matches;
 }
 
+export { formatPxOffSource, resolveAgyPxModeWithSource };
+
+export function resolveAgyPxMode(raw) {
+  return arguments.length > 0 ? resolveAgyPxModeWithSource(raw).mode : resolveAgyPxModeWithSource().mode;
+}
+
+const SAFE_UNQUOTED_MODEL_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
+const SAFE_QUOTED_MODEL_RE = /^[A-Za-z0-9._:/()[\] -]{1,96}$/;
+
+export function formatSafeModelFlag(modelId) {
+  if (typeof modelId !== "string") return "";
+  const trimmed = modelId.trim();
+  if (!trimmed) return "";
+  if (SAFE_UNQUOTED_MODEL_RE.test(trimmed)) return `--model ${trimmed}`;
+  if (SAFE_QUOTED_MODEL_RE.test(trimmed)) return `--model "${trimmed}"`;
+  return "";
+}
+
+export function resolveEffectiveHookModel(ctx = {}, convId = "global") {
+  const direct = String(ctx?.modelName || "").trim();
+  if (direct && !/^(?:auto|default)$/i.test(direct)) return direct;
+  const candidates = [];
+  if (ctx?.transcriptPath && typeof ctx.transcriptPath === "string") candidates.push(ctx.transcriptPath);
+  if (convId && convId !== "global" && isSafeSessionId(convId)) {
+    for (const bDir of getBrainDirs({ activeTranscriptPath: ctx?.transcriptPath || "" })) {
+      candidates.push(path.join(bDir, convId, ".system_generated", "logs", "transcript.jsonl"));
+    }
+  }
+  for (const tp of [...new Set(candidates)]) {
+    const tail = readTail(tp, 65536);
+    if (!tail?.text) continue;
+    const lines = tail.text.split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line || !line.includes('"model"')) continue;
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      if (typeof rec?.model === "string") {
+        const m = rec.model.trim();
+        if (m && !/^(?:auto|default)$/i.test(m)) return m;
+      }
+    }
+  }
+  return "";
+}
+
 export function readTail(file, bytes) {
   let fd;
   try {
-    fd = fs.openSync(file, "r");
-    const size = fs.fstatSync(fd).size;
+    const lst = fs.lstatSync(file);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    const size = st.size;
+    if (size <= 0) return { text: "", whole: true };
     const len = Math.min(size, bytes);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    return { text: buf.toString("utf-8"), whole: len === size };
+    const buf = Buffer.allocUnsafe(len);
+    const n = fs.readSync(fd, buf, 0, len, size - len);
+    return { text: buf.subarray(0, n).toString("utf-8"), whole: len === size };
   } catch { return null; } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
   }
