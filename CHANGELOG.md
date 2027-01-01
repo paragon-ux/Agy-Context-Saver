@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `agy-context pack` factsheets now scale up to 45 KiB (5.5% of source bytes, keeping the 6 KB floor for page-capped packs) instead of stopping at 6 KB, while `pack --json` and `transcript export --visual --json` clamp the inline `factsheet` field to 6 KB alongside `factsheetBytes`, `factsheetTruncated`, and a pointer to `factsheet.txt`.
+- Rust factsheet extraction now preserves line breaks inside multiline regex strings as `\n`, handles backslash line continuations, scans unchanged diff context lines per side, supports multiline `#[cfg(...)]` test attributes and `--- `/`+++ ` hunk body lines, and clamps oversized `[SYMBOLS]` path labels to 240 bytes with a short hash suffix.
+
 ## [3.0.0] - 2026-12-31
 
 ### Added

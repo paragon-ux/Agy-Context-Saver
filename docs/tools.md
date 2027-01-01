@@ -301,7 +301,7 @@ agy-context restore-backups
 | `--no-line-numbers` | `(none)` | `false` | Omit `<N>|` line-number prefixes in rendered source pages. |
 | `--set-mode` | `auto \| manual \| off` | `(none)` | Terminal-only persistent default mode saved to `<stateDir>/px-config.json` for Antigravity Desktop, IDE, and CLI (overridden when `AGY_PX_MODE` is set; blocked inside autonomous sessions and `PreToolUse`). |
 | `--force` | `(none)` | `false` | Bypass the `24 KiB` CLI byte floor, the `35%` estimated profitability gate, the unsupported-model gate, or terminal `AGY_PX_MODE=off` (cannot override `AGY_PX_MODE=off` inside `PreToolUse`). |
-| `--json` | `(none)` | `false` | Emit structured JSON (`applied`, `outDir`, `pagePaths`, `factsheetPath`, `manifestPath`, `manifest`, `factsheet`, plus `notices` when truncated). |
+| `--json` | `(none)` | `false` | Emit structured JSON (`applied`, `outDir`, `pagePaths`, `factsheetPath`, `manifestPath`, `manifest`, `factsheet` clamped at `6,144` bytes pointing to `factsheet.txt`, `factsheetBytes`, `factsheetTruncated`, plus `notices` when truncated). |
 
 **Exit-`0` graceful skip contract:** When `agy-context pack` declines a request cleanly without error (`disabled_by_env` under `AGY_PX_MODE=off`, `unsupported_model`, `unresolved_model`, `below_min_bytes` under `24 KiB`, `not_profitable` under `35%` estimated savings, or `truncated_pages`), it exits with status `0` and emits `[Visual Pack Skipped: <reason>] ...` (or `{ "applied": false, "reason": "...", "detail": "..." }` with `--json`) so callers fall back to plain-text `read_file`. Invalid flags, conflicting `--git`/`--diff` or `--set-mode`, protected paths, workspace-escaping symlinks, or zero eligible files exit non-zero.
 
