@@ -11,7 +11,7 @@ description: >-
 
 # Context Governance (`Agy-Context-Saver` + `RTK`)
 
-Follow `rules/AGENTS.md` for routine reads, edits, Pure Yield, and standard transcript queries. Open `references/*.md` pages directly via `read_file` (relative to this `SKILL.md` dir; each `<= 5 KiB`).
+Follow `rules/AGENTS.md` for routine reads, edits, Pure Yield, and standard transcript queries. Open `references/*.md` pages directly via `read_file` (relative to this `SKILL.md` dir; each `<= 6 KiB`).
 
 ## Quick Dispatch & Reference Wiki
 

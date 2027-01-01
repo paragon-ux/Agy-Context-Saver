@@ -5,7 +5,8 @@ Pack dense multi-file code or pre-compaction transcripts into line-numbered `156
 ## When to Use Visual Packing vs. Plain `read_file`
 
 - **Use `agy-context pack`** for `>= 64 KiB` of dense multi-file code (`>= 3` files or a large module; `>= 24 KiB` explicit CLI or `--force`) when doing **comprehension, architecture tracing, review, or helper lookup**.
-- **Use plain text `read_file`** for small files (`< 64 KiB` spontaneous / `< 24 KiB` CLI), latency-sensitive 1-turn lookups, exact regex/boundary inspection, and **always before `edit_file`** (pixel reads are not byte-safe for edits).
+- **Use plain text `read_file`** for small files (`< 64 KiB` spontaneous / `< 24 KiB` CLI), latency-sensitive 1-turn lookups, exact regex/boundary inspection, exhaustive byte-exact audits, and **always before `edit_file`** (pixel reads are not byte-safe for edits).
+- **Never re-read a packed file in full:** After `pack`, restrict text `read_file` to narrow slices (`<= 60` lines) around exact lines you will edit or quote verbatim. If a task requires byte-exact reading of an entire file, **skip `pack` and use plain `read_file` directly** so you do not pay twice.
 - **Use `agy-context transcript export --visual`** to pack a **sanitized visual timeline index** (`>= 12 KiB` floor) for post-compaction orientation (`--pre-compaction` slices up to the latest `CHECKPOINT` before `--limit`). Keeps `[Step N]` headers so you can fetch payloads via `agy-context transcript step <N>`.
 
 ## Commands
@@ -23,7 +24,7 @@ agy-context transcript export current --visual --pre-compaction
 
 1. Inspect inline `factsheet.txt` (`CONST = expr`, `*_RE`, Go/Rust/Python/TS constants & loop bounds, paths, SHAs, and non-ASCII Unicode lines; verify dropped literals if capped).
 2. Load all `page-NNN.png` files in **one parallel turn** via `read_file` with `ImageOptions: { MediaResolution: "high" }`. Indentation-sensitive files (`.py`, `.yaml`, `.yml`, `Makefile`, `.hs`, `.nim`) pack into 3 indentation-preserving columns; `git diff` packs into 2 columns with line breaks preserved.
-3. Before calling `edit_file`, run targeted text `read_file(StartLine, EndLine)` using the `<N>|` line numbers on the PNG.
+3. Before calling `edit_file` or quoting exact syntax, run a narrow text `read_file(StartLine, EndLine)` (`<= 60` lines) using the `<N>|` line numbers on the PNG; never re-read the entire packed file.
 
 ## Model Profiles, Modes & Long Sessions
 
