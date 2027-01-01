@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 588" width="920" height="588" style="max-width:100%;height:auto" role="img" aria-labelledby="acs-arch-title acs-arch-desc">
   <title id="acs-arch-title">Agy-Context-Saver Architecture: Core ACS, Visual Context Pack, and ACS-Transcript</title>
-  <desc id="acs-arch-desc">Animated three-tier architecture diagram showing Agy-Context-Saver in product hierarchy order: 1. Core ACS as the primary live-session PreToolUse guardrail governing Antigravity's native tools (RTK command compression, 800-line/45 KiB file bounds, 0-turn polling backoff, protected edits, and parent-scoped child access); 2. Visual Context Pack as a conditional Core ACS CLI capability for bulk 64 KiB+ auto-packed (24 KiB+ CLI) multi-file reads rendering lossless 1568x728 Spleen 5x8 PNG pages and a deterministic verbatim factsheet; and 3. ACS-Transcript as a separate local history and recall toolkit for searching, auditing, governing child access, and exporting Antigravity JSONL transcripts.</desc>
+  <desc id="acs-arch-desc">Animated three-tier architecture diagram showing Agy-Context-Saver in product hierarchy order: 1. Core ACS as the primary live-session PreToolUse guardrail governing Antigravity's native tools (RTK command compression, 800-line/45 KiB file bounds, 0-turn polling backoff, protected edits, and parent-scoped child access); 2. Visual Context Pack as a conditional Core ACS CLI capability for bulk 64 KiB+ auto-packed (24 KiB+ CLI) multi-file reads rendering lossless 1568x728 Spleen 6x9 PNG pages and a deterministic verbatim factsheet; and 3. ACS-Transcript as a separate local history and recall toolkit for searching, auditing, governing child access, and exporting Antigravity JSONL transcripts.</desc>
   <defs>
     <linearGradient id="archShieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#4F46E5"/>
@@ -334,7 +334,7 @@
 
     <rect x="244" y="398" width="186" height="50" rx="7" fill="var(--card)" stroke="var(--purple-badge-border)" stroke-width="1.2"/>
     <text class="box-title mono" x="337" y="419" style="fill:var(--purple)">agy-context pack</text>
-    <text class="box-sub" x="337" y="435">Spleen 5x8 &#183; zlib (pxpipe)</text>
+    <text class="box-sub" x="337" y="435">Spleen 6x9 &#183; zlib (pxpipe)</text>
 
     <rect x="468" y="398" width="204" height="50" rx="7" fill="var(--card)" stroke="var(--purple-badge-border)" stroke-width="1.2"/>
     <text class="box-title" x="570" y="419">1568x728 PNGs + factsheet</text>

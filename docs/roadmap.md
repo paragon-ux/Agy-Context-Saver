@@ -21,7 +21,7 @@ Agy-Context-Saver divides its work across two distinct modules for Google Antigr
 
 1. **RTK `>= 1.1.0` delegation, Visual Context Pack, and bounded file slices:**
    - Delegated noisy test, build, lint, container, and `git` shell commands to `rtk hook antigravity` while keeping precision inspection tools lossless.
-   - Added pure-Node Visual Context Packing (`agy-context pack` and conditional `read_many_files` auto-pack) rendering `<= 1568x728` Spleen `5x8` PNG pages alongside a deterministic verbatim factsheet at zero external runtime dependencies.
+   - Added pure-Node Visual Context Packing (`agy-context pack` and conditional `read_many_files` auto-pack) rendering `<= 1568x728` Spleen `6x9`-spaced PNG pages alongside a deterministic verbatim factsheet at zero external runtime dependencies.
    - Enforced unified `800`-line / `45 KiB` workspace read bounds, spillover and completed task-log ceilings, and exponential task/subagent polling backoff (including Check #1 expected-completion subagent timers).
 2. **Zero-dependency local transcript engine (`bin/agy-context.mjs`, `lib/transcript-core.mjs`):**
    - Retired default MCP registration so idle sessions pay zero tool-schema token overhead, keeping zero runtime npm dependencies across the entire runtime.

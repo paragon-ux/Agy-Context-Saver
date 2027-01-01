@@ -80,7 +80,7 @@ Core ACS 透過單一全域 `PreToolUse` Hook 管理頂層工作階段、子 Age
 | :--- | :--- |
 | **獨立 RTK** | ACS 沿用 RTK 壓縮終端機輸出，再透過同一 Hook 補齊檔案讀取上限、Visual Context Pack、輪詢退避、關鍵檔案保護以及本機對話檢索與權限控管。 |
 | **MCP 上下文伺服器** *（如 `context-mode`）* | MCP 伺服器需常駐背景行程並在每輪注入工具 Schema；ACS 維持 `0` MCP 伺服器，直接沿用 Antigravity 原生 `read_file` 與 `run_command`。 |
-| **`pxpipe`** | `pxpipe` 透過本機 HTTP 代理攔截 API 流量；ACS 直接於本機 Node.js（`lib/px-core.mjs`）繪製 Spleen 5x8 PNG 並由原生 `read_file` 載入，不介入 API 流量或 OAuth 權杖。 |
+| **`pxpipe`** | `pxpipe` 透過本機 HTTP 代理攔截 API 流量；ACS 直接於本機 Node.js（`lib/px-core.mjs`）繪製 Spleen 5x8（`6x9` 間距）PNG 並由原生 `read_file` 載入，不介入 API 流量或 OAuth 權杖。 |
 
 <details>
 <summary><strong>比較預設 Antigravity 與 Core ACS 防護效果（架構對照圖）</strong></summary>
@@ -97,7 +97,7 @@ Core ACS 透過單一全域 `PreToolUse` Hook 管理頂層工作階段、子 Age
 
 | 能力 | 運作方式 |
 | :--- | :--- |
-| **完整原始碼 + 精確事實清單** | 透過 `lib/px-core.mjs` 與內建 Spleen `5x8` 點陣字型產生 `<= 1568x728` 無失真 PNG，並同步輸出正規表示式、常數、`<`/`<=` 迴圈邊界、Unicode 字串與權杖/URL 字面值的逐字清單，確保精確數值不必單靠細小像素辨識。 |
+| **完整原始碼 + 精確事實清單** | 透過 `lib/px-core.mjs` 與內建 Spleen `5x8` 點陣字型（Gemini 預設 `6x9` 間距、`260` 欄）產生 `<= 1568x728` 無失真 PNG，並同步輸出正規表示式、常數、`<`/`<=` 迴圈邊界、Rust 符號、Unicode 字串與權杖/URL 字面值的逐字清單，確保精確數值不必單靠細小像素辨識。 |
 | **語言感知排版與機敏過濾** | 對 Python、YAML、Makefile、Haskell、Nim 自動切換保留縮排的 3 欄排版（`git diff` 為 2 欄），遵守 `.gitignore`，並略過常見敏感路徑（`.env*`、`*.tfvars*`、`*.tfstate*`、`*.pem`、`*.key`、SSH 私鑰、`secrets/`、`credentials/`、`private-keys/`）。 |
 | **原生平行讀取，編輯前必讀文字** | 在單輪平行原生 `read_file` 中載入全部 PNG 頁面；小檔案（自動觸發 `< 64 KiB` / CLI `< 24 KiB`）維持純文字讀取，且呼叫 `edit_file` 前必定以逐字文字讀取目標檔案。 |
 | **零外部基礎設施** | 僅使用 Node.js 內建 `zlib` 繪製，零 HTTP 代理、零執行期 npm 相依、零 MCP 伺服器。 |
@@ -106,9 +106,9 @@ Core ACS 透過單一全域 `PreToolUse` Hook 管理頂層工作階段、子 Age
 
 ### 實際渲染 PNG 範例
 
-![Visual Context Pack 實際產生的 page-001.png（1568x728，Spleen 5x8 含行號原始碼）](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-example.png)
+![Visual Context Pack 歷史範例 page-001.png（1568x728，Spleen 5x8 含行號原始碼）](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-example.png)
 
-*未經修改的 `page-001.png`（`1568x728`，`83.8 KB`），由 `agy-context pack lib/backoff.mjs scripts/hook/task-guard.mjs lib/access-policy.mjs` 產生（原始碼共 `85.6 KB` -> 4 頁，預估節省 `79.2%` 輸入 Token）。*
+*歷史未經修改的 `5x8` 範例 `page-001.png`（`1568x728`，`83.8 KB`），由 `agy-context pack lib/backoff.mjs scripts/hook/task-guard.mjs lib/access-policy.mjs` 產生（原始碼共 `85.6 KB` -> 4 頁，預估節省 `79.2%` 輸入 Token）。*
 
 ### CLI 範例
 
@@ -129,7 +129,7 @@ agy-context transcript export current --visual --pre-compaction  # 打包壓縮�
 <summary><strong>支援的模型、模式門檻、快取清理與計費折算說明</strong></summary>
 
 - **受支援的 Tier-1 視覺模型：** `PreToolUse` 會自作用中的工作階段自動注入 `--model`（若缺漏則回退至 `transcript.jsonl` 尾端紀錄，獨立終端機預設 `gemini-4`）。支援範圍涵蓋 Gemini 4（Argon、Neon、Carbon、Pro、Flash）、Gemini Helium、Gemini 3.6 至 3.8 Flash、`Orchestrator`（`gemini-pro-orchestrator`）、Claude Opus 5.6（間距排版）與 Claude Fable 5/5.1/5.2；較弱模型（`claude-sonnet-5-5`、`claude-haiku-*`、`gpt-*`）除非傳入 `--force`，否則維持純文字讀取。下方基準數據係於 `gemini-4-neon-high` 上以 JS/TS 任務測得。
-- **事實清單與高解析度載入：** 每次打包皆輸出逐字擷取的 `[REGEXES]`、`[CONSTANTS]`、`[LOOP_BOUNDS]`、`[UNICODE_VERBATIM]` 與 `[TOKENS]` 清單，字形取自經 SHA-256 驗證的 `5.4 KB` 722 字形圖集（`assets/spleen-5x8-gray.bin.gz`），並以 `MediaResolution: "high"` 讀取。
+- **事實清單與高解析度載入：** 每次打包皆輸出逐字擷取的 `[REGEXES]`、`[CONSTANTS]`、`[LOOP_BOUNDS]`、`[SYMBOLS]`、`[UNICODE_VERBATIM]` 與 `[TOKENS]` 清單，字形取自經 SHA-256 驗證的 `5.4 KB` 722 字形圖集（`assets/spleen-5x8-gray.bin.gz`），並以 `MediaResolution: "high"` 讀取。
 - **模式門檻與快取目錄：** `agy-context pack --set-mode <auto|manual|off>`（或 `npx --package=agy-context-saver@latest agy-context pack --set-mode <auto|manual|off>`）會寫入 `<stateDir>/px-config.json`。`auto`（預設）啟用 `>= 64 KiB` 自動打包、`>= 24 KiB` CLI 打包與 `>= 12 KiB` 視覺對話匯出；`manual` 於對話中執行 CLI `pack` 或 `transcript export --visual` 前彈出確認（`force_ask`）；`off` 於 `PreToolUse` 直接拒絕且無法以 `--force` 繞過。受管封裝輸出寫入工作階段內的 `~/.gemini/antigravity/brain/<conversation-id>/scratch/px/`（獨立終端機寫入 `~/.gemini/cache/agy-context-px/`），超過 20 個包或 24 小時自動清理，且 `agy-context uninstall` 僅清理 ACS 建立的打包資料夾。
 - **計費折算公式：** `1 : 0.1 : 5` 依 `non_cache + 0.1 * cache_read + 5 * output` 計算並折算為新增輸入等值（`eq`）；在 `1 : 0.1 : 8`（輸出權重 `8x`）下淨節省為 `-18.6%`。
 
