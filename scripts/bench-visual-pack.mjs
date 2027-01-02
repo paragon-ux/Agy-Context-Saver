@@ -48,6 +48,27 @@ export const DEFAULT_ARMS = [
 export const FLAGSHIP_MODELS = ["gemini-4-neon-high", "gemini-4-carbon-high"];
 export const FLAGSHIP_ARMS = ["native", "v30_6x9_blind", "v31_7x11_pure"];
 
+const BENCH_MARKER_FILE = ".agy-bench-visual-pack-workspace";
+const BENCH_MARKER_CONTENT = "agy-context-saver:bench-visual-pack:v1\n";
+const BENCH_GENERATED_ENTRIES = [
+  "fixture",
+  "mods",
+  "assets",
+  "pack-v30_6x9_blind",
+  "pack-p1_6x9_smart",
+  "pack-v31_7x11",
+  "meta.json"
+];
+const EXPECTED_SOURCE_RELS = [
+  "src/js/config.mjs",
+  "src/js/parser.mjs",
+  "src/js/policy.mjs",
+  "src/js/router.mjs",
+  "src/rust/cache_key.rs",
+  "src/rust/rate_guard.rs",
+  "src/rust/token_gate.rs"
+];
+
 const INPUT_A = Object.freeze({
   tenant: "Org-Vega",
   region: "us-east-4",
@@ -455,12 +476,54 @@ function findLine(content, needle) {
   return -1;
 }
 
+function assertSafeWorkspaceDir(absWork) {
+  const root = path.parse(absWork).root;
+  const home = path.resolve(os.homedir());
+  if (absWork === root || absWork === home || absWork === REPO_ROOT) {
+    throw new Error(`Refusing to use protected directory as benchmark workspace: ${absWork}`);
+  }
+  let stat = null;
+  try {
+    stat = fs.lstatSync(absWork);
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err;
+  }
+  if (!stat) return;
+  if (!stat.isDirectory()) {
+    throw new Error(`Benchmark workspace path exists and is not a directory: ${absWork}`);
+  }
+  const existing = fs.readdirSync(absWork);
+  if (existing.length === 0) return;
+
+  const markerPath = path.join(absWork, BENCH_MARKER_FILE);
+  let hasValidMarker = false;
+  try {
+    const mStat = fs.lstatSync(markerPath);
+    if (mStat.isFile()) {
+      hasValidMarker = fs.readFileSync(markerPath, "utf8").trim() === BENCH_MARKER_CONTENT.trim();
+    }
+  } catch {}
+  if (!hasValidMarker) {
+    throw new Error(
+      `Refusing to overwrite non-empty directory without benchmark marker (${BENCH_MARKER_FILE}): ${absWork}. Pass an empty or new directory path.`
+    );
+  }
+}
+
 export async function prepareWorkspace(workDir) {
+  if (!workDir || typeof workDir !== "string" || !workDir.trim()) {
+    throw new Error("Benchmark workspace directory must be a non-empty path.");
+  }
   const absWork = path.resolve(workDir);
+  assertSafeWorkspaceDir(absWork);
   const fixtureDir = path.join(absWork, "fixture");
   const modDir = path.join(absWork, "mods");
   const assetsDir = path.join(absWork, "assets");
-  fs.rmSync(absWork, { recursive: true, force: true });
+  fs.mkdirSync(absWork, { recursive: true });
+  fs.writeFileSync(path.join(absWork, BENCH_MARKER_FILE), BENCH_MARKER_CONTENT, "utf8");
+  for (const rel of BENCH_GENERATED_ENTRIES) {
+    fs.rmSync(path.join(absWork, rel), { recursive: true, force: true });
+  }
   fs.mkdirSync(path.join(fixtureDir, "src/js"), { recursive: true });
   fs.mkdirSync(path.join(fixtureDir, "src/rust"), { recursive: true });
   fs.mkdirSync(modDir, { recursive: true });
@@ -608,10 +671,7 @@ export function buildPrompt(arm, meta) {
   const { fixtureDir, packs } = meta;
   let readInstructions = "";
   if (arm === "native") {
-    const fileList = [
-      "src/js/config.mjs", "src/js/parser.mjs", "src/js/policy.mjs", "src/js/router.mjs",
-      "src/rust/cache_key.rs", "src/rust/rate_guard.rs", "src/rust/token_gate.rs"
-    ].map((r) => `- ${path.join(fixtureDir, r)}`).join("\n");
+    const fileList = EXPECTED_SOURCE_RELS.map((r) => `- ${path.join(fixtureDir, r)}`).join("\n");
     readInstructions = `ARM: native (plain-text baseline)
 READ INSTRUCTIONS (strictly audited):
 - Read ALL 7 source files below directly as plain text in parallel using native read_file:
@@ -811,17 +871,40 @@ export function scoreAnswer(ans, oracle) {
   return { score, maxScore: 25, checks, parseOk: true };
 }
 
-function auditStreamEvents(streamAudit, arm, meta) {
+function normalizeAuditPath(filePath, baseDir) {
+  const raw = String(filePath || "").trim();
+  if (!raw) return "";
+  const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(baseDir || process.cwd(), raw);
+  let canonical = resolved;
+  try {
+    canonical = fs.realpathSync(resolved);
+  } catch {}
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+function isSucceededToolCall(t) {
+  return String(t?.state || "").toUpperCase() === "DONE" && !t?.hasError;
+}
+
+export function auditStreamEvents(streamAudit, arm, meta) {
   if (!streamAudit || !Array.isArray(streamAudit.tools)) {
     return { ok: false, violations: ["missing_stream_audit"] };
   }
+  const baseDir = meta?.workDir || process.cwd();
   const tools = streamAudit.tools;
   const shellCalls = tools.filter((t) => t.name === "run_command").length;
   const readCalls = tools.filter((t) => t.name === "read_file" || t.name === "view_file");
+  const okReadCalls = readCalls.filter(isSucceededToolCall);
+
   const sourceReads = readCalls.filter((t) => /\.(?:mjs|rs)$/i.test(String(t.p || "")));
+  const okSourceReads = okReadCalls.filter((t) => /\.(?:mjs|rs)$/i.test(String(t.p || "")));
   const pngReads = readCalls.filter((t) => /\.png$/i.test(String(t.p || "")));
-  const pngHighCount = pngReads.filter((t) => String(t.res || "").toLowerCase() === "high").length;
-  const factsheetReads = readCalls.filter((t) => /factsheet\.txt$/i.test(String(t.p || ""))).length;
+  const okPngReads = okReadCalls.filter((t) => /\.png$/i.test(String(t.p || "")));
+  const okPngHighReads = okPngReads.filter((t) => String(t.res || "").toLowerCase() === "high");
+  const allFactsheetReads = readCalls.filter((t) => /factsheet\.txt$/i.test(String(t.p || "")));
+  const okFactsheetReads = okReadCalls.filter((t) => /factsheet\.txt$/i.test(String(t.p || "")));
+  const failedReadCalls = readCalls.length - okReadCalls.length;
+
   const sliceLens = sourceReads.map((t) => {
     if (Number.isInteger(t.s) && Number.isInteger(t.e) && t.e >= t.s) return t.e - t.s + 1;
     return Infinity;
@@ -829,22 +912,76 @@ function auditStreamEvents(streamAudit, arm, meta) {
   const maxSliceLines = sliceLens.length ? Math.max(...sliceLens) : 0;
   const totalSliceLines = sliceLens.reduce((acc, n) => acc + (Number.isFinite(n) ? n : 9999), 0);
 
+  const expectedSources = EXPECTED_SOURCE_RELS.map((rel) =>
+    normalizeAuditPath(path.join(meta.fixtureDir, rel), baseDir)
+  );
+  const readSourcePaths = new Set(okSourceReads.map((t) => normalizeAuditPath(t.p, baseDir)));
+
   let compliant = true;
   const violations = [];
+  let distinctSourceReads = 0;
+  let distinctPngHighReads = 0;
+
   if (shellCalls > 0) { compliant = false; violations.push(`shell_calls=${shellCalls}`); }
   if (arm === "native") {
-    if (sourceReads.length < 7) { compliant = false; violations.push(`source_reads=${sourceReads.length}<7`); }
+    const missingSources = expectedSources.filter((p) => !readSourcePaths.has(p));
+    distinctSourceReads = expectedSources.length - missingSources.length;
+    if (missingSources.length > 0) {
+      compliant = false;
+      violations.push(`missing_sources=${missingSources.length}/${expectedSources.length}`);
+    }
     if (pngReads.length > 0) { compliant = false; violations.push(`png_reads=${pngReads.length}`); }
-  } else if (arm === "v30_6x9_blind" || arm === "p1_6x9_smart" || arm === "v31_7x11_pure") {
-    const expPages = meta.packs[arm === "v31_7x11_pure" ? "v31_7x11" : arm].pageCount;
-    if (sourceReads.length > 0) { compliant = false; violations.push(`forbidden_source_reads=${sourceReads.length}`); }
-    if (pngHighCount < expPages) { compliant = false; violations.push(`png_high=${pngHighCount}<${expPages}`); }
-    if (factsheetReads < 1) { compliant = false; violations.push("missing_factsheet_read"); }
-  } else if (arm === "v31_7x11_cal") {
-    const expPages = meta.packs.v31_7x11.pageCount;
-    if (pngHighCount < expPages) { compliant = false; violations.push(`png_high=${pngHighCount}<${expPages}`); }
-    if (factsheetReads < 1) { compliant = false; violations.push("missing_factsheet_read"); }
-    if (maxSliceLines > 60) { compliant = false; violations.push(`slice_exceeded_60=${maxSliceLines}`); }
+    if (allFactsheetReads.length > 0) { compliant = false; violations.push(`factsheet_reads=${allFactsheetReads.length}`); }
+  } else if (arm === "v30_6x9_blind" || arm === "p1_6x9_smart" || arm === "v31_7x11_pure" || arm === "v31_7x11_cal") {
+    const packKey = (arm === "v31_7x11_pure" || arm === "v31_7x11_cal") ? "v31_7x11" : arm;
+    const pk = meta.packs[packKey];
+    const expectedPages = pk.pagePaths.map((p) => normalizeAuditPath(p, baseDir));
+    const expectedPageSet = new Set(expectedPages);
+    const expectedFactsheet = normalizeAuditPath(pk.factsheetPath, baseDir);
+
+    const readHighPages = new Set(
+      okPngHighReads
+        .map((t) => normalizeAuditPath(t.p, baseDir))
+        .filter((p) => expectedPageSet.has(p))
+    );
+    distinctPngHighReads = readHighPages.size;
+    const missingPages = expectedPages.filter((p) => !readHighPages.has(p));
+    const unexpectedPngReads = pngReads.filter((t) => !expectedPageSet.has(normalizeAuditPath(t.p, baseDir)));
+    const hasExpectedFactsheet = okReadCalls.some((t) => normalizeAuditPath(t.p, baseDir) === expectedFactsheet);
+    const unexpectedFactsheetReads = allFactsheetReads.filter(
+      (t) => normalizeAuditPath(t.p, baseDir) !== expectedFactsheet
+    );
+
+    if (arm !== "v31_7x11_cal" && sourceReads.length > 0) {
+      compliant = false;
+      violations.push(`forbidden_source_reads=${sourceReads.length}`);
+    }
+    if (arm === "v31_7x11_cal") {
+      distinctSourceReads = readSourcePaths.size;
+      if (maxSliceLines > 60) {
+        compliant = false;
+        violations.push(`slice_exceeded_60=${maxSliceLines}`);
+      }
+    }
+    if (missingPages.length > 0) {
+      compliant = false;
+      violations.push(`missing_png_high=${missingPages.length}/${expectedPages.length}`);
+    }
+    if (unexpectedPngReads.length > 0) {
+      compliant = false;
+      violations.push(`unexpected_png_reads=${unexpectedPngReads.length}`);
+    }
+    if (!hasExpectedFactsheet) {
+      compliant = false;
+      violations.push("missing_factsheet_read");
+    }
+    if (unexpectedFactsheetReads.length > 0) {
+      compliant = false;
+      violations.push(`unexpected_factsheet_reads=${unexpectedFactsheetReads.length}`);
+    }
+  } else {
+    compliant = false;
+    violations.push(`unknown_arm=${arm}`);
   }
 
   return {
@@ -854,11 +991,14 @@ function auditStreamEvents(streamAudit, arm, meta) {
     modelTurns: Number(streamAudit.modelTurns) || 0,
     shellCalls,
     sourceReadCount: sourceReads.length,
+    distinctSourceReads,
     maxSliceLines: Number.isFinite(maxSliceLines) ? maxSliceLines : -1,
     totalSliceLines: Number.isFinite(totalSliceLines) ? totalSliceLines : -1,
     pngReads: pngReads.length,
-    pngHighCount,
-    factsheetReads
+    pngHighCount: okPngHighReads.length,
+    distinctPngHighReads,
+    factsheetReads: okFactsheetReads.length,
+    failedReadCalls
   };
 }
 
@@ -903,14 +1043,16 @@ function runAgySingle({ model, prompt, cwd, timeoutSec = 420 }) {
             if (ctx > peakContextTokens) peakContextTokens = ctx;
           }
         } else if (su.step_type === "tool" && su.tool_info) {
+          const prev = toolsByStep.get(su.step_index);
           const p = su.tool_info.parameters || {};
           toolsByStep.set(su.step_index, {
-            name: su.tool_info.name || su.tool_name || "",
-            p: p.Path ?? p.CommandLine ?? "",
-            s: p.StartLine ?? null,
-            e: p.EndLine ?? null,
-            res: p.ImageOptions?.MediaResolution ?? null,
-            state: su.state
+            name: su.tool_info.name || su.tool_name || prev?.name || "",
+            p: p.Path ?? p.CommandLine ?? prev?.p ?? "",
+            s: p.StartLine ?? prev?.s ?? null,
+            e: p.EndLine ?? prev?.e ?? null,
+            res: p.ImageOptions?.MediaResolution ?? prev?.res ?? null,
+            state: su.state,
+            hasError: Boolean(su.tool_info.error)
           });
         }
       } else if (ev.event === "result" && ev.result) {
@@ -1106,6 +1248,70 @@ async function runSelfTest() {
     }
     assert.equal(livePx.resolvePxModelProfile("claude-opus-5-5-high").supported, false, "Claude must fail closed by default");
 
+    // Verify prepareWorkspace refuses non-empty directories without benchmark marker
+    const foreignDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-bench-foreign-"));
+    try {
+      const sentinel = path.join(foreignDir, "keep.txt");
+      fs.writeFileSync(sentinel, "do-not-delete\n", "utf8");
+      await assert.rejects(() => prepareWorkspace(foreignDir), /without benchmark marker/);
+      assert.equal(fs.readFileSync(sentinel, "utf8"), "do-not-delete\n");
+    } finally {
+      fs.rmSync(foreignDir, { recursive: true, force: true });
+    }
+
+    // Verify re-preparing a benchmark-owned directory preserves non-generated sibling files (e.g. results.jsonl)
+    const siblingKeep = path.join(tmpDir, "results.jsonl");
+    fs.writeFileSync(siblingKeep, "{\"keep\":true}\n", "utf8");
+    const meta2 = await prepareWorkspace(tmpDir);
+    assert.equal(fs.readFileSync(siblingKeep, "utf8"), "{\"keep\":true}\n");
+
+    // Verify stream audit enforces distinct expected targets and DONE state without errors
+    const allSourcesOk = EXPECTED_SOURCE_RELS.map((rel) => ({
+      name: "read_file",
+      p: path.join(meta2.fixtureDir, rel),
+      s: null,
+      e: null,
+      res: null,
+      state: "DONE",
+      hasError: false
+    }));
+    assert.equal(auditStreamEvents({ tools: allSourcesOk }, "native", meta2).ok, true);
+    const dupSourceReads = Array.from({ length: 7 }, () => ({ ...allSourcesOk[0] }));
+    assert.equal(auditStreamEvents({ tools: dupSourceReads }, "native", meta2).ok, false);
+    const failedSourceReads = allSourcesOk.map((t, i) => (i === 0 ? { ...t, state: "ERROR", hasError: true } : t));
+    assert.equal(auditStreamEvents({ tools: failedSourceReads }, "native", meta2).ok, false);
+
+    const pk31 = meta2.packs.v31_7x11;
+    const allPackOk = [
+      { name: "read_file", p: pk31.factsheetPath, s: null, e: null, res: null, state: "DONE", hasError: false },
+      ...pk31.pagePaths.map((p) => ({ name: "read_file", p, s: null, e: null, res: "high", state: "DONE", hasError: false }))
+    ];
+    assert.equal(auditStreamEvents({ tools: allPackOk }, "v31_7x11_pure", meta2).ok, true);
+    const dupPackReads = [
+      allPackOk[0],
+      ...Array.from({ length: pk31.pageCount }, () => ({ ...allPackOk[1] }))
+    ];
+    assert.equal(auditStreamEvents({ tools: dupPackReads }, "v31_7x11_pure", meta2).ok, false);
+    const failedPageRead = allPackOk.map((t, i) => (i === 1 ? { ...t, state: "ERROR", hasError: true } : t));
+    assert.equal(auditStreamEvents({ tools: failedPageRead }, "v31_7x11_pure", meta2).ok, false);
+    const failedFactsheetRead = allPackOk.map((t, i) => (i === 0 ? { ...t, state: "ERROR", hasError: true } : t));
+    assert.equal(auditStreamEvents({ tools: failedFactsheetRead }, "v31_7x11_pure", meta2).ok, false);
+    const wrongPackRead = [
+      ...allPackOk,
+      { name: "read_file", p: meta2.packs.v30_6x9_blind.pagePaths[0], s: null, e: null, res: "high", state: "DONE", hasError: false }
+    ];
+    assert.equal(auditStreamEvents({ tools: wrongPackRead }, "v31_7x11_pure", meta2).ok, false);
+    const calOk = [
+      ...allPackOk,
+      { name: "read_file", p: path.join(meta2.fixtureDir, EXPECTED_SOURCE_RELS[0]), s: 1, e: 60, res: null, state: "DONE", hasError: false }
+    ];
+    assert.equal(auditStreamEvents({ tools: calOk }, "v31_7x11_cal", meta2).ok, true);
+    const calTooWide = [
+      ...allPackOk,
+      { name: "read_file", p: path.join(meta2.fixtureDir, EXPECTED_SOURCE_RELS[0]), s: 1, e: 61, res: null, state: "DONE", hasError: false }
+    ];
+    assert.equal(auditStreamEvents({ tools: calTooWide }, "v31_7x11_cal", meta2).ok, false);
+
     console.log(JSON.stringify({
       selfTest: "PASS",
       fixtureBytes: meta.oracle.totalBytes,
@@ -1145,21 +1351,39 @@ async function main() {
     return;
   }
   if (opts.prepare) {
+    if (typeof opts.prepare !== "string") {
+      throw new Error("--prepare requires a directory path argument.");
+    }
     const meta = await prepareWorkspace(opts.prepare);
     console.log(JSON.stringify({ prepared: meta.workDir, packs: meta.packs, oracle: meta.oracle }, null, 2));
     return;
   }
   if (opts.summarize) {
+    if (typeof opts.summarize !== "string") {
+      throw new Error("--summarize requires a JSONL file path argument.");
+    }
     summarizeResults(opts.summarize);
     return;
   }
   if (opts.run) {
+    if (opts["work-dir"] === true) {
+      throw new Error("--work-dir requires a directory path argument.");
+    }
+    if (opts.out === true) {
+      throw new Error("--out requires a file path argument.");
+    }
     const workDir = path.resolve(opts["work-dir"] || path.join(os.tmpdir(), "agy-official-bench"));
     const outPath = path.resolve(opts.out || path.join(workDir, "results.jsonl"));
     const metaPath = path.join(workDir, "meta.json");
-    const meta = fs.existsSync(metaPath) && opts.resume
-      ? JSON.parse(fs.readFileSync(metaPath, "utf8"))
-      : await prepareWorkspace(workDir);
+    let meta;
+    if (opts.resume) {
+      if (!fs.existsSync(metaPath)) {
+        throw new Error(`Cannot --resume: missing ${metaPath}. Run --prepare "${workDir}" or omit --resume on a new/empty directory.`);
+      }
+      meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    } else {
+      meta = await prepareWorkspace(workDir);
+    }
     const models = opts.models ? opts.models.split(",").map((s) => s.trim()).filter(Boolean) : DEFAULT_MODELS;
     const arms = opts.arms ? opts.arms.split(",").map((s) => s.trim()).filter(Boolean) : DEFAULT_ARMS;
     const planMode = opts.plan || "official";
