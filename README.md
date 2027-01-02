@@ -31,7 +31,7 @@
 
 ## Quick Start
 
-Requires **Node.js 22+** and Google Antigravity Desktop / IDE 2.0+ or `agy` CLI on Linux, macOS, or Windows (tested on `agy` 1.6.1).
+Requires **Node.js 22+** and Google Antigravity Desktop / IDE 2.0+ or `agy` CLI on Linux, macOS, or Windows (tested on `agy` 1.6.1 to 1.6.7).
 
 ```bash
 npx --package=agy-context-saver@latest agy-context setup
@@ -58,7 +58,7 @@ Uninstall leaves other plugins, third-party MCP servers, your own files in `scra
 ### What you type & what your agent sees
 
 - **What you type:** Nothing new in daily chat. Ask questions, inspect code, and run tests normally; when you ask about earlier work ("what command failed before compaction?", "export this session as Markdown"), the agent runs `agy-context transcript` automatically. Six transcript commands (`read`, `list`, `health`, `query`, `step`, `export`) and `agy-context pack` also run directly in any terminal.
-- **What your agent sees:** Always-loaded `rules/AGENTS.md` (`3.4 KB`), 11 on-demand reference pages (5 Core ACS, 6 ACS-Transcript), and short hints when a read or polling loop crosses a limit. For transcripts, it receives compact summaries with step/line pointers, catches failures that return exit code 0, and surfaces token/compaction stats instead of dumping raw JSONL.
+- **What your agent sees:** Always-loaded `rules/AGENTS.md` (`3.5 KB`), 11 on-demand reference pages (5 Core ACS, 6 ACS-Transcript), and short hints when a read or polling loop crosses a limit. For transcripts, it receives compact summaries with step/line pointers, catches failures that return exit code 0, and surfaces token/compaction stats instead of dumping raw JSONL.
 
 ---
 
@@ -93,7 +93,7 @@ Core ACS governs top-level sessions, direct subagents, and `/swarm` workers thro
 
 ## 2. Visual Context Pack (proxy-free, pxpipe-style PNG reads for Gemini 4)
 
-Reading 5 to 8 large files as raw text fills a context window quickly, while outline-only code summaries drop implementation bodies and lead agents to duplicate helpers. **Visual Context Pack** (`agy-context pack`) renders full line-numbered source files into compact PNG pages alongside an exact text factsheet, cutting fresh input tokens by **`-51.9%`** because vision models bill images by pixel dimensions instead of character count.
+Reading 5 to 8 large files as raw text fills a context window quickly, while outline-only code summaries drop implementation bodies and lead agents to duplicate helpers. **Visual Context Pack** (`agy-context pack`) renders full line-numbered source files into compact PNG pages alongside an exact text factsheet, cutting fresh input tokens by **`-51.9%`** in the `N=3` real-repository campaign (and **`-24.3%` to `-30.5%`** billable cost at **`1.14x` to `1.28x`** speed in the `v3.1.0` `7x11` density ablation) because vision models bill images by pixel dimensions instead of character count.
 
 | Capability | How it works |
 | :--- | :--- |
@@ -102,7 +102,7 @@ Reading 5 to 8 large files as raw text fills a context window quickly, while out
 | **Native reads, text before edit** | Loads all PNG pages in one parallel native `read_file` turn, keeps small files (`< 64 KiB` auto / `< 24 KiB` CLI) on plain text, and uses narrow verbatim text slices (`<= 60` lines) before calling `edit_file`, quoting exact syntax, or verifying un-factsheeted literals and comments. |
 | **Zero external infrastructure** | Pure Node.js `zlib` rendering with zero HTTP proxy, zero runtime npm dependencies, and zero MCP servers. |
 
-![Core ACS Visual Context Pack vs. Native File Reading N=3 Benchmark](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-benchmark.svg)
+![Visual Context Pack cross-model density ablation: accuracy and billable cost across 5 models](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-density-ablation.svg)
 
 ### Sample rendered PNG output
 
@@ -128,17 +128,15 @@ agy-context transcript export current --visual --pre-compaction  # Pack pre-comp
 <details>
 <summary><strong>Supported models, mode details, cache cleanup &amp; billing math</strong></summary>
 
-- **Supported vision models (Gemini 4 family):** `PreToolUse` auto-injects `--model` from the active session (falling back to trailing `transcript.jsonl`, or `gemini-4` in standalone terminals). Supported models cover Gemini 4 (Argon, Neon, Carbon, Hydrogen, Pro, Flash), Gemini Helium, and `Orchestrator` (`gemini-pro-orchestrator`, `Orchestrator (Neon|Carbon)`); non-Gemini-4 models (including Claude, Gemini 3.x, and GPT) and `lite` variants stay on plain text unless `--force` is passed. Benchmarks below ran on JS/TS workloads with `gemini-4-neon-high`.
+- **Supported vision models (Gemini 4 family):** `PreToolUse` auto-injects `--model` from the active session (falling back to trailing `transcript.jsonl`, or `gemini-4` in standalone terminals). Supported models cover Gemini 4 (Argon, Neon, Carbon, Hydrogen, Pro, Flash), Gemini Helium, and `Orchestrator` (`gemini-pro-orchestrator`, `Orchestrator (Neon|Carbon)`); non-Gemini-4 models (including Claude, Gemini 3.x, and GPT) and `lite` variants stay on plain text unless `--force` is passed. The 37-run density ablation below spans JS + Rust across four Gemini 4 models and Claude Opus 5.5 High; the `N=3` real-repo benchmark below ran on JS/TS with `gemini-4-neon-high`.
 - **Factsheet & image loading:** Each pack emits verbatim `[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[SYMBOLS]`, `[UNICODE_VERBATIM]`, and `[TOKENS]` sections, rendered from a `5.4 KB` SHA-256-verified 722-glyph atlas (`assets/spleen-5x8-gray.bin.gz`), and read at `MediaResolution: "high"`.
 - **Mode thresholds & storage:** `agy-context pack --set-mode <auto|manual|off>` (or `npx --package=agy-context-saver@latest agy-context pack --set-mode <auto|manual|off>`) writes `<stateDir>/px-config.json`. `auto` (default) enables `>= 64 KiB` auto-pack, `>= 24 KiB` CLI packing, and `>= 12 KiB` visual transcript export; `manual` prompts (`force_ask`) before running CLI `pack` or `transcript export --visual` in chat; `off` hard-denies visual packing in `PreToolUse` with no `--force` bypass. Managed packs write to `~/.gemini/antigravity/brain/<conversation-id>/scratch/px/` in sessions (or `~/.gemini/cache/agy-context-px/` in standalone terminals), auto-prune past 20 packs or 24 hours, and `agy-context uninstall` removes only pack folders created by ACS.
-- **Billable equivalent legend:** `1 : 0.1 : 5` weights `non_cache + 0.1 * cache_read + 5 * output`, reported in fresh-input equivalents (`eq`); `1 : 0.1 : 8` weights output at `8x` (`-18.6%` net savings).
+- **Billable equivalent legend:** `1 : 0.1 : 5` weights `non_cache + 0.1 * cache_read + 5 * output`, reported in fresh-input equivalents (`eq`); `1 : 0.1 : 8` weights output at `8x` (`-20.6%` pure / `-28.8%` calibrated on the `v3.1.0` `7x11` ablation; `-18.6%` on the `v3.0` `N=3` real-repo suite).
 
 </details>
 
 <details>
-<summary><strong>Cross-model 6x9 vs. 7x11 density ablation chart &amp; pooled table (37 runs, 5 models)</strong></summary>
-
-![Visual Context Pack cross-model density ablation: accuracy and billable cost across 5 models](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-density-ablation.svg)
+<summary><strong>Cross-model 6x9 vs. 7x11 density ablation pooled table (37 runs, 5 models)</strong></summary>
 
 | Arm (`Iter 1`, pooled across all 5 models) | Exact `25/25` | Total score | Billable (`1 : 0.1 : 5`) | Delta vs. Native | Avg peak context | Total duration |
 | :--- | :---: | :---: | ---: | :---: | ---: | ---: |
@@ -154,6 +152,8 @@ Full per-model tables, `N=3` flagship variance bounds (`gemini-4-neon-high` and 
 
 <details>
 <summary><strong>Real-repository N=3 benchmark methodology and full tables (18 runs, retired v3.0 6x9 layout)</strong></summary>
+
+![Core ACS Visual Context Pack vs. Native File Reading N=3 Benchmark (retired v3.0 6x9 layout)](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-benchmark.svg)
 
 We ran 3 matched multi-file workloads (`162 KB` to `265 KB`, 5 to 8 real repository files each) for `N=3` iterations in alternating order on `gemini-4-neon-high` (`9` ACS vs. `9` plugin-isolated native runs via `agy plugin disable/enable agy-context-saver` with `agy-context` removed from `PATH`, headless, `0` prompt hints; iteration 2 flipped run order across all 3 workloads). The ACS arm discovered and invoked `agy-context pack` on **9/9** runs (`0/9` on native), including reading the single edited file as verbatim text alongside packed PNGs for the 4 context files in the feature-edit workload. A Turn-1 flip probe on the same model measured the always-loaded footprint of `rules/AGENTS.md` (`3,394 B`) plus skill metadata at **`+1,257` initial input tokens** (`17,193` ACS vs. `15,936` native, `0` MCP schemas).
 
@@ -220,7 +220,7 @@ Full 5-workload suite and methodology: [Context savings and benchmarks](https://
 
 *Breaking Prefix Compounding and Visual Squinting in Coding Agents: Structured Local Transcript Retrieval and Legibility-Calibrated Bitmap Packing* (paragon-ux, Agy-Context-Saver `v3.1.0`, January 2027) consolidates the ACS-Transcript prefix-compounding study and the 37-run Visual Context Pack density ablation with 26 verified references and reproducible evaluation artifacts.
 
-- [Read the web paper](https://paragon-ux.github.io/Agy-Context-Saver/paper/) or [download the compiled LaTeX PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf) (`10` pages, single-column ICLR style)
+- [Read the web paper](https://paragon-ux.github.io/Agy-Context-Saver/paper/) or [download the compiled LaTeX PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf) (`10` pages, single-column preprint)
 - [LaTeX source and BibTeX](https://github.com/paragon-ux/Agy-Context-Saver/tree/main/paper) · [37-run raw JSONL dataset](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/data/visual-pack-ablation-37runs.jsonl) · [Reproduction harness](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/scripts/bench-visual-pack.mjs)
 
 ### Guides & references
@@ -259,7 +259,7 @@ If you cite the paper, benchmarks, or Agy-Context-Saver in research or engineeri
 Agy-Context-Saver builds directly on open-source tools and bitmap font work from these projects:
 
 - **[RTK (Rust Token Killer)](https://github.com/rtk-ai/rtk)** by RTK AI Labs: powers Core ACS's terminal output compression for builds, test runners, and `git` commands (`agy-context setup` provisions a SHA-256-verified binary, `>= 1.1.0`).
-- **[`teamchong/pxpipe`](https://github.com/teamchong/pxpipe)** and `claude-image-proxy` contributors: pioneered Spleen `5x8` visual code packing for vision models and inspired Visual Context Pack's proxy-free Node.js renderer (`lib/px-core.mjs`, [MIT License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/PXPIPE_LICENSE.txt)).
+- **[`teamchong/pxpipe`](https://github.com/teamchong/pxpipe)** and `claude-image-proxy` contributors: built the Spleen `5x8` visual code proxy that inspired Visual Context Pack's proxy-free Node.js renderer (`lib/px-core.mjs`, [MIT License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/PXPIPE_LICENSE.txt)).
 - **[Spleen](https://github.com/fcambus/spleen)** by Frederic Cambus ([BSD-2-Clause License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/SPLEEN_LICENSE.txt)) and **[GNU Unifont 16.0.04](https://unifoundry.com/unifont/)** by Roman Czyborra and Paul Hardy ([OFL-1.1 or GPL-2.0-or-later with Font Exception](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/UNIFONT_LICENSE.txt)): supply the bundled ASCII and Unicode fallback glyphs in `assets/spleen-5x8-gray.bin.gz`.
 
 ## License
