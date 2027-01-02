@@ -1,6 +1,6 @@
 # Architecture & Internals
 
-Agy-Context-Saver (v3.0.0) separates live-session protection (**Core ACS**, including the built-in **Visual Context Pack** engine) from local log recall and forensics (**ACS-Transcript**). Core ACS pairs a thin lazy-loaded `PreToolUse` hook router (`scripts/execution-guard-hook.mjs` -> `scripts/hook/{file,shell,task}-guard.mjs`), shared lifecycle helpers (`lib/path-guards.mjs`, `lib/access-policy.mjs`, `lib/backoff.mjs`, `lib/px-core.mjs` + `assets/spleen-5x8-gray.bin.gz`, `scripts/state-dir.mjs`, `scripts/rtk-run.mjs`), and RTK (1.1.0+). ACS-Transcript runs its streaming JSONL engine (`lib/transcript-core.mjs`, `bin/agy-context.mjs`) behind an isolated module boundary ready for standalone extraction.
+Agy-Context-Saver (v3.1.0) separates live-session protection (**Core ACS**, including the built-in **Visual Context Pack** engine) from local log recall and forensics (**ACS-Transcript**). Core ACS pairs a thin lazy-loaded `PreToolUse` hook router (`scripts/execution-guard-hook.mjs` -> `scripts/hook/{file,shell,task}-guard.mjs`), shared lifecycle helpers (`lib/path-guards.mjs`, `lib/access-policy.mjs`, `lib/backoff.mjs`, `lib/px-core.mjs` + `assets/spleen-5x8-gray.bin.gz`, `scripts/state-dir.mjs`, `scripts/rtk-run.mjs`), and RTK (1.1.0+). ACS-Transcript runs its streaming JSONL engine (`lib/transcript-core.mjs`, `bin/agy-context.mjs`) behind an isolated module boundary ready for standalone extraction.
 
 ![Agy-Context-Saver and RTK execution topology](assets/architecture-overview.svg)
 

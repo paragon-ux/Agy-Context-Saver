@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-context-saver",
   "displayName": "Agy-Context-Saver",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Save tokens in Google Antigravity: RTK shell compression, Visual Context Pack bulk PNGs, file-read caps, polling backoff, and local transcript recall.",
   "logo": "assets/logo.svg",
   "author": {
