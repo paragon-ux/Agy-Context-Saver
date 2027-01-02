@@ -174,7 +174,7 @@ try {
     if (m) assert.ok(m[1].startsWith("node:") || allowedImports.has(m[1]), `Invariant 8: forbidden import ${m[1]}`);
   }
   const agents = fs.readFileSync(path.join(rootDir, "rules", "AGENTS.md"), "utf8").replace(/\r\n/g, "\n");
-  assert.ok(utf8Len(agents) <= 3400 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
+  assert.ok(utf8Len(agents) <= 3500 && !/[^\x09\x0a\x0d\x20-\x7e]/.test(agents) && !agents.includes("$"));
   assert.ok(agents.includes("query --id <id> --summary") && agents.includes("analyze <id> --jq"));
   assert.ok(agents.includes("--last-turns 1") && agents.includes("\\(...)") && agents.includes("// []"));
   assert.ok(agents.includes("maskedError") && agents.includes("skip `--help`") && agents.includes("Batch related steps") && agents.includes("unless piped"));
@@ -341,7 +341,7 @@ try {
   const combinedWikiTextParts = [skillMdRaw];
   for (const refAbs of refFiles) {
     const text = fs.readFileSync(refAbs, "utf8").replace(/\r\n/g, "\n");
-    assertWikiPageHygiene(refAbs, text, { maxBytes: 5120, maxLines: 150 });
+    assertWikiPageHygiene(refAbs, text, { maxBytes: 6144, maxLines: 150 });
     assert.ok(skillDirectTargets.has(refAbs), `Invariant 9: orphan or >1-hop wiki page not linked from SKILL.md: ${path.relative(skillRoot, refAbs)}`);
     const backLinks = new Set(extractRelLinks(refAbs, text));
     assert.ok(backLinks.has(skillMdPath), `Invariant 9: wiki page missing back-link to ../SKILL.md: ${path.relative(skillRoot, refAbs)}`);

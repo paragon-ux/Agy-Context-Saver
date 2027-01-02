@@ -34,6 +34,7 @@ import {
   PX_MAX_PAGES_HARD,
   PX_MAX_TOTAL_SOURCE_BYTES,
   classifyPackFile,
+  clampFactsheetForJson,
   formatVisualPackSummary,
   isSkippablePackPath,
   loadSpleenAtlas,
@@ -1340,7 +1341,7 @@ const TRANSCRIPT_HANDLERS = {
           factsheetPath: packed.factsheetPath,
           manifestPath: packed.manifestPath,
           manifest: packed.manifest,
-          factsheet: packed.factsheet.text
+          ...clampFactsheetForJson(packed.factsheet.text, packed.factsheetPath)
         }, null, 2));
       } else {
         console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "transcript", notices }));
@@ -2398,7 +2399,7 @@ function handlePackCommand(rest) {
       manifestPath: packed.manifestPath,
       manifest: packed.manifest,
       ...(notices.length ? { notices } : {}),
-      factsheet: packed.factsheet.text
+      ...clampFactsheetForJson(packed.factsheet.text, packed.factsheetPath)
     }, null, 2));
   } else {
     console.log(formatVisualPackSummary(packed, { maxInlineBytes: INLINE_SAFE_CHARS - 100, kind: "code", notices }));

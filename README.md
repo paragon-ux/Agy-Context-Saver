@@ -80,7 +80,7 @@ Core ACS governs top-level sessions, direct subagents, and `/swarm` workers thro
 | :--- | :--- |
 | **Standalone RTK** | ACS uses RTK for terminal log compression, then adds file-read limits, Visual Context Pack, polling backoff, protected edits, and local transcript search/access controls in one hook. |
 | **MCP context servers** *(e.g. `context-mode`)* | MCP servers run a background process and inject tool schemas on every turn. ACS uses `0` MCP servers and keeps Antigravity's native `read_file` and `run_command` tools. |
-| **`pxpipe`** | `pxpipe` intercepts API requests through a local HTTP proxy. ACS renders Spleen 5x8 PNGs locally in Node.js (`lib/px-core.mjs`) and loads them with native `read_file`, without touching API traffic or OAuth tokens. |
+| **`pxpipe`** | `pxpipe` intercepts API requests through a local HTTP proxy. ACS renders Spleen 5x8 (6x9-spaced) PNGs locally in Node.js (`lib/px-core.mjs`) and loads them with native `read_file`, without touching API traffic or OAuth tokens. |
 
 <details>
 <summary><strong>Compare default Antigravity vs. Core ACS guardrails (visual overview)</strong></summary>
@@ -97,7 +97,7 @@ Reading 5 to 8 large files as raw text fills a context window quickly, while out
 
 | Capability | How it works |
 | :--- | :--- |
-| **Full code + exact factsheet** | Renders lossless `<= 1568x728` PNG pages (`lib/px-core.mjs` + bundled Spleen `5x8` bitmap font) paired with a verbatim factsheet of regexes, constants, `<`/`<=` loop bounds, Unicode strings, and token/URL literals so exact values never rely on tiny pixels alone. |
+| **Full code + exact factsheet** | Renders lossless `<= 1568x728` PNG pages (`lib/px-core.mjs` + bundled Spleen `5x8` bitmap font with `6x9` spacing at `260` cols on Gemini) paired with a verbatim factsheet of regexes, constants, `<`/`<=` loop bounds, Rust symbols, Unicode strings, and token/URL literals so exact values never rely on tiny pixels alone. |
 | **Language-aware &amp; secret-filtered** | Switches to 3-column indentation-safe layouts for Python, YAML, Makefile, Haskell, and Nim (2 columns for `git diff`), respects `.gitignore`, and skips common secret paths (`.env*`, `*.tfvars*`, `*.tfstate*`, `*.pem`, `*.key`, SSH keys, `secrets/`, `credentials/`, `private-keys/`). |
 | **Native reads, text before edit** | Loads all PNG pages in one parallel native `read_file` turn, keeps small files (`< 64 KiB` auto / `< 24 KiB` CLI) on plain text, and reads any target file as verbatim text before calling `edit_file`. |
 | **Zero external infrastructure** | Pure Node.js `zlib` rendering with zero HTTP proxy, zero runtime npm dependencies, and zero MCP servers. |
@@ -106,9 +106,9 @@ Reading 5 to 8 large files as raw text fills a context window quickly, while out
 
 ### Sample rendered PNG output
 
-![Sample rendered Visual Context Pack page-001.png (1568x728, Spleen 5x8 line-numbered source code)](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-example.png)
+![Sample historical Visual Context Pack page-001.png (1568x728, Spleen 5x8 line-numbered source code)](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-example.png)
 
-*Unmodified `page-001.png` (`1568x728`, `83.8 KB`) from `agy-context pack lib/backoff.mjs scripts/hook/task-guard.mjs lib/access-policy.mjs` (`85.6 KB` total -> 4 pages, `79.2%` est. input saved).*
+*Historical unmodified `5x8` capture `page-001.png` (`1568x728`, `83.8 KB`) from `agy-context pack lib/backoff.mjs scripts/hook/task-guard.mjs lib/access-policy.mjs` (`85.6 KB` total -> 4 pages, `79.2%` est. input saved).*
 
 ### CLI examples
 
@@ -129,7 +129,7 @@ agy-context transcript export current --visual --pre-compaction  # Pack pre-comp
 <summary><strong>Supported models, mode details, cache cleanup &amp; billing math</strong></summary>
 
 - **Supported Tier-1 vision profiles:** `PreToolUse` auto-injects `--model` from the active session (falling back to trailing `transcript.jsonl`, or `gemini-4` in standalone terminals). Supported profiles cover Gemini 4 (Argon, Neon, Carbon, Pro, Flash), Gemini Helium, Gemini 3.6 to 3.8 Flash, `Orchestrator` (`gemini-pro-orchestrator`), Claude Opus 5.6 (spaced), and Claude Fable 5/5.1/5.2; weaker models (`claude-sonnet-5-5`, `claude-haiku-*`, `gpt-*`) stay on plain text unless `--force` is passed. Benchmarks below ran on JS/TS workloads with `gemini-4-neon-high`.
-- **Factsheet & image loading:** Each pack emits verbatim `[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[UNICODE_VERBATIM]`, and `[TOKENS]` sections, rendered from a `5.4 KB` SHA-256-verified 722-glyph atlas (`assets/spleen-5x8-gray.bin.gz`), and read at `MediaResolution: "high"`.
+- **Factsheet & image loading:** Each pack emits verbatim `[REGEXES]`, `[CONSTANTS]`, `[LOOP_BOUNDS]`, `[SYMBOLS]`, `[UNICODE_VERBATIM]`, and `[TOKENS]` sections, rendered from a `5.4 KB` SHA-256-verified 722-glyph atlas (`assets/spleen-5x8-gray.bin.gz`), and read at `MediaResolution: "high"`.
 - **Mode thresholds & storage:** `agy-context pack --set-mode <auto|manual|off>` (or `npx --package=agy-context-saver@latest agy-context pack --set-mode <auto|manual|off>`) writes `<stateDir>/px-config.json`. `auto` (default) enables `>= 64 KiB` auto-pack, `>= 24 KiB` CLI packing, and `>= 12 KiB` visual transcript export; `manual` prompts (`force_ask`) before running CLI `pack` or `transcript export --visual` in chat; `off` hard-denies visual packing in `PreToolUse` with no `--force` bypass. Managed packs write to `~/.gemini/antigravity/brain/<conversation-id>/scratch/px/` in sessions (or `~/.gemini/cache/agy-context-px/` in standalone terminals), auto-prune past 20 packs or 24 hours, and `agy-context uninstall` removes only pack folders created by ACS.
 - **Billable equivalent legend:** `1 : 0.1 : 5` weights `non_cache + 0.1 * cache_read + 5 * output`, reported in fresh-input equivalents (`eq`); `1 : 0.1 : 8` weights output at `8x` (`-18.6%` net savings).
 

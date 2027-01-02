@@ -23,6 +23,7 @@ import {
   renderTextToPngPages,
   buildCodeFactsheet,
   classifyPackFile,
+  clampFactsheetForJson,
   isSkippablePackPath,
   isIndentationSensitivePath,
   isDiffEntryLabel,
@@ -64,6 +65,9 @@ try {
   assert.equal(resolvePxModelProfile("").profile, "gemini");
   assert.equal(resolvePxModelProfile("auto").inferred, true);
   assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").profile, "gemini");
+  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cellWBonus, 1);
+  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cellHBonus, 1);
+  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cols, 260);
   assert.equal(resolvePxModelProfile("gemini-helium-high").profile, "gemini");
   assert.equal(resolvePxModelProfile("google/gemini-3.8-flash").profile, "gemini");
   assert.equal(resolvePxModelProfile("claude-opus-5-6").profile, "claude-spaced");
@@ -156,7 +160,7 @@ try {
   assert.equal(spaced.applied, true);
   assert.equal(spaced.manifest.profile, "claude-spaced");
   assert.equal(spaced.manifest.cellH, 10);
-  assert.ok(spaced.pages.length >= packed.pages.length, "Spaced profile should use >= bare 5x8 pages");
+  assert.ok(spaced.pages.length >= packed.pages.length, "Spaced profile should use >= gemini 6x9 pages");
 
   // 10. End-to-end CLI: agy-context pack (help <= 105 cols, JSON output, protected path refusal)
   const cliPath = path.join(rootDir, "bin", "agy-context.mjs");
@@ -198,6 +202,8 @@ try {
   assert.equal(packJson.applied, true);
   assert.ok(packJson.pagePaths.length >= 3 && packJson.pagePaths.every((p) => fs.existsSync(p)));
   assert.ok(packJson.factsheet.includes("REMOTE_CI_BUCKET_TTL_MS = 15 * 60 * 1000"));
+  assert.equal(typeof packJson.factsheetBytes, "number");
+  assert.equal(packJson.factsheetTruncated, false, "Small pack --json keeps the whole factsheet inline");
 
   // Protected path refusal on agy-context pack + own scratch --out-dir allow / foreign brain --out-dir deny
   let blockedInternal = false;
@@ -2502,25 +2508,27 @@ try {
   const pyBatchEntries = Array.from({ length: 16 }, (_, idx) => ({
     label: `pkg/mod_${String(idx).padStart(2, "0")}.py`,
     content: Array.from(
-      { length: 110 },
-      (_, ln) => `def compute_${idx}_${ln}(x: int) -> int:\n    return (x + ${idx}) * ${(ln % 7) + 1}`
-    ).slice(0, 55).join("\n") + "\n"
+      { length: 28 },
+      (_, ln) => `def compute_metric_${idx}_${ln}(value: int, weight: float = 1.5) -> float:\n    return round((value + ${idx}) * ((weight + ${(ln % 7) + 1}) / 2.0), 4)`
+    ).join("\n") + "\n"
   }));
   const pyBatchPack = packEntriesToVisual(pyBatchEntries, { model: "gemini-4-neon", minBytes: 16 * 1024 });
   assert.equal(pyBatchPack.applied, true, "16-file Python pack must achieve positive ROI after 3-col coalescing");
   assert.ok(pyBatchPack.pages.length <= 8, `16-file 3-col Python pack must coalesce into <=8 pages (got ${pyBatchPack.pages.length})`);
   assert.ok(pyBatchPack.manifest.estSavedPct >= 40, `Expected >=40% est. savings on coalesced 16-file Python pack (got ${pyBatchPack.manifest.estSavedPct}%)`);
 
-  // Mixed-page orphan guard: maxRowsPerPage=90 ((728-8)/8); 82 prose rows + 1 separator leaves 7 rows (<12), so 3-col 60-line segment breaks cleanly onto page 2
+  // Mixed-page orphan guard: dynamic maxRowsPerPage for active gemini cellH; (maxRowsPerPage - 8) prose rows + 1 separator leaves 7 rows (<12)
+  const orphanCellH = 8 + resolvePxModelProfile("").cellHBonus;
+  const orphanMaxRows = Math.floor((728 - 8) / orphanCellH);
   const orphanProbe = renderTextToPngPages("", {
     cols: 312,
     segments: [
-      { text: Array.from({ length: 82 }, (_, i) => `prose_line_${String(i).padStart(3, "0")} ${"a".repeat(200)}`).join("\n"), preserveLineBreaks: true, layoutCols: 1 },
+      { text: Array.from({ length: orphanMaxRows - 8 }, (_, i) => `prose_line_${String(i).padStart(3, "0")} ${"a".repeat(200)}`).join("\n"), preserveLineBreaks: true, layoutCols: 1 },
       { text: Array.from({ length: 30 }, (_, i) => `def py_fn_${i}():\n    return ${i}`).join("\n"), preserveLineBreaks: true, layoutCols: 3 }
     ]
   });
   assert.equal(orphanProbe.pages.length, 2, "Mixed 1-col tail (<12 rows left) + 3-col segment should break cleanly onto page 2");
-  assert.equal(orphanProbe.pages[1].height, 60 * 8 + 8, "All 60 lines of the 3-col segment must start cleanly on page 2 (488px), proving the <12-row orphan break fired");
+  assert.equal(orphanProbe.pages[1].height, 60 * orphanCellH + 8, `All 60 lines of the 3-col segment must start cleanly on page 2 (${60 * orphanCellH + 8}px), proving the <12-row orphan break fired`);
 
   // git-diff:* factsheet strips leading +/-/space, tracks +++ b/<file> language, skips diff headers, and supports Rust typed-int shifts
   const diffFs = buildCodeFactsheet([
@@ -2598,6 +2606,383 @@ try {
     assert.match(String(atlasRes.stderr || ""), /--input['"]?\s+requires a path/i);
   }
   }
+
+  // 28. Rust factsheet scanner, diff state machine, cfg(test) 3-valued logic, impl parser, 2-pass refill & hash sensitivity
+  const rsStrict = buildCodeFactsheet([{
+    label: "src/strict.rs",
+    content: [
+      "let slice = Slice::new(e);",
+      'static MEDIA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\.(png|jpg)$").unwrap());',
+      "let rest = input.trim();",
+      "pub fn strip_fenced_code_blocks(s: &str) -> &str { s }",
+      'static OPEN_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^```").unwrap());',
+      'let pat = "^foo$";',
+      "if let Ok(re) = Regex::new(&pat) { let _ = re; }",
+      'static R: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^x$").unwrap());',
+      'let r = Regex::new(r"^y$").unwrap();',
+      'let semi = Regex::new(r"foo"); let x = bar();',
+      'let chain = Regex::new(r"baz").unwrap_or_else(|_| Regex::new("").unwrap());'
+    ].join("\n")
+  }]);
+  assert.ok(rsStrict.text.includes('MEDIA_RE = Regex::new(r"\\.(png|jpg)$").unwrap()'));
+  assert.ok(rsStrict.text.includes("fn strip_fenced_code_blocks"));
+  assert.equal(rsStrict.text.includes("slice ="), false);
+  assert.equal(rsStrict.text.includes("re ="), false);
+  assert.ok(rsStrict.text.includes('R = Regex::new(r"^x$").unwrap()'));
+  assert.ok(rsStrict.text.includes('r = Regex::new(r"^y$").unwrap()'));
+  assert.ok(rsStrict.text.includes('semi = Regex::new(r"foo")') && !rsStrict.text.includes("bar()"));
+  assert.ok(rsStrict.text.includes('chain = Regex::new(r"baz")') && !rsStrict.text.includes("unwrap_or_else"));
+
+  const rsMulti = buildCodeFactsheet([{
+    label: "src/multi.rs",
+    content: [
+      "static NEXT_LINE_RE: LazyLock<Regex> = LazyLock::new(||",
+      '    Regex::new(r"alpha").unwrap()',
+      ");",
+      "static ONCE_RE: OnceLock<Regex> = OnceLock::new();",
+      "static BRAIN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||",
+      '    regex::Regex::new(r#"brain"id""#)',
+      "        .unwrap()",
+      ");",
+      'static RAW_ML: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"',
+      "    foo ) bar",
+      "",
+      "    baz",
+      '"#).unwrap());',
+      'static STR_ML: LazyLock<Regex> = LazyLock::new(|| Regex::new("',
+      "    foo ) // not comment",
+      '").unwrap());',
+      "static CMT_FAKE: LazyLock<Regex> = LazyLock::new(|| /*",
+      '    Regex::new(r"fake")',
+      '*/ Regex::new(r"real").unwrap());',
+      'static EXP_ML: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"abc").expect("',
+      "    a)b",
+      '"));',
+      'static EXP_FMT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"def")',
+      ".expect(",
+      "    // rustfmt comment",
+      '    "msg",',
+      "));",
+      'static SP3: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"   ", ).unwrap());',
+      'static LONG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"' + "a".repeat(430) + '").unwrap());',
+      "pub const TOO_LONG_CONST: usize = " + "1".repeat(420) + ";",
+      'static UTF8_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"' + "—".repeat(200) + '").unwrap());',
+      "fn local_a() {",
+      '    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"one").unwrap());',
+      "    let _ = &*RE;",
+      "}",
+      "fn local_b() {",
+      '    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"two").unwrap());',
+      "    let _ = &*RE;",
+      "}"
+    ].join("\n")
+  }], { maxBytes: 6144 });
+  assert.ok(rsMulti.text.includes('NEXT_LINE_RE = Regex::new(r"alpha").unwrap()'));
+  assert.ok(rsMulti.text.includes('BRAIN_RE = regex::Regex::new(r#"brain"id""#).unwrap()'));
+  assert.ok(rsMulti.text.includes("foo ) bar") && rsMulti.text.includes("baz"), "B1 multi-line raw string must preserve blank/paren interior");
+  assert.ok(rsMulti.text.includes("foo ) // not comment"), "B1 multi-line normal string must preserve // interior");
+  assert.ok(rsMulti.text.includes('CMT_FAKE = Regex::new(r"real").unwrap()') && !rsMulti.text.includes('r"fake"'), "B1 Loop 1 block comment must skip fake call");
+  assert.ok(rsMulti.text.includes('.expect("\\n    a)b\\n")'), "B1 multi-line .expect string must preserve interior and newlines");
+  // G1: literal line breaks inside multi-line Rust strings stay regex-significant and stay on one physical line
+  assert.ok(rsMulti.text.includes('RAW_ML = Regex::new(r#"\\n    foo ) bar\\n\\n    baz\\n"#).unwrap()'), "G1 raw-string newlines must be emitted as \\n escapes");
+  assert.ok(rsMulti.text.includes('STR_ML = Regex::new("\\n    foo ) // not comment\\n").unwrap()'), "G1 normal-string newlines must be emitted as \\n escapes");
+  {
+    const rxSection = rsMulti.text.split("\n[")[0].split("\n").slice(1);
+    assert.ok(rxSection.length >= 10 && rxSection.every((l) => /^\S+:L\d+ /.test(l)), "G1 every [REGEXES] entry must stay on one physical line");
+  }
+  const rsCont = buildCodeFactsheet([{ label: "cont.rs", content: [
+    'static CONT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("ab\\',
+    '    cd").unwrap());',
+    'static CONT_BLANK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("ab\\',
+    '   ',
+    '    ef").unwrap());',
+    'static CONT_END_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("gh\\',
+    '").unwrap());',
+    'static EVEN_BS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("ij\\\\',
+    '    kl").unwrap());'
+  ].join("\n") }]);
+  assert.ok(rsCont.text.includes('CONT_RE = Regex::new("abcd").unwrap()'), `G1 backslash line continuation must match Rust string value (got ${rsCont.text})`);
+  assert.ok(rsCont.text.includes('CONT_BLANK_RE = Regex::new("abef").unwrap()'), "G1 backslash continuation across whitespace-only line must elide newline and indent");
+  assert.ok(rsCont.text.includes('CONT_END_RE = Regex::new("gh").unwrap()'), "G1 backslash continuation before closing quote must not escape quote");
+  assert.ok(rsCont.text.includes('EVEN_BS_RE = Regex::new("ij\\\\\\n    kl").unwrap()'), "G1 even trailing backslashes must still emit a newline escape");
+  assert.ok(rsMulti.text.includes('EXP_FMT = Regex::new(r"def").expect("msg")'), "M1 3-line rustfmt .expect must parse");
+  assert.ok(rsMulti.text.includes('SP3 = Regex::new(r"   ").unwrap()'), "H1 must keep 3 spaces in raw string and strip ,)");
+  assert.ok(rsMulti.text.includes("LONG_RE = Regex::new("), "401..1024-char Rust regex must extract");
+  assert.equal(rsMulti.text.includes("TOO_LONG_CONST"), false, ">400-char Rust const must remain ignored");
+  const utf8Line = rsMulti.text.split("\n").find((l) => l.includes("UTF8_RE = ")) || "";
+  assert.ok(utf8Line.includes("... <truncated>") && Buffer.byteLength(utf8Line.split(" = ")[1], "utf8") <= 512, "M4 UTF-8 truncation must stay <=512 B");
+  assert.ok(rsMulti.text.includes('r"one"') && rsMulti.text.includes('r"two"'), "Distinct local static RE patterns must both emit");
+
+  const rsDiff = buildCodeFactsheet([{
+    label: "git-diff:HEAD",
+    content: [
+      "diff --git a/src/d.rs b/src/d.rs",
+      "--- a/src/d.rs",
+      "+++ b/src/d.rs",
+      "@@ -1,10 +1,10 @@",
+      ' let a = r#"',
+      '-    close_old"#;',
+      ' let b = r#"',
+      "+    added_in_b();",
+      "-    removed_in_b(); pub fn leak_raw() {}",
+      "",
+      "-    still_in_raw(); pub fn leak_after_empty() {}",
+      ' "#;',
+      "@@ -20,6 +20,6 @@",
+      " #[cfg(test)]",
+      " mod t {",
+      "+    fn added_in_cfg() {}",
+      "-    fn removed_in_cfg() {}",
+      " }",
+      "@@ -30,4 +30,4 @@",
+      "--- old comment",
+      "+++ foo.js",
+      "+pub fn survive_hunk_hdr() {}",
+      " static SAMERX: LazyLock<Regex> = LazyLock::new(||",
+      "-    Regex::new(r\"x\") // c1",
+      "+    Regex::new(r\"x\") // c2",
+      " );",
+      " static ASYM: LazyLock<Regex> = LazyLock::new(||",
+      "+    Regex::new(r\"only_plus\").unwrap()",
+      " );",
+      "\\ No newline at end of file"
+    ].join("\n")
+  }]);
+  assert.equal(rsDiff.text.includes("leak_raw"), false, "B2 ' '->'+'->'-' must not leak raw-string interior");
+  assert.equal(rsDiff.text.includes("leak_after_empty"), false, "0-length blank line must not reset minusState");
+  assert.equal(rsDiff.text.includes("removed_in_cfg"), false, "B2 ' '->'+'->'-' must preserve #[cfg(test)] suppression");
+  assert.ok(rsDiff.text.includes("survive_hunk_hdr"), "inDiffHunk must ignore hunk body --- / +++ lines");
+  assert.ok(rsDiff.text.includes('SAMERX = Regex::new(r"x")') && !rsDiff.text.includes("-SAMERX") && !rsDiff.text.includes("+SAMERX"), "Identical diff regex sides must emit once unmarked");
+  assert.ok(rsDiff.text.includes('+ASYM = Regex::new(r"only_plus").unwrap()'), "Asymmetric diff regex must emit surviving side with +");
+
+  // G2: unchanged context lines advance each side's own scan state
+  const g2Diff = (...hunk) => buildCodeFactsheet([{ label: "git-diff:HEAD", content: ["diff --git a/src/g.rs b/src/g.rs", "--- a/src/g.rs", "+++ b/src/g.rs", "@@ -1,6 +1,6 @@", ...hunk].join("\n") }]);
+  const g2Plus = g2Diff('+let s = r#"', " let ctx = 1;", "-pub fn deleted_real() {}", "+fn inside_new_raw() {}", '+"#;');
+  assert.ok(g2Plus.text.includes("-fn deleted_real"), "G2 context line that is code on '-' but raw string on '+' must not hide following '-' symbols");
+  assert.equal(g2Plus.text.includes("inside_new_raw"), false, "G2 '+' raw-string interior stays suppressed");
+  const g2Minus = g2Diff('-let s = r#"', " let ctx = 1;", "-fn inside_old_raw() {}", "+pub fn added_real() {}", '-"#;');
+  assert.ok(g2Minus.text.includes("+fn added_real"), "G2 '+' symbol must survive");
+  assert.equal(g2Minus.text.includes("inside_old_raw"), false, "G2 context line that is raw string on '-' must keep following '-' lines suppressed");
+  const g2CtxCfg = g2Diff("-#[cfg(test)]", " mod m {", "-    fn removed_in_old_cfg() {}", "+    fn added_in_new_code() {}", " }");
+  assert.equal(g2CtxCfg.text.includes("removed_in_old_cfg"), false, "G2 cfg(test) state must advance independently on '-' context lines");
+  assert.ok(g2CtxCfg.text.includes("+") && g2CtxCfg.text.includes("added_in_new_code"), "G2 '+' side without cfg(test) must keep its symbol");
+  const g2DeclPlusRaw = g2Diff('+let s = r#"', ' static CTX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ctxrx").unwrap());', '+"#;');
+  assert.ok(g2DeclPlusRaw.text.includes('-CTX_RE = Regex::new(r"ctxrx").unwrap()') && !g2DeclPlusRaw.text.includes("+CTX_RE"), "G2 context regex decl that is code only on '-' must emit with '-' only");
+  const g2DeclMinusRaw = g2Diff('-let s = r#"', ' static CTX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ctxrx").unwrap());', '-"#;');
+  assert.ok(g2DeclMinusRaw.text.includes('+CTX_RE = Regex::new(r"ctxrx").unwrap()') && !g2DeclMinusRaw.text.includes("-CTX_RE"), "G2 context regex decl that is code only on '+' must emit with '+' only");
+
+  // G2: a context regex decl that is blank on '+' (block comment) but code on '-' must still emit '-'
+  const g2DeclPlusComment = g2Diff("+/* start", ' static CTX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ctxrx").unwrap());', "+end */");
+  assert.ok(g2DeclPlusComment.text.includes('-CTX_RE = Regex::new(r"ctxrx").unwrap()') && !g2DeclPlusComment.text.includes("+CTX_RE"), "G2 context regex decl hidden on '+' by a comment must still emit with '-'");
+  // G2: dual distinct regex decls on one context line and single-line `let` regex decls resolve per side
+  const g2DualName = g2Diff("+/*", ' static A_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"aaa").unwrap()); */ static B_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"bbb").unwrap());');
+  assert.ok(g2DualName.text.includes('-A_RE = Regex::new(r"aaa").unwrap()') && g2DualName.text.includes('+B_RE = Regex::new(r"bbb").unwrap()'), `G2 per-side decl names must stay distinct (got ${g2DualName.text})`);
+  const g2LetPlusRaw = g2Diff('+let s = r#"', ' let ctx_let = Regex::new(r"letrx").unwrap();', '+"#;');
+  assert.ok(g2LetPlusRaw.text.includes('-ctx_let = Regex::new(r"letrx").unwrap()') && !g2LetPlusRaw.text.includes("+ctx_let"), "G2 context let-regex hidden on '+' must emit '-' only");
+  const g2LetMinusRaw = g2Diff('-let s = r#"', ' let ctx_let = Regex::new(r"letrx").unwrap();', '-"#;');
+  assert.ok(g2LetMinusRaw.text.includes('+ctx_let = Regex::new(r"letrx").unwrap()') && !g2LetMinusRaw.text.includes("-ctx_let"), "G2 context let-regex hidden on '-' must emit '+' only");
+
+  // G4: inside an active hunk, body lines starting with '-- ' / '++ ' are content, not '--- ' / '+++ ' file headers
+  const g4 = g2Diff('-static HUNK_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"', "--- foo", '-"#).unwrap());', '+static HUNK_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"', "+++ bar", '+"#).unwrap());');
+  assert.ok(g4.text.includes('-HUNK_DASH_RE = Regex::new(r#"\\n-- foo\\n"#).unwrap()'), g4.text);
+  assert.ok(g4.text.includes('+HUNK_DASH_RE = Regex::new(r#"\\n++ bar\\n"#).unwrap()'), g4.text);
+  const g4Next = buildCodeFactsheet([{ label: "git-diff:HEAD", content: ["diff --git a/src/a.rs b/src/a.rs", "--- a/src/a.rs", "+++ b/src/a.rs", "@@ -1 +1 @@", '-static T_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"', "diff --git a/src/b.rs b/src/b.rs", "--- a/src/b.rs", "+++ b/src/b.rs", "@@ -1 +1 @@", '+"#).unwrap());'].join("\n") }]);
+  assert.equal(g4Next.text.includes("T_RE"), false, "G4 a real 'diff --git' / '@@' header must still end the regex scan (guard: the first-char check already stops it)");
+
+  const rsRangesAndCfg = buildCodeFactsheet([{
+    label: "src/rc.rs",
+    content: [
+      'const GH_VAL_FLAGS: &str = "-R --repo -i --interval";',
+      "/* nested /* comment */ still comment",
+      "FAKE_IN_CMT = 10",
+      "*/",
+      'let star = "/*";',
+      "fn after_star() {",
+      "    for i in 1..=specs.len() { let _ = i; }",
+      "    for j in 0..s.split(':').count() { let _ = j; }",
+      "    for k in buf.drain(0..2) { let _ = k; }",
+      "    for b in &buf[1..3] { let _ = b; }",
+      "}",
+      "const CH: char = '\u{1F600}';",
+      "static LIFETIME: &'static str = \"ok\";",
+      "#[test] fn one_liner() { assert!(true); }",
+      "pub fn after_one_liner() {}",
+      "#[test]",
+      "fn multi_test() { let x = 1; fn inner_test_helper() {} }",
+      "#[cfg(test)]",
+      "fn cfg_arr(x: [u8; 2]) { fn inner_cfg_helper() {} }",
+      "#[cfg(not(all(test, unix)))]",
+      "pub fn kept_not_all() {}",
+      "#[cfg(any(test, unix))]",
+      "pub fn kept_any_unix() {}",
+      "#[cfg(not(not(test)))]",
+      "pub fn drop_double_not() {}",
+      "#[cfg(all(unix, test))]",
+      "pub fn drop_all_test() {}",
+      "impl<'a> Iterator for &'a Foo {}",
+      "impl<F: Fn() -> usize> Outer<F> {}",
+      "impl<T: Copy + 'static> ::std::fmt::Display for ::my_mod::Widget<T> {}",
+      "impl dyn Trait {}",
+      "impl<T> Trait for fn(&'a T) -> bool {}",
+      "impl<T> Trait for &&'a RefTarget {}",
+      "unsafe impl Send for SafeSend {}",
+      "impl A {}"
+    ].join("\n")
+  }]);
+  assert.ok(rsRangesAndCfg.text.includes('GH_VAL_FLAGS = "-R --repo -i --interval"'), "CONSTANTS must match codeKeep");
+  assert.equal(rsRangesAndCfg.text.includes("FAKE_IN_CMT"), false);
+  assert.ok(rsRangesAndCfg.text.includes("for i in 1..=specs.len()"));
+  assert.ok(rsRangesAndCfg.text.includes("for j in 0..s.split(':').count()"), "codeKeep slicing must preserve ':' inside range");
+  assert.equal(rsRangesAndCfg.text.includes("drain("), false);
+  assert.equal(rsRangesAndCfg.text.includes("&buf[1..3]"), false);
+  assert.ok(rsRangesAndCfg.text.includes("after_star") && rsRangesAndCfg.text.includes("after_one_liner"));
+  assert.equal(rsRangesAndCfg.text.includes("inner_test_helper"), false);
+  assert.equal(rsRangesAndCfg.text.includes("inner_cfg_helper"), false);
+  assert.ok(rsRangesAndCfg.text.includes("kept_not_all") && rsRangesAndCfg.text.includes("kept_any_unix"));
+  assert.equal(rsRangesAndCfg.text.includes("drop_double_not"), false);
+  assert.equal(rsRangesAndCfg.text.includes("drop_all_test"), false);
+  for (const imp of ["Foo", "Outer", "Widget", "RefTarget", "SafeSend", "A"]) {
+    assert.ok(rsRangesAndCfg.text.includes(imp), `Expected impl target ${imp} in:\n${rsRangesAndCfg.text}`);
+  }
+  assert.equal(rsRangesAndCfg.text.includes("impl usize"), false);
+  assert.equal(rsRangesAndCfg.text.includes("impl dyn"), false);
+  assert.equal(rsRangesAndCfg.text.includes("impl fn"), false);
+
+  // G3: attributes split across lines
+  const cfgSplit = (...lines) => buildCodeFactsheet([{ label: "src/split.rs", content: lines.join("\n") }]).text;
+  const g3Test = cfgSplit("#[cfg(", "    test,", ")]", "mod split_tests {", "    pub fn split_test_helper() {}", "}", "pub fn after_split_test() {}");
+  assert.equal(g3Test.includes("split_test_helper"), false, "G3 split #[cfg(test)] must suppress the module body");
+  assert.ok(g3Test.includes("after_split_test"), "G3 symbols after the split test module must survive");
+  assert.ok(cfgSplit("#[cfg(", "    not(test),", ")]", "pub fn kept_split_not_test() {}").includes("kept_split_not_test"), "G3 split not(test) must keep symbol");
+  const g3Compact = cfgSplit("#[cfg(", "    all(unix, test),", ")] mod compact_tests {", "    pub fn compact_helper() {}", "}", "pub fn after_compact() {}");
+  assert.equal(g3Compact.includes("compact_helper"), false, "G3 closing line that also opens the module must suppress the body");
+  assert.ok(g3Compact.includes("after_compact"));
+  const g3Blank = cfgSplit("#[cfg(", "", "    // note", "    test,", ")]", "mod blank_tests {", "    pub fn blank_helper() {}", "}");
+  assert.equal(g3Blank.includes("blank_helper"), false, "G3 blank/comment lines inside a split attribute must not break buffering");
+  assert.ok(cfgSplit("#[cfg(", '    feature = "x",', ")]", "pub fn feat_gated() {}").includes("feat_gated"), "G3 split non-test cfg keeps symbol");
+  const g3Open = cfgSplit("#[cfg(", "pub fn open_a() {}", "pub fn open_b() {}");
+  assert.ok(g3Open.includes("open_a") && g3Open.includes("open_b"), "G3 unterminated #[cfg( must not swallow the rest of the file");
+  const g3Long = cfgSplit("#[cfg(", ...Array.from({ length: 40 }, (_, i) => `    feature = "feat_number_${i}",`), ")]", "pub fn after_long_cfg() {}");
+  assert.ok(g3Long.includes("after_long_cfg"), "G3 split attribute over the byte/line cap must release buffering and keep later symbols");
+  // G3: an unterminated #[cfg( stops buffering at the next item so later symbols survive
+  const g3Item = cfgSplit("#[cfg(", "struct Foo {", "}", "impl Foo {", "    pub fn m(&self) {}", "}", "enum E { A }", "pub fn tail() {}");
+  assert.ok(g3Item.includes("struct Foo") && g3Item.includes("impl Foo") && g3Item.includes("enum E") && g3Item.includes("fn m") && g3Item.includes("tail"), `G3 unterminated #[cfg( must not swallow struct/impl/enum items (got ${JSON.stringify(g3Item)})`);
+  // G3: a second #[cfg( on the same line after a single-line #[cfg(...)] still suppresses test items
+  const g3SecondCfg = cfgSplit("#[cfg(unix)] #[cfg(", "    test,", ")]", "mod second_cfg_tests {", "    pub fn leaked_in_second_cfg() {}", "}", "pub fn kept_after_second_cfg() {}");
+  assert.equal(g3SecondCfg.includes("leaked_in_second_cfg"), false, "G3 second split #[cfg( on the same line must suppress test module");
+  assert.ok(g3SecondCfg.includes("kept_after_second_cfg"));
+  const g3Diff = buildCodeFactsheet([{ label: "git-diff:HEAD", content: ["diff --git a/src/s.rs b/src/s.rs", "--- a/src/s.rs", "+++ b/src/s.rs", "@@ -1,6 +1,6 @@", " #[cfg(", "     test,", " )]", " mod t {", "-    fn removed_split_cfg() {}", "+    fn added_split_cfg() {}", " }", "@@ -20,3 +20,3 @@", "+pub fn after_hunk() {}"].join("\n") }]).text;
+  assert.equal(g3Diff.includes("removed_split_cfg") || g3Diff.includes("added_split_cfg"), false, "G3 split cfg(test) must suppress both diff sides");
+  assert.ok(g3Diff.includes("after_hunk"), "G3 cfg buffer and cfg(test) state must reset at the next hunk");
+
+  // Multi-chunk [SYMBOLS] reserve stays <= 240 B and repeats kind keyword across splits
+  const manySymSrc = Array.from({ length: 24 }, (_, i) => `pub fn symbol_${String(i).padStart(2, "0")}_${"x".repeat(48)}() {}\n`).join("");
+  const manySymFs = buildCodeFactsheet([{ label: "src/many.rs", content: manySymSrc }], { maxBytes: 4096 });
+  const symLines = manySymFs.text.split("\n").filter((l) => l.startsWith("src/many.rs"));
+  assert.ok(symLines.length >= 2 && symLines.every((l) => Buffer.byteLength(l, "utf8") <= 240 && l.includes(": fn symbol_")), "Every [SYMBOLS] chunk must stay <= 240 B and repeat kind");
+
+  // G5: a single over-long path label still keeps every [SYMBOLS] line <= 240 B, code-point safe, and unique per file
+  const longRsA = `src/${"a".repeat(230)}/mod.rs`;
+  const longRsB = `src/${"b".repeat(230)}/mod.rs`;
+  const longSym = buildCodeFactsheet([{ label: longRsA, content: "pub fn abc() {}\n" }, { label: longRsB, content: "pub fn xyz() {}\n" }]);
+  const longSymLines = longSym.text.split("\n").slice(1);
+  assert.equal(longSymLines.length, 2);
+  assert.ok(longSymLines.every((l) => Buffer.byteLength(l, "utf8") <= 240 && l.startsWith("...")), "G5 long path label must clamp to <= 240 B");
+  assert.ok(longSymLines[0].includes("fn abc") && longSymLines[1].includes("fn xyz"));
+  assert.notEqual(longSymLines[0].split(" (")[0], longSymLines[1].split(" (")[0], "G5 distinct long paths sharing a basename must keep distinct labels");
+  const uniSym = buildCodeFactsheet([{ label: `src/${"é".repeat(140)}/u.rs`, content: "pub fn abc() {}\n" }]).text.split("\n")[1];
+  assert.ok(Buffer.byteLength(uniSym, "utf8") <= 240 && !uniSym.includes("\uFFFD") && uniSym.includes("fn abc"), "G5 truncation must not split a UTF-8 code point");
+  const shortLbl = buildCodeFactsheet([{ label: "src/short.rs", content: "pub fn abc() {}\n" }]).text.split("\n")[1];
+  assert.equal(shortLbl, "src/short.rs: fn abc", "G5 normal paths stay byte-identical");
+  // G5: 3+ and 4+ digit chunk counts (`(100/1010): `) must still keep every [SYMBOLS] line <= 240 B
+  const longManyChunks = buildCodeFactsheet([{ label: `src/${"a".repeat(220)}/mod.rs`, content: Array.from({ length: 1010 }, (_, i) => `pub fn sym_${String(i).padStart(4, "0")}_${"z".repeat(47)}() {}\n`).join("") }], { maxBytes: 45000 });
+  const longManyLines = longManyChunks.text.split("\n").slice(1);
+  assert.ok(longManyLines.length >= 10 && longManyLines.every((l) => Buffer.byteLength(l, "utf8") <= 240), `G5 >=1000 chunks must stay <= 240 B (max ${Math.max(...longManyLines.map((l) => Buffer.byteLength(l, "utf8")))} B)`);
+  // pack --json keeps the inline factsheet at the historical 6,144 B and points to factsheet.txt for the rest
+  const jsonClampSmall = clampFactsheetForJson("[CONSTANTS]\nA = 1", "/tmp/f.txt");
+  assert.deepEqual(jsonClampSmall, { factsheet: "[CONSTANTS]\nA = 1", factsheetBytes: 17, factsheetTruncated: false });
+  const jsonClampBig = clampFactsheetForJson(`[CONSTANTS]\n${"\u00e9".repeat(20000)}`, "/tmp/f.txt");
+  assert.equal(jsonClampBig.factsheetTruncated, true);
+  assert.ok(Buffer.byteLength(jsonClampBig.factsheet, "utf8") <= 6144 && !jsonClampBig.factsheet.includes("\uFFFD") && jsonClampBig.factsheet.endsWith("full factsheet at /tmp/f.txt)"), "Clamped JSON factsheet must stay <= 6144 B, code-point safe, and name factsheet.txt");
+  assert.ok(jsonClampBig.factsheetBytes > 40000);
+  const jsonClampLines = clampFactsheetForJson("[CONSTANTS]\n" + Array.from({ length: 900 }, (_, i) => `f.rs:L${i + 1} C${i} = ${i}`).join("\n"), "/tmp/f.txt");
+  assert.equal(jsonClampLines.factsheetTruncated, true);
+  assert.ok(Buffer.byteLength(jsonClampLines.factsheet, "utf8") <= 6144 && jsonClampLines.factsheet.includes("901 lines, read in <=800-line slices"), "Clamped JSON factsheet over 800 lines must include the <=800-line slice hint");
+  // A generated file with >125k symbols must not overflow the call stack (spread-argument limit).
+  const bigSymSrc = Array.from({ length: 140000 }, (_, i) => `pub fn s${i}() {}`).join("\n") + "\n";
+  assert.doesNotThrow(() => buildCodeFactsheet([{ label: "src/gen.rs", content: bigSymSrc }]), "140k symbols in one file must not overflow the stack");
+  assert.doesNotThrow(() => buildCodeFactsheet([{ label: `src/${"x".repeat(300)}/gen.rs`, content: bigSymSrc }]), "140k one-symbol chunks must not overflow the stack");
+
+  // A factsheet over 800 lines (still < 45 KiB) is clamped inline with a slice hint for read_file
+  const manyLineFs = buildCodeFactsheet([{ label: "many_lines.rs", content: Array.from({ length: 30000 }, (_, i) => `pub const C${i}: u8 = ${i % 200};`).join("\n") + "\n" }]);
+  const manyLineCount = manyLineFs.text.split("\n").length;
+  assert.ok(manyLineCount > 800 && manyLineFs.bytes <= 45 * 1024 - 1, `fixture must exceed 800 lines under 45 KiB (got ${manyLineCount} lines, ${manyLineFs.bytes} B)`);
+  const manyLineSummary = formatVisualPackSummary({ applied: true, pagePaths: ["/tmp/p-001.png"], manifestPath: "/tmp/manifest.json", factsheetPath: "/tmp/factsheet.txt", factsheet: manyLineFs, manifest: { pageCount: 1, totalPagesNeeded: 1, truncatedPages: 0, sourceBytes: 812390, estTextTokens: 203098, estTotalVisualTokens: 60000, estSavedPct: 70, factsheetCounts: manyLineFs.counts } }, { maxInlineBytes: 9100, kind: "code" });
+  assert.match(manyLineSummary, new RegExp(`clamped; full factsheet at /tmp/factsheet\\.txt; ${manyLineCount} lines, read in <=800-line slices`), "Over-800-line factsheet note must tell the reader to slice");
+  assert.ok(Buffer.byteLength(manyLineSummary, "utf8") <= 9100, "Inline summary must stay within maxInlineBytes");
+
+  // Pure Pass-2 TOKENS +1 B trailing newline exact boundary check:
+  // `[TOKENS]\n--abcd\n` is 16 B -> accepted at spare === 16, rejected at spare === 15.
+  // Every section except TOKENS must be fully kept in Pass 1 so only Pass 2 can place TOKENS.
+  const pass2Lines = [
+    `static R1: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"${"a".repeat(396)}").unwrap());`,
+    `pub const CONST_ONE: &str = "${"c".repeat(80)}";`,
+    `pub const CONST_TWO: &str = "${"d".repeat(80)}";`,
+    `pub const CONST_THR: &str = "${"e".repeat(80)}";`,
+    `pub fn ${"s".repeat(55)}_a() {}`,
+    `pub fn ${"t".repeat(55)}_b() {}`,
+    `pub fn ${"u".repeat(55)}_c() {}`,
+    `pub fn ${"v".repeat(46)}_d() {}`,
+    'let _ = "--abcd";'
+  ];
+  const pass2NoTok = buildCodeFactsheet([{ label: "p.rs", content: pass2Lines.slice(0, -1).join("\n") + "\n" }], { maxBytes: 2048 });
+  assert.equal(pass2NoTok.counts.dropped, 0);
+  const pass2BasePre = pass2NoTok.bytes + 1;
+  const pass2Src = pass2Lines.join("\n") + "\n";
+  const p2Reject = buildCodeFactsheet([{ label: "p.rs", content: pass2Src }], { maxBytes: pass2BasePre + 15 });
+  const p2Accept = buildCodeFactsheet([{ label: "p.rs", content: pass2Src }], { maxBytes: pass2BasePre + 16 });
+  assert.equal(p2Reject.text.includes("[TOKENS]"), false, "Pass 2 must reject 16 B [TOKENS] when spare === 15");
+  assert.equal(p2Reject.counts.dropped, 1);
+  assert.ok(p2Accept.text.includes("[TOKENS]\n--abcd"), "Pass 2 must accept 16 B [TOKENS] when spare === 16");
+  assert.equal(p2Accept.counts.dropped, 0);
+  assert.equal(p2Accept.bytes, p2Reject.bytes + 16);
+
+  // Default factsheet budget drops the old 6,144 B ceiling and scales at 5.5% of sourceBytes up to 45 KiB
+  const bigDefaultSrc = Array.from({ length: 120 }, (_, i) => `pub const BIG_DEFAULT_CONST_${String(i).padStart(3, "0")}: &str = "${"x".repeat(60)}_${i}";\n`).join("")
+    + `// ${"p".repeat(240000)}\n`;
+  const bigDefaultFs = buildCodeFactsheet([{ label: "big_default.rs", content: bigDefaultSrc }]);
+  assert.ok(bigDefaultFs.bytes > 6144 && bigDefaultFs.bytes <= 45 * 1024 - 1, `Default factsheet should exceed 6144 B and stay <= 45 KiB - 1 (got ${bigDefaultFs.bytes} B)`);
+  assert.equal(bigDefaultFs.counts.dropped, 0, "Default 5.5% / 45 KiB budget must keep all constants in ~250 KB source");
+  const cappedExplicit = buildCodeFactsheet([{ label: "big_default.rs", content: bigDefaultSrc }], { maxBytes: 4096 });
+  assert.ok(cappedExplicit.bytes <= 4096 && cappedExplicit.counts.dropped > 0, "Explicit options.maxBytes must still enforce a strict cap");
+  const hugeDefaultSrc = Array.from({ length: 900 }, (_, i) => `pub const HUGE_CONST_${String(i).padStart(4, "0")}: &str = "${"y".repeat(60)}_${i}";\n`).join("")
+    + `// ${"q".repeat(1_000_000)}\n`;
+  const hugeDefaultFs = buildCodeFactsheet([{ label: "huge_default.rs", content: hugeDefaultSrc }]);
+  assert.ok(hugeDefaultFs.bytes <= 45 * 1024 - 1, `Default factsheet must stay <= 45 KiB - 1 so factsheet.txt (+ trailing LF) fits one read_file (got ${hugeDefaultFs.bytes} B)`);
+  // Truncated pack on large multi-byte source must still cap its default factsheet at <= 45 KiB - 1
+  const latinTruncSrc = Array.from({ length: 1200 }, (_, i) => `pub const LAT_CONST_${String(i).padStart(4, "0")}: &str = "${"v".repeat(55)}_${i}";\n`).join("")
+    + Array.from({ length: 6500 }, (_, i) => `// ${"\u00e9".repeat(95)} ${i}\n`).join("");
+  const latinTruncPack = packEntriesToVisual([{ label: "latin_big.rs", content: latinTruncSrc }], { model: "gemini-4-neon", maxPages: 32, allowTruncated: true });
+  assert.equal(latinTruncPack.applied, true);
+  assert.ok(latinTruncPack.manifest.truncatedPages > 0 && latinTruncPack.factsheet.bytes <= 45 * 1024 - 1, `Truncated pack factsheet must stay <= 45 KiB - 1 (got ${latinTruncPack.factsheet.bytes} B)`);
+
+  // options.cols forwarding, PX_MAX_WIDTH_PX clamping, and hash sensitivity
+  const wideLine = "export const WIDE_VAL = \"" + "w".repeat(220) + "\";\n";
+  const wideEntries = [{ label: "wide.js", content: wideLine.repeat(120) }];
+  const p160 = packEntriesToVisual(wideEntries, { model: "gemini-4-neon", cols: 160, force: true });
+  const p400 = packEntriesToVisual(wideEntries, { model: "gemini-4-neon", cols: 400, force: true });
+  const p260 = packEntriesToVisual(wideEntries, { model: "gemini-4-neon", cols: 260, force: true });
+  assert.equal(p160.manifest.cols, 160);
+  assert.equal(p400.manifest.cols, 260);
+  assert.ok(p400.pages[0].width <= 1568);
+  assert.notEqual(p160.hash, p260.hash, "Different render.cols must produce distinct pack hashes");
+  assert.notEqual(p260.hash, packEntriesToVisual(wideEntries, { model: "claude-opus-5-6", cols: 260, force: true }).hash, "Different cellW/cellH must produce distinct hashes");
+  const eqA = packEntriesToVisual([{ label: "eq.js", content: "const ALPHA = 1;\n".repeat(1600) }], { model: "gemini-4-neon", force: true });
+  const eqB = packEntriesToVisual([{ label: "eq.js", content: "const BRAVO = 1;\n".repeat(1600) }], { model: "gemini-4-neon", force: true });
+  assert.equal(eqA.factsheet.bytes, eqB.factsheet.bytes);
+  assert.notEqual(eqA.hash, eqB.hash);
+  assert.match(truncSummary, /factsheet covers the full eligible selection/i);
+  assert.match(truncSummary, /constants, regexes, bounds, symbols, tokens/i);
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

@@ -454,7 +454,7 @@ export async function handleInspectionTool(ctx) {
 
   // Check 2f: Block unbounded multi-file dumps BEFORE special-file / media allows
   // When >=64 KiB of safe workspace code is requested on a verified Tier-1 vision model, auto-pack into
-  // dense Spleen 5x8 PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off|manual disables).
+  // dense Spleen 6x9-spaced PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off|manual disables).
   if (toolName === "read_many_files") {
     const pxMode = resolveAgyPxMode();
     let autoPackErrNote = "";
