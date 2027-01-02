@@ -17,7 +17,7 @@
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql"><img src="https://img.shields.io/github/actions/workflow/status/paragon-ux/Agy-Context-Saver/github-code-scanning%2Fcodeql?branch=main&amp;label=CodeQL&amp;style=flat-square&amp;labelColor=0F172A" alt="CodeQL"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> &middot; <strong>简体中文</strong> &middot; <a href="README.zh-TW.md">繁體中文</a> &middot; <a href="https://paragon-ux.github.io/Agy-Context-Saver/">文档</a> &middot; <a href="CHANGELOG.md">更新日志</a></p>
+<p align="center"><a href="README.md">English</a> &middot; <strong>简体中文</strong> &middot; <a href="README.zh-TW.md">繁體中文</a> &middot; <a href="https://paragon-ux.github.io/Agy-Context-Saver/paper/">研究论文</a> &middot; <a href="https://paragon-ux.github.io/Agy-Context-Saver/">文档</a> &middot; <a href="CHANGELOG.md">更新日志</a></p>
 
 **Agy-Context-Saver** 让 Google Antigravity（Desktop、IDE 与 `agy` CLI）的长会话保持精简高效，无需运行 MCP 服务器，也不代理 API 流量。通过单个本地 `PreToolUse` Hook，它将冗长的构建与测试日志交由 [RTK](https://github.com/rtk-ai/rtk) 压缩，把大批多文件代码读取打包为带行号的 PNG 页面（**Visual Context Pack**），拦停轮询死循环、保护关键配置文件，并索引本地会话历史（**ACS-Transcript**）。
 
@@ -121,7 +121,7 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 
 ### 速度、准确率与控制
 
-- **打包后快于原生纯文本（`v3.1.0` `7x11` 密度消融，5 模型共 37 次运行）：** 将像素单元格从 `6x9`（8 页）放宽至 `7x11`（12 页 + 边界感知换行）后，彻底消除了旧版 `v3.0` `6x9` 的“眯眼”思考惩罚（旧版真实仓库 `N=3` 中曾导致思考 Token `+101.4%`、耗时 `1.98x`；`6x9` 压力测试中慢 `2.02x`）。在 `123.9 KB`（`3,918` 行）的 7 文件 JS + Rust 金丝雀压力测试中，`v3.1.0` `7x11` 在 4 个 Gemini 4 模型上全部取得 **`12/12`（`100%`）** 满分 `25/25`（此前 `6x9` 为 `0/12`），将 Gemini 4 思考 Token 压低至原生纯文本以下（纯视觉 `-15.9%`，配合 `<= 60` 行切片 `-31.6%`），5 模型汇总计费成本（`1 : 0.1 : 5`）降低 **`-24.3%`** 至 **`-30.5%`**，且读取速度**比原生快 `1.14x` 至 `1.28x`**。短任务上唯一剩余的延迟开销仅是首次调用 `agy-context pack` 的一次额外命令轮次（本地渲染耗时 `< 0.5 s`）；小文件或单轮查询保持纯文本读取（自动打包 `>= 64 KiB` / CLI `>= 24 KiB`）。完整数据与复现脚本见：[Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)。
+- **打包后快于原生纯文本（`v3.1.0` `7x11` 密度消融，5 模型共 37 次运行）：** 将像素单元格从 `6x9`（8 页）放宽至 `7x11`（12 页 + 边界感知换行）后，彻底消除了旧版 `v3.0` `6x9` 的“眯眼”思考惩罚（旧版真实仓库 `N=3` 中曾导致思考 Token `+101.4%`、耗时 `1.98x`；`6x9` 压力测试中慢 `2.02x`）。在 `123.9 KB`（`3,918` 行）的 7 文件 JS + Rust 金丝雀压力测试中，`v3.1.0` `7x11` 在 4 个 Gemini 4 模型上全部取得 **`12/12`（`100%`）** 满分 `25/25`（此前 `6x9` 为 `0/12`），将 Gemini 4 思考 Token 压低至原生纯文本以下（纯视觉 `-15.9%`，配合 `<= 60` 行切片 `-31.6%`），5 模型汇总计费成本（`1 : 0.1 : 5`）降低 **`-24.3%`** 至 **`-30.5%`**，且读取速度**比原生快 `1.14x` 至 `1.28x`**。短任务上唯一剩余的延迟开销仅是首次调用 `agy-context pack` 的一次额外命令轮次（本地渲染耗时 `< 0.5 s`）；小文件或单轮查询保持纯文本读取（自动打包 `>= 64 KiB` / CLI `>= 24 KiB`）。关于形式化计费模型与反密度成本定律，请阅读[研究论文](https://paragon-ux.github.io/Agy-Context-Saver/paper/)第 5 节（[PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)），完整原始表格与复现脚本见[Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)。
 - **模型安全与长会话：** 活跃会话会自动识别当前模型；若模型未知或低于 Tier 1 视觉能力，默认回退纯文本（除非显式传入 `--force`）。当上下文超过 `150k` Token 时，建议在短期 `research` 子 Agent 内打包，避免图片页面长期驻留在主对话历史中。
 - **模式切换（`auto` | `manual` | `off`）：** 运行 `agy-context pack --set-mode <auto|manual|off>` 可在 Desktop、IDE 与 CLI 间持久化默认模式（也可通过环境变量 `AGY_PX_MODE` 按终端覆盖）。`manual` 关闭自动打包并在对话中打包前请求确认；`off` 在会话内彻底禁用视觉打包。
 
@@ -186,7 +186,7 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 
 基于零依赖本地引擎（`lib/transcript-core.mjs`），**ACS-Transcript**（`agy-context transcript`）直接检索与排查 Desktop、IDE 与 CLI 的本地 JSONL 会话日志，无需将原始文件塞入上下文。6 条命令（`read`、`list`、`health`、`query`、`step`、`export`）在暂停 Hook 时也能在任意终端独立使用；会话内的 `analyze`（`jq` 过滤）与子会话 `access` 策略控制通过 Core ACS 运行。
 
-在一组约 `1.4 MB`（`18,765` 行）的 Antigravity 日志实测中，ACS-Transcript 的审计工具阶段快了 **`7.06x`**（`47 s` 对比 `332 s`；此前 `N=3` 中位数为 `78 s` / `4.26x`），轮次减少 **`85%`**（`6` 次工具轮 / 共 `7` 轮对比 `47` 轮），输出量减少 **`65%`**（`131.3 KB` 对比 `372.9 KB`），且超过 Antigravity 约 `10 KB` 内联阈值的落盘溢出次数为 **`0` 对比 `25`**。
+在一组约 `1.4 MB`（`18,765` 行）的 Antigravity 日志实测中，ACS-Transcript 的审计工具阶段快了 **`7.06x`**（`47 s` 对比 `332 s`；此前 `N=3` 中位数为 `78 s` / `4.26x`），轮次减少 **`85%`**（`6` 次工具轮 / 共 `7` 轮对比 `47` 轮），输出量减少 **`65%`**（`131.3 KB` 对比 `372.9 KB`），且超过 Antigravity 约 `10 KB` 内联阈值的落盘溢出次数为 **`0` 对比 `25`**。关于三角前缀复利模型、5 组模型 Token 实测及 9 轮审计演进，请阅读[研究论文](https://paragon-ux.github.io/Agy-Context-Saver/paper/)第 4 节（[PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)）。
 
 ![Agy-Context-Saver Transcript CLI 对比原生 Antigravity 基准测试](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
 
@@ -214,11 +214,17 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 
 ---
 
-## 文档、相关项目与许可
+## 文档
 
-### 完整文档
+### 研究论文
 
-- [研究论文](https://paragon-ux.github.io/Agy-Context-Saver/paper/)（[PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)）：整合 ACS-Transcript 与 Visual Context Pack 两大实证评测、26 篇核验文献及 37 次完整原始 JSONL 数据归档。
+*Breaking Prefix Compounding and Visual Squinting in Coding Agents: Structured Local Transcript Retrieval and Legibility-Calibrated Bitmap Packing*（paragon-ux，Agy-Context-Saver `v3.1.0`，2027 年 1 月）系统整理了 ACS-Transcript 前缀复利实验与 Visual Context Pack 37 次跨模型密度消融，包含 26 篇经核验的参考文献与完整可复现评测材料。
+
+- [阅读网页版论文](https://paragon-ux.github.io/Agy-Context-Saver/paper/) 或 [下载已编译 LaTeX PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)（`10` 页，单栏 ICLR 排版）
+- [LaTeX 源码与 BibTeX](https://github.com/paragon-ux/Agy-Context-Saver/tree/main/paper) · [37 次原始 JSONL 数据集](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/data/visual-pack-ablation-37runs.jsonl) · [复现测试脚本](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/scripts/bench-visual-pack.mjs)
+
+### 指南与参考
+
 - [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/)：实时会话防护、Visual Context Pack、RTK 路由、文件读取限制、计时退避与子会话权限控制。
 - [上下文节省与基准测试](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/)：`N=3` Visual Pack 数据表、会话 Token/缓存表、收益推演、RTK 1.1.0 示例实测与方法说明。
 - [Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)：Gemini 4 四款模型与 Claude Opus 5.5 High 的 37 次 `6x9` 对比 `7x11` 评测及可复现 CLI 工具。
@@ -233,8 +239,29 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 - [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator)（[文档](https://paragon-ux.github.io/Agy-Orchestrator/)）：纯技能插件（`0` Hook、`0` MCP），通过 `/orchestrate` 实现单协调者耦合开发、真实浏览器核验与独立上下文只读审查。
 - [Agy-Squad](https://github.com/paragon-ux/Agy-Squad)（[文档](https://paragon-ux.github.io/Agy-Squad/)）：受控 `/swarm` 协作面板、子 Agent 审查分组、开箱即用审查命令（`/pr-review`、`/full-review`、`/day-one-review`）以及带 SHA-256 与会话日志审计的证据包。
 
-### 许可证与致谢
+## 引用
 
-本仓库源代码采用 MIT 许可证（Copyright (c) 2026 paragon-ux）。发布包随附的位图字体字形采用复合 SPDX 声明：`MIT AND BSD-2-Clause AND (OFL-1.1 OR GPL-2.0-or-later WITH Font-exception-2.0)`。
+如果在研究论文或工程报告中引用本论文、基准数据或 Agy-Context-Saver，请使用 [`CITATION.cff`](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/CITATION.cff) 或下方 BibTeX 条目：
 
-Visual Context Pack（`lib/px-core.mjs` 与 `assets/spleen-5x8-gray.bin.gz`）的 Spleen 5x8 视觉渲染管线源自 [`teamchong/pxpipe`](https://github.com/teamchong/pxpipe)（及 `claude-image-proxy` 贡献者，[MIT 许可证](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/PXPIPE_LICENSE.txt)），内置 Frederic Cambus 的 Spleen 位图字体 ASCII 字形（[BSD-2-Clause 许可证](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/SPLEEN_LICENSE.txt)）与 GNU Unifont 16.0.04 的 Unicode 回退字形（[OFL-1.1 或带字体例外的 GPL-2.0-or-later](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/UNIFONT_LICENSE.txt)）。商业与企业用户可为内置 Unifont 回退字形选择 SIL Open Font License 1.1（`OFL-1.1`）。维护者可运行 `node scripts/build-px-atlas.mjs --verify` 从源重建并校验固定的字形图集校验和。
+```bibtex
+@misc{paragonux2027acs,
+  title        = {Breaking Prefix Compounding and Visual Squinting in Coding Agents: Structured Local Transcript Retrieval and Legibility-Calibrated Bitmap Packing},
+  author       = {{paragon-ux}},
+  year         = {2027},
+  month        = jan,
+  howpublished = {Agy-Context-Saver v3.1.0 Technical Report},
+  url          = {https://paragon-ux.github.io/Agy-Context-Saver/paper/}
+}
+```
+
+## 致谢
+
+Agy-Context-Saver 构建于以下开源项目与位图字体成果之上：
+
+- **[RTK (Rust Token Killer)](https://github.com/rtk-ai/rtk)**（RTK AI Labs）：驱动 Core ACS 对构建、测试与 `git` 终端输出的压缩（`agy-context setup` 自动安装并校验 SHA-256 固定的发布二进制，`>= 1.1.0`）。
+- **[`teamchong/pxpipe`](https://github.com/teamchong/pxpipe)** 及 `claude-image-proxy` 贡献者：开创面向视觉模型的 Spleen `5x8` 视觉代码打包思路，启发了 Visual Context Pack 的免代理 Node.js 渲染器（`lib/px-core.mjs`，[MIT 许可证](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/PXPIPE_LICENSE.txt)）。
+- **[Spleen](https://github.com/fcambus/spleen)**（Frederic Cambus，[BSD-2-Clause 许可证](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/SPLEEN_LICENSE.txt)）与 **[GNU Unifont 16.0.04](https://unifoundry.com/unifont/)**（Roman Czyborra 与 Paul Hardy，[OFL-1.1 或带字体例外的 GPL-2.0-or-later](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/UNIFONT_LICENSE.txt)）：提供内置于 `assets/spleen-5x8-gray.bin.gz` 的 ASCII 与 Unicode 回退字形。
+
+## 许可证
+
+本仓库源代码采用 [MIT 许可证](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/LICENSE)（Copyright (c) 2026 paragon-ux）。发布包随附的位图字体字形采用复合 SPDX 声明：`MIT AND BSD-2-Clause AND (OFL-1.1 OR GPL-2.0-or-later WITH Font-exception-2.0)`。商业与企业用户可为内置 Unifont 回退字形选择 SIL Open Font License 1.1（`OFL-1.1`）。维护者可运行 `node scripts/build-px-atlas.mjs --verify` 从源重建并校验固定的字形图集校验和。

@@ -121,7 +121,7 @@ agy-context transcript export current --visual --pre-compaction  # Pack pre-comp
 
 ### Speed, accuracy & controls
 
-- **Faster than native once packed (`v3.1.0` `7x11` density ablation, `37` runs across 5 models):** Widening cell spacing from `6x9` (`8` pages) to `7x11` (`12` pages, boundary-aware wrap) eliminated the pixel-squinting thinking penalty (`+101.4%` thinking and `1.98x` duration on the retired `v3.0` `6x9` real-repo run; `2.02x` slower on the `6x9` stress fixture). On a `123.9 KB` (`3,918`-line) 7-file JS + Rust canary fixture across four Gemini 4 models and Claude Opus 5.5 High, `v3.1.0` `7x11` scored **`12/12` (`100%`)** exact `25/25` on Gemini 4 (up from `0/12` at `6x9`), dropped Gemini 4 thinking tokens `-15.9%` (`pure`) to `-31.6%` (`<= 60`-line slices) below native plain text, cut pooled billable cost **`-24.3%`** (`pure`) to **`-30.5%`** (`<= 60`-line slices) at `1 : 0.1 : 5`, and ran **`1.14x` to `1.28x` faster** than native. The only remaining latency overhead on short uncached tasks is the single extra shell round-trip to invoke `agy-context pack` (`< 0.5 s` local render time); keep small or 1-turn lookups on plain text (`< 64 KiB` auto / `< 24 KiB` CLI). Full tables and reproduction script: [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/).
+- **Faster than native once packed (`v3.1.0` `7x11` density ablation, `37` runs across 5 models):** Widening cell spacing from `6x9` (`8` pages) to `7x11` (`12` pages, boundary-aware wrap) eliminated the pixel-squinting thinking penalty (`+101.4%` thinking and `1.98x` duration on the retired `v3.0` `6x9` real-repo run; `2.02x` slower on the `6x9` stress fixture). On a `123.9 KB` (`3,918`-line) 7-file JS + Rust canary fixture across four Gemini 4 models and Claude Opus 5.5 High, `v3.1.0` `7x11` scored **`12/12` (`100%`)** exact `25/25` on Gemini 4 (up from `0/12` at `6x9`), dropped Gemini 4 thinking tokens `-15.9%` (`pure`) to `-31.6%` (`<= 60`-line slices) below native plain text, cut pooled billable cost **`-24.3%`** (`pure`) to **`-30.5%`** (`<= 60`-line slices) at `1 : 0.1 : 5`, and ran **`1.14x` to `1.28x` faster** than native. The only remaining latency overhead on short uncached tasks is the single extra shell round-trip to invoke `agy-context pack` (`< 0.5 s` local render time); keep small or 1-turn lookups on plain text (`< 64 KiB` auto / `< 24 KiB` CLI). Read Section 5 of the [research paper](https://paragon-ux.github.io/Agy-Context-Saver/paper/) ([PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)) for the formal billable cost model and Inverse Density-to-Cost Law, or open the primary [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/) tables and reproduction script.
 - **Model safety & long sessions:** Active sessions auto-detect the running model and stay on plain text when the model is unknown or below Tier 1 unless `--force` is passed. Above `150k` context tokens, pack inside a short-lived `research` subagent so image pages stay out of your main chat history.
 - **Mode switch (`auto` | `manual` | `off`):** Persist a default across Desktop, IDE, and CLI with `agy-context pack --set-mode <auto|manual|off>` (or override per shell via `AGY_PX_MODE`). `manual` disables auto-pack and asks before packing in chat; `off` disables visual packing completely inside sessions.
 
@@ -186,7 +186,7 @@ Full tables and open multi-language/boundary benchmarks live in [Context savings
 
 Built on a zero-dependency local engine (`lib/transcript-core.mjs`), **ACS-Transcript** (`agy-context transcript`) searches and inspects Antigravity's local JSONL conversation logs across Desktop, IDE, and CLI without dumping raw files into context. Six commands (`read`, `list`, `health`, `query`, `step`, `export`) work directly in any terminal even when the hook is paused; in-session `analyze` (`jq` filtering) and child `access` policies run through Core ACS.
 
-On a `~1.4 MB` (`18,765`-line) Antigravity log pair, ACS-Transcript ran the audit tool phase **`7.06x` faster** (`47 s` vs. `332 s`; prior `N=3` median `78 s` / `4.26x`) in **`85%` fewer turns** (`6` tool / `7` total vs. `47`), with **`65%` less output** (`131.3 KB` vs. `372.9 KB`) and **`0` vs. `25`** saved-log spills above Antigravity's `~10 KB` inline cutoff.
+On a `~1.4 MB` (`18,765`-line) Antigravity log pair, ACS-Transcript ran the audit tool phase **`7.06x` faster** (`47 s` vs. `332 s`; prior `N=3` median `78 s` / `4.26x`) in **`85%` fewer turns** (`6` tool / `7` total vs. `47`), with **`65%` less output** (`131.3 KB` vs. `372.9 KB`) and **`0` vs. `25`** saved-log spills above Antigravity's `~10 KB` inline cutoff. Read Section 4 of the [research paper](https://paragon-ux.github.io/Agy-Context-Saver/paper/) ([PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)) for the triangular prefix compounding model, 5-workload provider token analysis, and 9-iteration audit progression.
 
 ![Agy-Context-Saver Transcript CLI benchmark vs. native Antigravity](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/transcript-cli-benchmark.svg)
 
@@ -214,27 +214,54 @@ Full 5-workload suite and methodology: [Context savings and benchmarks](https://
 
 ---
 
-## Documentation, related projects & license
+## Documentation
 
-### Full documentation
+### Research paper
 
-- [Research paper](https://paragon-ux.github.io/Agy-Context-Saver/paper/) ([PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)): *Breaking Prefix Compounding and Visual Squinting in Coding Agents*, consolidating ACS-Transcript and Visual Context Pack with 26 verified citations and the archived 37-run JSONL dataset.
-- [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): Live-session guardrails, Visual Context Pack, RTK routing, file bounds, timers, and child access controls.
+*Breaking Prefix Compounding and Visual Squinting in Coding Agents: Structured Local Transcript Retrieval and Legibility-Calibrated Bitmap Packing* (paragon-ux, Agy-Context-Saver `v3.1.0`, January 2027) consolidates the ACS-Transcript prefix-compounding study and the 37-run Visual Context Pack density ablation with 26 verified references and reproducible evaluation artifacts.
+
+- [Read the web paper](https://paragon-ux.github.io/Agy-Context-Saver/paper/) or [download the compiled LaTeX PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf) (`10` pages, single-column ICLR style)
+- [LaTeX source and BibTeX](https://github.com/paragon-ux/Agy-Context-Saver/tree/main/paper) · [37-run raw JSONL dataset](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/data/visual-pack-ablation-37runs.jsonl) · [Reproduction harness](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/scripts/bench-visual-pack.mjs)
+
+### Guides & references
+
+- [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): live-session guardrails, Visual Context Pack, RTK routing, file bounds, timers, and child access controls.
 - [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/): `N=3` Visual Pack tables, transcript token/cache tables, causal math, RTK 1.1.0 sample runs, and methodology.
 - [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/): 37-run cross-model `6x9` vs. `7x11` benchmark across Gemini 4 and Claude Opus 5.5 High, with reproducible CLI harness.
-- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): Local transcript engine covering all 8 commands, log tracing, telemetry, chat vs. terminal modes, and exports.
-- [Installation and setup](https://paragon-ux.github.io/Agy-Context-Saver/installation/): Prerequisites, every path setup modifies, PATH setup, and rollback.
-- [Documentation index](https://paragon-ux.github.io/Agy-Context-Saver/): Architecture, RTK support matrix, full CLI reference, publishing, and roadmap.
+- [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): local transcript engine covering all 8 commands, log tracing, telemetry, chat vs. terminal modes, and exports.
+- [Installation and setup](https://paragon-ux.github.io/Agy-Context-Saver/installation/): prerequisites, every path setup modifies, PATH setup, and rollback.
+- [Documentation index](https://paragon-ux.github.io/Agy-Context-Saver/): architecture, RTK support matrix, full CLI reference, publishing, and roadmap.
 
 ### Related projects
 
 Standalone Antigravity plugins that work alone or together (ACS adds the global hook, RTK, Visual Context Pack, and local transcript/access layer underneath any session):
 
-- [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator) ([docs](https://paragon-ux.github.io/Agy-Orchestrator/)): Pure skill (`0` hooks, `0` MCP) for single-coordinator coupled coding, live browser checks, and fresh-context read-only review via `/orchestrate`.
-- [Agy-Squad](https://github.com/paragon-ux/Agy-Squad) ([docs](https://paragon-ux.github.io/Agy-Squad/)): Governed `/swarm` boards, subagent review groups, turnkey review commands (`/pr-review`, `/full-review`, `/day-one-review`), and SHA-256 + transcript-audited evidence bundles.
+- [Agy-Orchestrator](https://github.com/paragon-ux/Agy-Orchestrator) ([docs](https://paragon-ux.github.io/Agy-Orchestrator/)): pure skill (`0` hooks, `0` MCP) for single-coordinator coupled coding, live browser checks, and fresh-context read-only review via `/orchestrate`.
+- [Agy-Squad](https://github.com/paragon-ux/Agy-Squad) ([docs](https://paragon-ux.github.io/Agy-Squad/)): governed `/swarm` boards, subagent review groups, turnkey review commands (`/pr-review`, `/full-review`, `/day-one-review`), and SHA-256 + transcript-audited evidence bundles.
 
-### License & attribution
+## Citation
 
-Source code in this repository is licensed under the MIT License (Copyright (c) 2026 paragon-ux). The package distributes bundled bitmap font glyphs under the compound SPDX expression `MIT AND BSD-2-Clause AND (OFL-1.1 OR GPL-2.0-or-later WITH Font-exception-2.0)`.
+If you cite the paper, benchmarks, or Agy-Context-Saver in research or engineering reports, use [`CITATION.cff`](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/CITATION.cff) or the BibTeX entry below:
 
-Visual Context Pack (`lib/px-core.mjs` and `assets/spleen-5x8-gray.bin.gz`) derives its Spleen 5x8 visual rendering pipeline from [`teamchong/pxpipe`](https://github.com/teamchong/pxpipe) (and `claude-image-proxy` contributors, [MIT License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/PXPIPE_LICENSE.txt)), bundling ASCII glyphs from Frederic Cambus's Spleen bitmap font ([BSD-2-Clause License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/SPLEEN_LICENSE.txt)) and Unicode fallback glyphs from GNU Unifont 16.0.04 ([OFL-1.1 or GPL-2.0-or-later with Font Exception](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/UNIFONT_LICENSE.txt)). Commercial and corporate users may elect SIL Open Font License 1.1 (`OFL-1.1`) for the bundled Unifont fallback glyphs. Maintainers can reproduce and verify the pinned atlas checksums from source with `node scripts/build-px-atlas.mjs --verify`.
+```bibtex
+@misc{paragonux2027acs,
+  title        = {Breaking Prefix Compounding and Visual Squinting in Coding Agents: Structured Local Transcript Retrieval and Legibility-Calibrated Bitmap Packing},
+  author       = {{paragon-ux}},
+  year         = {2027},
+  month        = jan,
+  howpublished = {Agy-Context-Saver v3.1.0 Technical Report},
+  url          = {https://paragon-ux.github.io/Agy-Context-Saver/paper/}
+}
+```
+
+## Credits
+
+Agy-Context-Saver builds directly on open-source tools and bitmap font work from these projects:
+
+- **[RTK (Rust Token Killer)](https://github.com/rtk-ai/rtk)** by RTK AI Labs: powers Core ACS's terminal output compression for builds, test runners, and `git` commands (`agy-context setup` provisions a SHA-256-verified binary, `>= 1.1.0`).
+- **[`teamchong/pxpipe`](https://github.com/teamchong/pxpipe)** and `claude-image-proxy` contributors: pioneered Spleen `5x8` visual code packing for vision models and inspired Visual Context Pack's proxy-free Node.js renderer (`lib/px-core.mjs`, [MIT License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/PXPIPE_LICENSE.txt)).
+- **[Spleen](https://github.com/fcambus/spleen)** by Frederic Cambus ([BSD-2-Clause License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/SPLEEN_LICENSE.txt)) and **[GNU Unifont 16.0.04](https://unifoundry.com/unifont/)** by Roman Czyborra and Paul Hardy ([OFL-1.1 or GPL-2.0-or-later with Font Exception](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/assets/UNIFONT_LICENSE.txt)): supply the bundled ASCII and Unicode fallback glyphs in `assets/spleen-5x8-gray.bin.gz`.
+
+## License
+
+Source code in this repository is licensed under the [MIT License](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/LICENSE) (Copyright (c) 2026 paragon-ux). The published package distributes bundled bitmap font glyphs under the compound SPDX expression `MIT AND BSD-2-Clause AND (OFL-1.1 OR GPL-2.0-or-later WITH Font-exception-2.0)`. Commercial and corporate users may elect SIL Open Font License 1.1 (`OFL-1.1`) for the bundled Unifont fallback glyphs. Maintainers can rebuild and verify the pinned atlas checksums from source with `node scripts/build-px-atlas.mjs --verify`.
