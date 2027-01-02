@@ -64,7 +64,7 @@ const PACKAGE_VERSION = (() => {
 })();
 
 const DOC_EXCLUDED_ENTRIES = new Set(["plans", "reviews"]);
-const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "overrides", "scratch", "site", "artifacts", "tests"]);
+const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "overrides", "scratch", "site", "artifacts", "tests", "paper"]);
 
 export function formatGlobalHookCommand(scriptPath, platform = os.platform(), nodeExecPath = process.execPath) {
   const normalized = String(scriptPath || "").replace(/\\/g, "/");
@@ -890,8 +890,9 @@ export async function runInstall(options = {}) {
     if (!rel) return true;
     const parts = rel.split(path.sep);
     if (COPY_EXCLUDED_TOP_DIRS.has(parts[0])) return false;
+    if (parts.length === 1 && parts[0] === "CITATION.cff") return false;
     if (parts[0] === "docs" && DOC_EXCLUDED_ENTRIES.has(parts[1])) return false;
-    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-density-ablation.svg" || parts[2] === "visual-pack-example.png")) return false;
+    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "transcript-prefix-compounding.svg" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-density-ablation.svg" || parts[2] === "visual-pack-example.png")) return false;
     if (parts[0] === "scripts" && (parts[1] === "release-preflight.mjs" || parts[1] === "build-px-atlas.mjs" || parts[1] === "bench-visual-pack.mjs")) return false;
     return true;
   };

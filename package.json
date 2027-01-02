@@ -62,6 +62,7 @@
     "!docs/reviews/**",
     "!docs/reviews",
     "!docs/assets/social-preview.png",
+    "!docs/assets/transcript-prefix-compounding.svg",
     "!docs/assets/visual-pack-benchmark.svg",
     "!docs/assets/visual-pack-density-ablation.svg",
     "!docs/assets/visual-pack-example.png",

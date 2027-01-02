@@ -144,9 +144,9 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 | :--- | :---: | :---: | ---: | :---: | ---: | ---: |
 | **`native`**（原生纯文本，7 文件） | `5/5` | `125/125` | `938,668` | 基准 | `68,317` | `625.4 s` |
 | **`v30_6x9_blind`**（`6x9`，8 页，盲切换行） | `0/5` | `74/125` | `1,351,907` | `+44.0%` | `33,852`（`-50.4%`） | `1,265.6 s`（`0.49x`） |
-| **`p1_6x9_smart`**（`6x9`，8 页，边界换行） | `0/5` | `95/125` | `867,615` | `-7.6%` | `37,851`（`-44.6%`） | `687.3 s`（`0.91x`） |
+| **`p1_6x9_smart`**（`6x9`，8 页，边界换行） | `0/5` | `95/125` | `867,615` | `-7.6%` | `37,851`（`-44.6%`） | `687.5 s`（`0.91x`） |
 | **`v31_7x11_pure`**（`7x11`，12 页，零源码读取） | `4/5`（Gemini 4 `4/4`） | `124/125` | `710,739` | **`-24.3%`** | `39,153`（`-42.7%`） | `548.6 s`（**`1.14x`**） |
-| **`v31_7x11_cal`**（`7x11`，12 页 + `<= 60` 行切片） | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | `44,299`（`-35.2%`） | **`488.8 s`**（**`1.28x`**） |
+| **`v31_7x11_cal`**（`7x11`，12 页 + `<= 60` 行切片） | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | `44,299`（`-35.2%`） | **`488.9 s`**（**`1.28x`**） |
 
 各模型完整明细、旗舰模型 `N=3` 方差与复现命令见：[Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)。
 
@@ -218,6 +218,7 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 
 ### 完整文档
 
+- [研究论文](https://paragon-ux.github.io/Agy-Context-Saver/paper/)（[PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)）：整合 ACS-Transcript 与 Visual Context Pack 两大实证评测、26 篇核验文献及 37 次完整原始 JSONL 数据归档。
 - [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/)：实时会话防护、Visual Context Pack、RTK 路由、文件读取限制、计时退避与子会话权限控制。
 - [上下文节省与基准测试](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/)：`N=3` Visual Pack 数据表、会话 Token/缓存表、收益推演、RTK 1.1.0 示例实测与方法说明。
 - [Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)：Gemini 4 四款模型与 Claude Opus 5.5 High 的 37 次 `6x9` 对比 `7x11` 评测及可复现 CLI 工具。

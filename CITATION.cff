@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you cite this paper or reproduce the Agy-Context-Saver benchmarks, please cite it as below."
+type: software
+title: "Breaking Prefix Compounding and Visual Squinting in Coding Agents: Structured Local Transcript Retrieval and Legibility-Calibrated Bitmap Packing"
+authors:
+  - alias: "paragon-ux"
+    name-particle: ""
+    family-names: "paragon-ux"
+    website: "https://github.com/paragon-ux"
+version: "3.1.0"
+date-released: "2027-01-01"
+license: "MIT"
+repository-code: "https://github.com/paragon-ux/Agy-Context-Saver"
+url: "https://paragon-ux.github.io/Agy-Context-Saver/paper/"
+keywords:
+  - coding agents
+  - context compression
+  - prompt caching
+  - optical context compression
+  - visual context pack
+  - transcript retrieval
+  - agent-computer interface

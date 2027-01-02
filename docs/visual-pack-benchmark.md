@@ -1,22 +1,25 @@
 # Visual Context Pack: Cross-Model Density Ablation Benchmark
 
+!!! info "Primary benchmark appendix for the consolidated ACS paper"
+    This page is the primary empirical record for Visual Context Pack in **[Breaking Prefix Compounding and Visual Squinting in Coding Agents](paper.md)** ([LaTeX PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf) · [raw 37-run archive](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/data/visual-pack-ablation-37runs.jsonl)). For the companion transcript retrieval benchmark, see [ACS-Transcript vs. Native Antigravity](transcript-cli.md) and [Context savings and benchmarks](context-savings.md).
+
 Across `37` controlled runs covering five frontier models (`gemini-4-neon-high`, `gemini-4-carbon-high`, `gemini-helium-high`, `gemini-4-hydrogen-high`, and `claude-opus-5-5-high`) on a `123.9 KB` (`3,918`-line) 7-file JavaScript and Rust stress fixture, widening bitmap cell spacing from `6x9` (`8` pages, `260` columns) to `7x11` (`12` pages, `222` columns) with token-boundary wrapping raised zero-read accuracy on Gemini 4 from **`0/8` (`0%`) to `8/8` (`100%`, `25/25` on every run)** while **lowering** total billable token cost and wall-clock time.
 
-Rendering `50%` more PNG pages (`12` vs. `8`) reduced total billable tokens (`1 : 0.1 : 5`) by **`-47.4%`** relative to the tighter `6x9` layout (`710,739` vs. `1,351,907` pooled across all five models) and **`-24.3%`** relative to native plain-text reads (`938,668` eq), while running **`1.14x` faster than native plain text** (`548.6 s` vs. `625.4 s`). Pairing `7x11` pages with the calibrated `<= 60`-line verification slice rule (`v31_7x11_cal`) reached **`125/125` (`5/5` exact)** across every tested model, including `claude-opus-5-5-high`, while cutting pooled billable cost **`-30.5%`** below native text (`-28.8%` at `1 : 0.1 : 8`) and running **`1.28x` faster** (`488.8 s` vs. `625.4 s`).
+Rendering `50%` more PNG pages (`12` vs. `8`) reduced total billable tokens (`1 : 0.1 : 5`) by **`-47.4%`** relative to the tighter `6x9` layout (`710,739` vs. `1,351,907` pooled across all five models) and **`-24.3%`** relative to native plain-text reads (`938,668` eq), while running **`1.14x` faster than native plain text** (`548.6 s` vs. `625.4 s`). Pairing `7x11` pages with the calibrated `<= 60`-line verification slice rule (`v31_7x11_cal`) reached **`125/125` (`5/5` exact)** across every tested model, including `claude-opus-5-5-high`, while cutting pooled billable cost **`-30.5%`** below native text (`-28.8%` at `1 : 0.1 : 8`) and running **`1.28x` faster** (`488.9 s` vs. `625.4 s`).
 
-![Visual Context Pack cross-model density ablation: accuracy and billable cost across 5 models](assets/visual-pack-density-ablation.svg)
+![Does wider 7x11 pixel spacing cut total cost while reaching 25/25?](assets/visual-pack-density-ablation.svg)
 
 ---
 
 ## 1. Key findings
 
-### Tighter pixel packing costs more when models squint
+### Tighter `6x9` packing costs more when models squint
 
-The pre-`v3.1.0` `6x9` layout (`5x8` Spleen glyphs with `1 px` horizontal and `1 px` vertical whitespace padding, blind character wrapping at column `260`) minimized estimated visual input tokens (`10,797` vs. `33,477` raw text tokens, `-67.7%`). On a real multi-file reasoning task, that extra pixel compression backfired:
+The pre-`v3.1.0` `6x9` layout (`5x8` Spleen glyphs with `1 px` horizontal and `1 px` vertical whitespace padding, blind character wrapping at column `260`) minimized estimated visual input tokens (`10,797` vs. `33,477` raw text tokens, `-67.7%`). On a multi-file reasoning task, that extra pixel compression backfired:
 
-- **Zero exact passes at `6x9`:** Across `9` completed `v30_6x9_blind` runs (including `N=3` on Neon and Carbon) and `5` completed `p1_6x9_smart` runs, no model achieved `25/25` (`0/14` exact). Scores on `v30_6x9_blind` clustered at `14/25` to `15/25` across all five models.
-- **Squinting inflated reasoning tokens past native plain text:** Because output and thinking tokens are billed at `5x` to `8x` fresh input, extended reasoning over ambiguous `1 px` glyph gaps overwhelmed the input discount on three of five models. Pooled across all five models on iteration 1, `v30_6x9_blind` cost **`+44.0%` more** than native plain text at `1 : 0.1 : 5` (`+60.2%` at `1 : 0.1 : 8`) and ran **`2.02x` slower** (`1,265.6 s` vs. `625.4 s`). On `gemini-4-hydrogen-high`, thinking tokens jumped `+317.3%` (`70,715` vs. `16,947`), pushing billable cost to `2.19x` native (`408,719` vs. `187,089` eq). On `claude-opus-5-5-high`, output tokens jumped `+563.2%` (`66,990` vs. `10,101`), pushing billable cost to `2.67x` native (`382,016` vs. `143,131` eq) and runtime to `516.9 s` (`6.38x` slower).
-- **Smart wrapping alone fixed line-split cascades, not character confusion:** Adding token-boundary wrapping while holding cell size at `6x9` (`p1_6x9_smart`) raised accuracy on Neon (`15 -> 21`), Carbon (`14 -> 23`), and Helium (`15 -> 24`), and brought pooled billable cost below native (`-7.6%`). Even so, `0/5` models reached `25/25`, Hydrogen stayed at `15/25`, and Opus dropped to `12/25` (`+37.7%` cost vs. native). Both boundary-aware wrapping and `7x11` glyph spacing (`2 px` horizontal and `3 px` vertical whitespace padding) were required to eliminate visual misreads.
+- Across `9` completed `v30_6x9_blind` runs (including `N=3` on Neon and Carbon) and `5` completed `p1_6x9_smart` runs, no model achieved `25/25` (`0/14` exact). Scores on `v30_6x9_blind` clustered at `14/25` to `15/25` across all five models.
+- Because output and thinking tokens are billed at `5x` to `8x` fresh input, extended reasoning over ambiguous `1 px` glyph gaps overwhelmed the input discount on three of five models. Pooled across all five models on iteration 1, `v30_6x9_blind` cost **`+44.0%` more** than native plain text at `1 : 0.1 : 5` (`+60.2%` at `1 : 0.1 : 8`) and ran **`2.02x` slower** (`1,265.6 s` vs. `625.4 s`). On `gemini-4-hydrogen-high`, thinking tokens jumped `+317.3%` (`70,715` vs. `16,947`), pushing billable cost to `2.19x` native (`408,719` vs. `187,089` eq). On `claude-opus-5-5-high`, output tokens jumped `+563.2%` (`66,990` vs. `10,101`), pushing billable cost to `2.67x` native (`382,016` vs. `143,131` eq) and runtime to `516.9 s` (`6.38x` slower).
+- Adding token-boundary wrapping while holding cell size at `6x9` (`p1_6x9_smart`) raised accuracy on Neon (`15 -> 21`), Carbon (`14 -> 23`), and Helium (`15 -> 24`), and brought pooled billable cost below native (`-7.6%`). Even so, `0/5` models reached `25/25`, Hydrogen stayed at `15/25`, and Opus dropped to `12/25` (`+37.7%` cost vs. native). Both boundary-aware wrapping and `7x11` glyph spacing (`2 px` horizontal and `3 px` vertical whitespace padding) were required to eliminate visual misreads.
 
 ### Widening to `7x11` cut both thinking tokens and end-to-end cost
 
@@ -24,7 +27,7 @@ Switching to `7x11` (`222` columns, `12` pages, `15,277` est. visual tokens) add
 
 ### Calibrated `<= 60`-line slices beat pure-PNG reads on accuracy, cost, and speed
 
-In `v31_7x11_cal`, models read the same `12` PNG pages plus factsheet first, then opened `7` to `11` targeted `<= 60`-line slices (`212` to `288` lines total, or `5.4%` to `7.4%` of the `3,918`-line corpus; max observed slice `49` lines) to verify exact literals and dense formulas. Adding that `~6%` verbatim verification step cut pooled billable cost further from `-24.3%` (`v31_7x11_pure`) to **`-30.5%`** (`652,412` vs. `938,668` eq), cut pooled runtime from `548.6 s` to **`488.8 s`** (`1.28x` faster than native), and raised pooled accuracy to **`125/125` (`5/5` exact)**. Reading a few dozen exact lines costs far fewer input tokens than spending thousands of `5x`-weighted thinking tokens double-checking tiny characters from pixels alone.
+In `v31_7x11_cal`, models read the same `12` PNG pages plus factsheet first, then opened `7` to `11` targeted `<= 60`-line slices (`212` to `288` lines total, or `5.4%` to `7.4%` of the `3,918`-line corpus; max observed slice `49` lines) to verify exact literals and dense formulas. Adding that `~6%` verbatim verification step cut pooled billable cost further from `-24.3%` (`v31_7x11_pure`) to **`-30.5%`** (`652,412` vs. `938,668` eq), cut pooled runtime from `548.6 s` to **`488.9 s`** (`1.28x` faster than native), and raised pooled accuracy to **`125/125` (`5/5` exact)**. Reading a few dozen exact lines costs far fewer input tokens than spending thousands of `5x`-weighted thinking tokens double-checking tiny characters from pixels alone.
 
 ### Claude Opus 5.5 High recovered sharply at `7x11` (and why `v3.1.0` keeps the Gemini 4 default gate)
 
@@ -45,9 +48,9 @@ Agy-Context-Saver `v3.1.0` still restricts automatic packing to the **Gemini 4 f
 | :--- | :--- | :---: | :---: | ---: | :---: | ---: | :---: | ---: | ---: | :---: |
 | **`native`** | Plain text (`7` files) | `5/5` | `125/125` | `938,668` | baseline | `1,280,665` | baseline | `68,317` | `625.4 s` | `1.00x` |
 | **`v30_6x9_blind`** | `6x9`, `260` cols, `8` pg | `0/5` | `74/125` | `1,351,907` | `+44.0%` | `2,051,180` | `+60.2%` | `33,852` (`-50.4%`) | `1,265.6 s` | `0.49x` |
-| **`p1_6x9_smart`** | `6x9`, `259` cols, `8` pg | `0/5` | `95/125` | `867,615` | `-7.6%` | `1,264,716` | `-1.2%` | `37,851` (`-44.6%`) | `687.3 s` | `0.91x` |
+| **`p1_6x9_smart`** | `6x9`, `259` cols, `8` pg | `0/5` | `95/125` | `867,615` | `-7.6%` | `1,264,716` | `-1.2%` | `37,851` (`-44.6%`) | `687.5 s` | `0.91x` |
 | **`v31_7x11_pure`** | `7x11`, `222` cols, `12` pg | `4/5` | `124/125` | `710,739` | **`-24.3%`** | `1,016,973` | **`-20.6%`** | `39,153` (`-42.7%`) | `548.6 s` | **`1.14x`** |
-| **`v31_7x11_cal`** | `7x11`, `12` pg + `<= 60`L slices | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | **`911,237`** | **`-28.8%`** | `44,299` (`-35.2%`) | **`488.8 s`** | **`1.28x`** |
+| **`v31_7x11_cal`** | `7x11`, `12` pg + `<= 60`L slices | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | **`911,237`** | **`-28.8%`** | `44,299` (`-35.2%`) | **`488.9 s`** | **`1.28x`** |
 
 ### Gemini 4 family only (`20` runs: Neon, Carbon, Helium, Hydrogen)
 
@@ -55,9 +58,9 @@ Agy-Context-Saver `v3.1.0` still restricts automatic packing to the **Gemini 4 f
 | :--- | :---: | :---: | ---: | :---: | ---: | ---: | :---: | ---: | ---: | :---: |
 | **`native`** | `4/4` | `100/100` | `795,537` | baseline | `1,107,231` | `91,279` | baseline | `63,406` | `544.4 s` | `1.00x` |
 | **`v30_6x9_blind`** | `0/4` | `59/100` | `969,891` | `+21.9%` | `1,468,194` (`+32.6%`) | `151,796` | `+66.3%` | `31,708` (`-50.0%`) | `748.7 s` | `0.73x` |
-| **`p1_6x9_smart`** | `0/4` | `83/100` | `670,595` | `-15.7%` | `991,844` (`-10.4%`) | `94,241` | `+3.2%` | `31,903` (`-49.7%`) | `496.4 s` | `1.10x` |
+| **`p1_6x9_smart`** | `0/4` | `83/100` | `670,595` | `-15.7%` | `991,844` (`-10.4%`) | `94,241` | `+3.2%` | `31,903` (`-49.7%`) | `496.5 s` | `1.10x` |
 | **`v31_7x11_pure`** | **`4/4`** | **`100/100`** | `616,675` | **`-22.5%`** | `892,873` (`-19.4%`) | `76,785` | **`-15.9%`** | `36,571` (`-42.3%`) | `474.7 s` | **`1.15x`** |
-| **`v31_7x11_cal`** | **`4/4`** | **`100/100`** | **`559,663`** | **`-29.6%`** | **`796,171`** (`-28.1%`) | **`62,391`** | **`-31.6%`** | `41,425` (`-34.7%`) | **`430.2 s`** | **`1.27x`** |
+| **`v31_7x11_cal`** | **`4/4`** | **`100/100`** | **`559,663`** | **`-29.6%`** | **`796,171`** (`-28.1%`) | **`62,391`** | **`-31.6%`** | `41,425` (`-34.7%`) | **`430.3 s`** | **`1.27x`** |
 
 ---
 
@@ -141,7 +144,7 @@ To eliminate training-data memorization and test the exact failure modes observe
 
 - **Environment:** Linux x64, Node.js `v22.19.0`, Antigravity CLI `1.6.7`, headless `agy --no-server -p --output-format stream-json --dangerously-skip-permissions`.
 - **Compliance auditing:** Every run is audited live from `stream-json` events before scoring. The auditor enforces `0` shell tool calls across all arms, `0` source reads on `v30_6x9_blind`, `p1_6x9_smart`, and `v31_7x11_pure`, `MediaResolution: "high"` on all PNG reads plus the factsheet read, and `<= 60` lines per `read_file` slice on `v31_7x11_cal`. All `37/37` completed runs passed compliance with zero violations.
-- **Pre-retry failure events (recorded transparently):** While `14/14` active `v31_7x11_pure` and `v31_7x11_cal` runs finished cleanly on their first execution, the broken `v30_6x9_blind` baseline triggered three timeouts and one quota exhaustion during the campaign before `--resume` completed all 37 cells:
+- **Pre-retry failure events (recorded transparently):** While `13/14` `v31_7x11` runs succeeded on initial launch (`14/14` once execution began, excluding Carbon iter 3's `0`-token pre-run quota rejection), the broken `v30_6x9_blind` baseline triggered three timeouts and one quota exhaustion during the campaign before `--resume` completed all 37 cells:
   1. `gemini-4-neon-high | v30_6x9_blind` timed out stuck in extended reasoning on iteration 1 at `7m` (`420 s`) and again at `10m` (`600 s`), and timed out once on iteration 2 at `7m`, before finishing all three iterations in `114.4 s` to `115.4 s` (`15/25` each).
   2. `claude-opus-5-5-high | v30_6x9_blind` ran `409.9 s`, re-read `3` PNGs (`11` total PNG reads), and burned `54,301` output tokens (`349,911` eq) before hitting the 5-hour third-party quota limit on its first attempt; on a fresh quota window it completed in `516.9 s` (`66,990` output tokens, `382,016` eq, `15/25`).
   3. `gemini-4-carbon-high | v31_7x11_pure` iteration 3 hit a 5-hour Gemini quota limit immediately (`0` tokens, `2.1 s`) before execution began and succeeded on retry (`25/25`, `245.7 s`).
@@ -149,11 +152,14 @@ To eliminate training-data memorization and test the exact failure modes observe
 
 ---
 
-## 6. Reproducing this benchmark
+## 6. Reproducing and verifying this benchmark
 
-Maintainers and researchers can verify the oracle offline or rerun any subset of models and arms from a repository checkout (`scripts/bench-visual-pack.mjs` is excluded from the published npm tarball):
+The exact sanitized 37-run archive (including all five pre-retry timeout and quota-limit attempts for transparency) is committed at `paper/data/visual-pack-ablation-37runs.jsonl` (excluded from published npm tarballs). Maintainers and researchers can verify every published table directly from that archive, check the oracle offline, or rerun any subset of models and arms from a repository checkout:
 
 ```bash
+# 0. Reproduce every published summary table directly from the archived 37-run dataset
+node scripts/bench-visual-pack.mjs --summarize paper/data/visual-pack-ablation-37runs.jsonl
+
 # 1. Verify the 25-point deterministic oracle and synthetic fixture generator offline (no API calls)
 node scripts/bench-visual-pack.mjs --self-test
 
@@ -163,13 +169,12 @@ node scripts/bench-visual-pack.mjs --prepare /tmp/px-ablation-study
 # 3. Run the full 37-run matrix (resumable across quota windows)
 node scripts/bench-visual-pack.mjs --run --plan official --resume --concurrency 3 --timeout 600 \
   --work-dir /tmp/px-ablation-study --out /tmp/px-ablation-results.jsonl
-
-# 4. Print the Markdown summary tables from any JSONL archive
-node scripts/bench-visual-pack.mjs --summarize /tmp/px-ablation-results.jsonl
 ```
 
 ## Related guides
 
+- [Research paper: Breaking Prefix Compounding and Visual Squinting in Coding Agents](paper.md): Consolidated paper unifying ACS-Transcript and Visual Context Pack with literature review, formal analysis, and threats to validity.
 - [Context savings and benchmarks](context-savings.md): Real-repository `N=3` Visual Context Pack benchmark, transcript token/cache tables, RTK smoke runs, and methodology.
+- [ACS-Transcript vs. Native Antigravity](transcript-cli.md): Companion primary benchmark covering the 9-iteration 214-step forensic audit progression.
 - [Core ACS guide](core-acs/index.md): Live-session guardrails, `7x11` Visual Context Pack configuration, and `--set-mode` controls.
 - [Architecture and internals](architecture.md): `lib/px-core.mjs` rendering pipeline, Spleen atlas verification, and hook architecture.

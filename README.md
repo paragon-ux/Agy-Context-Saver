@@ -17,7 +17,7 @@
   <a href="https://github.com/paragon-ux/Agy-Context-Saver/actions/workflows/github-code-scanning/codeql"><img src="https://img.shields.io/github/actions/workflow/status/paragon-ux/Agy-Context-Saver/github-code-scanning%2Fcodeql?branch=main&amp;label=CodeQL&amp;style=flat-square&amp;labelColor=0F172A" alt="CodeQL"></a>
 </p>
 
-<p align="center"><strong>English</strong> &middot; <a href="https://github.com/paragon-ux/Agy-Context-Saver/blob/main/README.zh-CN.md">简体中文</a> &middot; <a href="https://github.com/paragon-ux/Agy-Context-Saver/blob/main/README.zh-TW.md">繁體中文</a> &middot; <a href="#quick-start">Quick Start</a> &middot; <a href="#2-visual-context-pack-proxy-free-pxpipe-style-png-reads-for-gemini-4">Visual Context Pack</a> &middot; <a href="#3-acs-transcript-local-conversation-search-and-recall">ACS-Transcript</a> &middot; <a href="https://github.com/paragon-ux/Agy-Context-Saver/blob/main/CHANGELOG.md">Changelog</a></p>
+<p align="center"><strong>English</strong> &middot; <a href="https://github.com/paragon-ux/Agy-Context-Saver/blob/main/README.zh-CN.md">简体中文</a> &middot; <a href="https://github.com/paragon-ux/Agy-Context-Saver/blob/main/README.zh-TW.md">繁體中文</a> &middot; <a href="#quick-start">Quick Start</a> &middot; <a href="#2-visual-context-pack-proxy-free-pxpipe-style-png-reads-for-gemini-4">Visual Context Pack</a> &middot; <a href="#3-acs-transcript-local-conversation-search-and-recall">ACS-Transcript</a> &middot; <a href="https://paragon-ux.github.io/Agy-Context-Saver/paper/">Research Paper</a> &middot; <a href="https://github.com/paragon-ux/Agy-Context-Saver/blob/main/CHANGELOG.md">Changelog</a></p>
 
 **Agy-Context-Saver** keeps long Google Antigravity sessions (Desktop, IDE, and `agy` CLI) lean without running an MCP server or proxying API traffic. One local `PreToolUse` hook trims noisy build and test logs through [RTK](https://github.com/rtk-ai/rtk), packs large multi-file code reads into line-numbered PNG pages (**Visual Context Pack**), stops polling loops, guards critical files, and indexes local conversation history (**ACS-Transcript**).
 
@@ -144,9 +144,9 @@ agy-context transcript export current --visual --pre-compaction  # Pack pre-comp
 | :--- | :---: | :---: | ---: | :---: | ---: | ---: |
 | **`native`** (plain text, `7` files) | `5/5` | `125/125` | `938,668` | baseline | `68,317` | `625.4 s` |
 | **`v30_6x9_blind`** (`6x9`, `8` pg, blind wrap) | `0/5` | `74/125` | `1,351,907` | `+44.0%` | `33,852` (`-50.4%`) | `1,265.6 s` (`0.49x`) |
-| **`p1_6x9_smart`** (`6x9`, `8` pg, boundary wrap) | `0/5` | `95/125` | `867,615` | `-7.6%` | `37,851` (`-44.6%`) | `687.3 s` (`0.91x`) |
+| **`p1_6x9_smart`** (`6x9`, `8` pg, boundary wrap) | `0/5` | `95/125` | `867,615` | `-7.6%` | `37,851` (`-44.6%`) | `687.5 s` (`0.91x`) |
 | **`v31_7x11_pure`** (`7x11`, `12` pg, zero reads) | `4/5` (`4/4` Gemini 4) | `124/125` | `710,739` | **`-24.3%`** | `39,153` (`-42.7%`) | `548.6 s` (**`1.14x`**) |
-| **`v31_7x11_cal`** (`7x11`, `12` pg + `<= 60`L slices) | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | `44,299` (`-35.2%`) | **`488.8 s`** (**`1.28x`**) |
+| **`v31_7x11_cal`** (`7x11`, `12` pg + `<= 60`L slices) | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | `44,299` (`-35.2%`) | **`488.9 s`** (**`1.28x`**) |
 
 Full per-model tables, `N=3` flagship variance bounds (`gemini-4-neon-high` and `gemini-4-carbon-high`), retry notes, and CLI reproduction commands live in [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/).
 
@@ -218,6 +218,7 @@ Full 5-workload suite and methodology: [Context savings and benchmarks](https://
 
 ### Full documentation
 
+- [Research paper](https://paragon-ux.github.io/Agy-Context-Saver/paper/) ([PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)): *Breaking Prefix Compounding and Visual Squinting in Coding Agents*, consolidating ACS-Transcript and Visual Context Pack with 26 verified citations and the archived 37-run JSONL dataset.
 - [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): Live-session guardrails, Visual Context Pack, RTK routing, file bounds, timers, and child access controls.
 - [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/): `N=3` Visual Pack tables, transcript token/cache tables, causal math, RTK 1.1.0 sample runs, and methodology.
 - [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/): 37-run cross-model `6x9` vs. `7x11` benchmark across Gemini 4 and Claude Opus 5.5 High, with reproducible CLI harness.

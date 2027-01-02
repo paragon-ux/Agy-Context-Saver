@@ -1,5 +1,8 @@
 # Context Savings & Benchmarks
 
+!!! info "Research paper & primary datasets"
+    The two core empirical contributions on this page (ACS-Transcript prefix-compounding reduction and Visual Context Pack `7x11` density ablation) are consolidated with literature review, formal cost models, and threats to validity in **[Breaking Prefix Compounding and Visual Squinting in Coding Agents](paper.md)** ([LaTeX PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)).
+
 Agy-Context-Saver reduces token burn, turn counts, and stdout spillovers over native Google Antigravity across two layers: **Core ACS** keeps active coding sessions lean (zero idle MCP schemas, on-demand agent reference pages, selective RTK shell compression, pure-Node Visual Context Packing for bulk multi-file reads, bounded file reads, and polling elimination), and **ACS-Transcript** provides a high-speed local transcript engine covering log tracing, token and compaction telemetry, post-compaction recall, visual sanitized timeline indexes, and Markdown exports that stay out of model context.
 
 This page collects every verified measurement and deterministic ceiling in one place, keeping provider token counts, command-level byte reductions, and enforced guardrails strictly separated.
@@ -74,9 +77,9 @@ To test why tight `6x9` rendering inflated thinking tokens and caused errors on 
 | :--- | :---: | :---: | ---: | :---: | ---: | ---: | ---: |
 | **`native`** (plain text, `7` files) | `5/5` | `125/125` | `938,668` | baseline | `1,280,665` | `68,317` | `625.4 s` |
 | **`v30_6x9_blind`** (`6x9`, `8` pg, blind wrap) | `0/5` | `74/125` | `1,351,907` | `+44.0%` | `2,051,180` (`+60.2%`) | `33,852` (`-50.4%`) | `1,265.6 s` (`0.49x`) |
-| **`p1_6x9_smart`** (`6x9`, `8` pg, boundary wrap) | `0/5` | `95/125` | `867,615` | `-7.6%` | `1,264,716` (`-1.2%`) | `37,851` (`-44.6%`) | `687.3 s` (`0.91x`) |
+| **`p1_6x9_smart`** (`6x9`, `8` pg, boundary wrap) | `0/5` | `95/125` | `867,615` | `-7.6%` | `1,264,716` (`-1.2%`) | `37,851` (`-44.6%`) | `687.5 s` (`0.91x`) |
 | **`v31_7x11_pure`** (`7x11`, `12` pg, zero reads) | `4/5` (`4/4` Gemini 4) | `124/125` | `710,739` | **`-24.3%`** | `1,016,973` (**`-20.6%`**) | `39,153` (`-42.7%`) | `548.6 s` (**`1.14x`**) |
-| **`v31_7x11_cal`** (`7x11`, `12` pg + `<= 60`L slices) | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | **`911,237`** (**`-28.8%`**) | `44,299` (`-35.2%`) | **`488.8 s`** (**`1.28x`**) |
+| **`v31_7x11_cal`** (`7x11`, `12` pg + `<= 60`L slices) | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | **`911,237`** (**`-28.8%`**) | `44,299` (`-35.2%`) | **`488.9 s`** (**`1.28x`**) |
 
 - **Widening cell geometry lowered cost and latency:** Although `7x11` renders `50%` more PNG pages (`12` vs. `8`), eliminating `1 px` glyph squinting cut Gemini 4 thinking tokens `-49.4%` vs. `v30_6x9_blind` (`-15.9%` vs. native on `v31_7x11_pure`, `-31.6%` on `v31_7x11_cal`) and achieved **`12/12` (`100%`)** exact `25/25` passes across all four Gemini 4 models (including `3/3` on Neon at `-30.2%` median billable cost and `3/3` on Carbon at `-22.7%` median billable cost).
 - **Claude Opus 5.5 High recovered at `7x11`:** Opus scored `15/25` (`2.67x` native cost, `516.9 s`) on `v30_6x9_blind` and `12/25` (`1.38x` native cost) on `p1_6x9_smart`, then jumped to `24/25` (`-34.3%` cost, `73.9 s`, missing only one un-factsheeted string `"vault_bypass"`) on `v31_7x11_pure` and `25/25` (`-35.2%` cost, `58.6 s`) on `v31_7x11_cal`. Automatic packing remains gated to Gemini 4 in `v3.1.0`; evaluating a `7x11` profile for Claude is tracked for `v3.2.0`.
@@ -161,9 +164,9 @@ Every byte in the system prompt is re-sent on every model turn. Agy-Context-Save
 | Component | Prior ACS baseline (`v2.1.x`) / unguarded behavior | Current (`v3.0.x+`) | Effect |
 | :--- | :--- | :--- | :--- |
 | MCP tool schemas on idle turns | v1.x MCP server tool schemas | `0` schemas | Zero tool-schema tax on routine turns |
-| Always-loaded `rules/AGENTS.md` | `5,661 B` (`v2.1.x`) | `3,394 B` | `-40.0%` smaller rulebook (`+1,228` to `+1,257` measured Turn-1 input tokens vs. native Antigravity, including skill metadata) |
-| Bundled `SKILL.md` entry page | `15.1 KiB` (`v2.1.x`) | `3,030 B` (`484 B` frontmatter) | Keeps `<skills>` metadata compact |
-| Local `context-governance` references | `31.1 KiB` (`2` monolithic files in `v2.1.x`) | `11` pages (`2,892 B` to `5,003 B`, capped `<= 5 KiB`) | **`-53.9%`** median reference bytes loaded per lookup vs. `v2.1.x` (`8/8` live A/B legibility probe, `0` unrelated page reads, `0` Turn-1 loads) |
+| Always-loaded `rules/AGENTS.md` | `5,661 B` (`v2.1.x`) | `3,459 B` (`v3.1.0`; `3,394 B` in `v3.0.x`) | `-38.9%` smaller rulebook (`-40.0%` in `v3.0.x`, where live Turn-1 probes measured `+1,228` to `+1,257` input tokens vs. native Antigravity, including skill metadata) |
+| Bundled `SKILL.md` entry page | `15.1 KiB` (`v2.1.x`) | `3,030 B` (`546 B` frontmatter) | Keeps `<skills>` metadata compact |
+| Local `context-governance` references | `31.1 KiB` (`2` monolithic files in `v2.1.x`) | `11` pages (`2,892 B` to `4,761 B` across `10` pages `<= 5 KiB`; `visual-pack.md` `5,766 B <= 6 KiB`) | **`-53.9%`** median reference bytes loaded per lookup vs. `v2.1.x` (`8/8` live A/B legibility probe, `0` unrelated page reads, `0` Turn-1 loads) |
 | Workspace file reads | Unbounded full-file dumps | `<= 800` lines / `<= 45 KiB` direct (`read_many_files` auto-pack `>= 64 KiB`; explicit `agy-context pack` `>= 24 KiB`) | Deterministic guardrail preventing multi-megabyte lockfile or bundle floods |
 | Background task & subagent waits | Repeated status polling doomloops | `0`-turn waits (ending turn until completion wakeup) + `30 s -> 600 s` / `180 s -> 600 s` backoff | Deterministic guardrail eliminating full-context re-sends during waits (`0` polling violations observed across all benchmark runs) |
 | Markdown conversation export | Pasting logs into chat | Writes `~/.gemini/transcripts/<id>.md`, returns path only | `0` exported transcript bytes enter model context |
@@ -204,6 +207,7 @@ In a matched 214-step live forensic audit (`~1.4 MB` raw log, `18,765` lines) us
 
 ## Related guides
 
+- [Research paper: Breaking Prefix Compounding and Visual Squinting in Coding Agents](paper.md): Consolidated paper unifying ACS-Transcript and Visual Context Pack with literature review, formal analysis, and reproducible artifacts.
 - [Visual Pack density ablation](visual-pack-benchmark.md): 37-run cross-model `6x9` vs. `7x11` ablation across Gemini 4 and Claude Opus 5.5 High.
 
 - [Core ACS guide](core-acs/index.md): Live-session protection, RTK routing, file bounds, and timers.

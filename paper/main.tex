@@ -1,0 +1,379 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=0.95in,headheight=22pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage[hyphens]{url}
+\usepackage{hyperref}
+\usepackage{natbib}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning}
+
+\emergencystretch=1.5em
+\setlength{\bibsep}{3pt plus 1pt}
+
+% ACS Editorial Palette (WCAG AA verified >= 6.29:1 on white)
+\definecolor{acsIndigo}{HTML}{4F46E5}
+\definecolor{acsIndigoDeep}{HTML}{3730A3}
+\definecolor{acsIndigoTint}{HTML}{EEF2FF}
+\definecolor{acsSlate}{HTML}{334155}
+\definecolor{acsMuted}{HTML}{475569}
+\definecolor{acsRule}{HTML}{CBD5E1}
+\definecolor{acsWarn}{HTML}{B91C1C}
+\definecolor{acsWarnTint}{HTML}{FEF2F2}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=acsIndigoDeep,
+  citecolor=acsIndigoDeep,
+  urlcolor=acsIndigoDeep,
+  pdftitle={Breaking Prefix Compounding and Visual Squinting in Coding Agents},
+  pdfauthor={paragon-ux}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small\color{acsMuted}Preprint. Agy-Context-Saver v3.1.0 Technical Report.}
+\rhead{\small\color{acsMuted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{acsRule}\leaders\hrule height \headrulewidth\hfill}}
+
+\title{\vspace{-1.4em}\textbf{Breaking Prefix Compounding and Visual Squinting in Coding Agents:}\\
+\large Structured Local Transcript Retrieval and Legibility-Calibrated Bitmap Packing}
+
+\author{
+  \textbf{paragon-ux}\\
+  Independent\\
+  \url{https://github.com/paragon-ux/Agy-Context-Saver}
+}
+
+\date{January 2027 \quad (Release Anchor: \texttt{v3.1.0})}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{abstract}
+Long-horizon AI coding agents encounter two compounding context-delivery bottlenecks: multi-turn log forensics, where unindexed shell outputs re-transmit across subsequent turns, and multi-file code comprehension, where full-file text dumps saturate input budgets while outline summaries discard implementation bodies. We present \textbf{Agy-Context-Saver (ACS)}, a zero-MCP, single-hook \texttt{PreToolUse} architecture (\texttt{0} idle tool schemas, $+1{,}228$ to $+1{,}257$ Turn-1 prompt tokens) combining two deterministic client-side mechanisms: \textbf{ACS-Transcript}, a local streaming JSON Lines retrieval engine enforcing a universal $9{,}200$-byte inline ceiling, and \textbf{Visual Context Pack (VCP)}, a proxy-free pure-Node.js Spleen $5\times 8$ bitmap renderer paired with a verbatim ASCII factsheet and calibrated narrow text verification.
+
+Across four matched transcript-audit workloads against plugin-isolated native Antigravity, ACS-Transcript reduces combined input plus cache-read prefill volume by \textbf{$-81.9\%$} ($5.54\times$ fewer tokens: $2.54\text{M}$ vs.\ $14.06\text{M}$), cuts tool turns by \textbf{$-71.5\%$} ($35$ vs.\ $123$), eliminates all $54$ stdout spillovers ($0$ vs.\ $54$), and runs \textbf{$1.59\times$ faster} end to end ($566.6\text{ s}$ vs.\ $899.9\text{ s}$) by breaking triangular prefix compounding ($0.285\times$ turns times $0.512\times$ fresh-input proxy yields $-84.2\%$ cache reads). On a matched 214-step live forensic audit ($1.4\text{ MB}$ raw log), iterative CLI refinement reduces audit tool-phase wall time \textbf{$7.06\times$} ($47\text{ s}$ vs.\ $332\text{ s}$; $N=3$ prior median $78\text{ s}$, $4.26\times$).
+
+For multi-file code comprehension, an $N=3$ real-repository campaign ($162\text{ KB}$ to $265\text{ KB}$, $18$ runs) cuts fresh input \textbf{$-51.9\%$} and peak context \textbf{$-53.2\%$} at $99/99$ rubric parity, yet reveals a severe squinting penalty under dense $6\times 9$ cell packing ($+101.4\%$ thinking tokens, $1.98\times$ duration). A controlled \textbf{37-run, 5-model pre-rendered density ablation} (\path{gemini-4-neon-high}, \path{gemini-4-carbon-high}, \path{gemini-helium-high}, \path{gemini-4-hydrogen-high}, and \path{claude-opus-5-5-high} across five arms on a $123.9\text{ KB}$ JS and Rust canary corpus) establishes an \textbf{Inverse Density-to-Cost Law}: widening cell spacing from $6\times 9$ ($8$ pages) to $7\times 11$ ($12$ pages, $+50\%$ more PNG pages) with token-boundary wrapping raises Gemini 4 zero-read accuracy from \textbf{$0/8$ on \path{v30_6x9_blind} ($0/12$ across all Gemini 4 zero-read $6\times 9$ runs) to $8/8$ on \path{v31_7x11_pure} ($100\%$, $4$ Iter-1 + $4$ flagship $N=3$ repeats; $12/12$ including calibrated slices)} while reducing pooled 5-model billable cost ($1:0.1:5$) by \textbf{$-47.4\%$} vs.\ $6\times 9$ and \textbf{$-24.3\%$} vs.\ native plain text, running \textbf{$1.14\times$ faster} than native. Pairing $7\times 11$ pages with calibrated $\le 60$-line verbatim slices ($\sim 6\%$ of source lines) reaches \textbf{$125/125$ ($5/5$ exact)} across all five models, including Claude Opus 5.5 High ($15/25$ at $2.67\times$ cost under $6\times 9$ recovering to $24/25$ pure and $25/25$ calibrated at $-35.2\%$ cost), while cutting pooled billable cost \textbf{$-30.5\%$} below native ($-28.8\%$ at $1:0.1:8$) and running \textbf{$1.28\times$ faster}.
+\end{abstract}
+
+\section{Introduction}
+
+Autonomous coding agents operating over multi-file repositories \citep{jimenez2024swebench,yang2024sweagent,wang2025openhands} face tight attention budgets \citep{liu2024lost,anthropic2025context} and sharply asymmetric API pricing \citep{google2026geminipricing,anthropic2025promptcaching}. Every observation appended during a session persists inside the cached conversation prefix across subsequent turns, while reasoning (thinking) tokens are billed at full output rates, typically $5\times$ to $8\times$ fresh input rates. Two routine workflows illustrate how quickly naive context delivery degrades cost, latency, and accuracy:
+
+\begin{enumerate}[leftmargin=1.5em,itemsep=3pt]
+  \item \textbf{Multi-turn transcript and log forensics (triangular prefix compounding).} Auditing prior sessions, subagent teams, or post-compaction logs with raw shell commands spills unindexed JSON Lines payloads past inline stdout cutoffs ($\sim 10\text{ KB}$), driving dozens of sequential parser turns whose cumulative cache reads scale quadratically with turn count ($O(T^2)$).
+  \item \textbf{Multi-file code comprehension (the visual squinting trap).} Reading five to eight source files as raw text consumes $60\text{k}$ to $100\text{k}$ fresh input tokens, whereas skeleton summaries drop implementation details and induce duplicated helpers. Optical context compression \citep{wei2025deepseekocr,cheng2026glyph,teamchong2026pxpipe} exploits pixel-billed vision APIs, yet recent critique warns that dense optical encoding can harm exact recall \citep{lee2026optical}. We show that tight $6\times 9$ pixel packing forces closed reasoning VLMs to squint over ambiguous $1\text{ px}$ character gaps, inflating $5\times$-weighted thinking tokens past native plain-text costs.
+\end{enumerate}
+
+We consolidate the architecture and empirical record of \textbf{Agy-Context-Saver (ACS)} (\texttt{v3.1.0}), anchored to primary benchmark appendices (\path{docs/transcript-cli.md}, \path{docs/visual-pack-benchmark.md}, \path{docs/context-savings.md}) and a committed 37-run JSONL archive (\path{paper/data/visual-pack-ablation-37runs.jsonl}). Our contributions are:
+
+\begin{itemize}[leftmargin=1.5em,itemsep=3pt]
+  \item \textbf{Zero-MCP \texttt{PreToolUse} governance:} One global Node.js hook with zero runtime dependencies and zero idle MCP schemas ($+1{,}228$ to $+1{,}257$ Turn-1 tokens; $-53.9\%$ median on-demand reference lookup bytes).
+  \item \textbf{Structured local transcript retrieval (ACS-Transcript):} A streaming local JSONL engine enforcing a $9{,}200$-byte inline ceiling, single-pass full-log hydration, linear-time NFA line-indexed summaries, batched call extraction (\texttt{step N\#C}), and masked exit-0 error detection, cutting combined prefill volume $-81.9\%$ ($5.54\times$) across four matched workloads and accelerating a 214-step forensic audit $7.06\times$ ($47\text{ s}$ vs.\ $332\text{ s}$).
+  \item \textbf{The Inverse Density-to-Cost Law in Visual Context Pack:} A controlled 37-run, 5-model pre-rendered ablation demonstrating that widening glyph geometry from $6\times 9$ ($8$ pages) to $7\times 11$ ($12$ pages) with boundary-aware wrapping and calibrated $\le 60$-line slices achieves $12/12$ Gemini 4 exact $25/25$ ($125/125$ across all five models with slices) while cutting billable cost $-24.3\%$ to $-30.5\%$ below native text and running $1.14\times$ to $1.28\times$ faster.
+\end{itemize}
+
+\section{Related Work}
+
+\paragraph{Optical and visual context compression.}
+DeepSeek-OCR \citep{wei2025deepseekocr} trains a bespoke vision encoder and $3\text{B}$-parameter MoE decoder to achieve roughly $97\%$ OCR decoding precision at under $10\times$ vision-token compression. Glyph \citep{cheng2026glyph} combines LLM-driven genetic layout search with VLM continual pretraining for $3\times$ to $4\times$ token compression and faster prefill. VIST \citep{xing2025vist} uses a slow-fast architecture encoding distant context visually through a trained resampler while keeping nearby tokens in text. Challenging optical encoding, \citet{lee2026optical} show that optical compression underperforms direct text pooling when model weights are fine-tuned. ACS Visual Context Pack operates strictly zero-shot over unmodified closed reasoning APIs. Unlike \texttt{pxpipe} \citep{teamchong2026pxpipe}, which rewrites API traffic through a local HTTP proxy, ACS renders Spleen $5\times 8$ \citep{cambus2018spleen} and GNU Unifont \citep{czyborra1998unifont} PNGs locally in pure Node.js alongside a verbatim ASCII factsheet and bounded text slices, validating \citet{lee2026optical} under dense $6\times 9$ packing while demonstrating how legible $7\times 11$ geometry achieves a strict Pareto win over native text in deployed API billing.
+
+\paragraph{Text-based compression and agent context management.}
+Selective Context \citep{li2023selective}, LLMLingua \citep{jiang2023llmlingua}, and LongLLMLingua \citep{jiang2024longllmlingua} prune low-information prompt tokens via auxiliary language models, which risks corrupting exact code identifiers and line numbers. For long-horizon agents, ACON \citep{kang2026acon} distills trajectory compressors to cut peak tokens $26\%$ to $54\%$, whereas \citet{lindenbauer2025complexity} show on SWE-bench Verified that simple deterministic observation masking matches or outperforms expensive LLM summarization. ACS-Transcript applies the same deterministic anti-complexity principle to local log inspection without invoking an auxiliary summarizer model.
+
+\paragraph{Agent-computer interfaces and prompt-cache economics.}
+SWE-bench \citep{jimenez2024swebench} and SWE-agent \citep{yang2024sweagent} established that structured Agent-Computer Interfaces (ACIs) outperform raw shell loops; OpenHands \citep{wang2025openhands} and Agentless \citep{xia2025agentless} highlight the cost gap between open-ended exploration and structured pipelines. Serving systems including PagedAttention \citep{kwon2023vllm}, RadixAttention \citep{zheng2024sglang}, and Prompt Cache \citep{gim2024promptcache} optimize KV-cache sharing, while hosted APIs bill exact-prefix cache reads at discounted rates and thinking tokens at full output rates \citep{google2026geminipricing,anthropic2025promptcaching}. ACS preserves early-prefix cache stability while shrinking appended tool payloads and avoiding resident MCP tool-schema overhead \citep{anthropic2024mcp}, complementing orthogonal shell compression via RTK \citep{rtk2026}.
+
+\section{System Architecture}
+
+\paragraph{Zero-MCP \texttt{PreToolUse} governance.}
+ACS registers one global \texttt{PreToolUse} hook (\path{scripts/execution-guard-hook.mjs}) governing native file, shell, and background-task tools with zero external npm dependencies and zero MCP servers. Always-loaded context is confined to \path{rules/AGENTS.md} ($3{,}394\text{ B}$ in \texttt{v3.0.x}, $-40.0\%$ vs.\ \texttt{v2.1.x}'s $5{,}661\text{ B}$, where live Turn-1 flip probes measured $+1{,}228$ to $+1{,}257$ initial input tokens including compact skill metadata; $3{,}459\text{ B}$ in \texttt{v3.1.0}, $-38.9\%$ vs.\ \texttt{v2.1.x}, budget $\le 3{,}500\text{ B}$). Detailed procedures live in $11$ on-demand local reference pages ($2{,}892\text{ B}$ to $4{,}761\text{ B}$ across $10$ pages $\le 5\text{ KiB}$, plus \path{visual-pack.md} at $5{,}766\text{ B} \le 6\text{ KiB}$), cutting median reference lookup bytes $-53.9\%$ ($8/8$ live probe). As an orthogonal live-session layer, Core ACS routes verbose test, build, and \texttt{git} runners through \texttt{rtk 1.1.0} \citep{rtk2026} ($-60.4\%$ to $-96.0\%$ stdout bytes on local smoke fixtures while passing \texttt{rg}, \texttt{git diff}, pipes, and JSON flags untouched), caps direct file reads at $\le 800$ lines / $\le 45\text{ KiB}$, and replaces task polling loops with $0$-turn reactive waits and exponential backoff ($30\text{ s}$ to $600\text{ s}$).
+
+\paragraph{ACS-Transcript local log engine.}
+Isolated inside \path{lib/transcript-core.mjs}, ACS-Transcript reads Antigravity's \path{transcript.jsonl} and \path{transcript_full.jsonl} logs across Desktop, CLI, and IDE roots under six deterministic invariants: (1) a universal $9{,}200$-byte inline stdout ceiling below Antigravity's $\sim 10\text{ KiB}$ ($9{,}892\text{ B}$) spillover threshold, with line-aware (\texttt{-{}-line-start}) and batch (\texttt{-{}-step}, \texttt{.[K:]}) continuation cursors; (2) single-pass hydration of \path{truncated_fields} from \path{transcript_full.jsonl}; (3) linear-time Thompson NFA matching ($\sim 30\text{ ms}$) emitting exact \texttt{[L\#]} line numbers matching \texttt{step -{}-field content}; (4) batched per-call extraction (\texttt{step N\#C}) anchored by \texttt{[prev tool]} pointers; (5) masked exit-0 error detection for failures hidden behind \texttt{|| true} or \texttt{2>\&1}; and (6) bounded local \texttt{jq} analysis (\texttt{analyze}) plus zero-context Markdown archival (\texttt{export -{}-user-export}).
+
+\paragraph{Visual Context Pack (\texttt{7x11} bitmap pipeline).}
+\path{lib/px-core.mjs} renders multi-file workspace source code ($\ge 64\text{ KiB}$ auto-pack; $\ge 24\text{ KiB}$ explicit CLI) into lossless $\le 1568\times 728$ grayscale PNG pages via Node.js built-in \texttt{zlib} and a SHA-256-verified $5.4\text{ KB}$ 722-glyph atlas (\path{assets/spleen-5x8-gray.bin.gz}) merging Spleen $5\times 8$ ASCII glyphs \citep{cambus2018spleen} with GNU Unifont fallbacks \citep{czyborra1998unifont}. Every pack emits a verbatim ASCII \path{factsheet.txt} covering \texttt{[REGEXES]}, \texttt{[CONSTANTS]}, \texttt{[LOOP\_BOUNDS]}, \texttt{[SYMBOLS]}, \texttt{[UNICODE\_VERBATIM]}, and \texttt{[TOKENS]} (budgeted at $5.5\%$ of source bytes up to $45\text{ KiB}$). Release \texttt{v3.1.0} upgrades Gemini 4 packs with three legibility mechanisms: (i) \textbf{$7\times 11$ cell geometry} ($222$ columns, $2\text{ px}$ horizontal and $3\text{ px}$ vertical gutters, $20$-page default cap); (ii) \textbf{token- and line-boundary-aware wrapping} (\texttt{findSafeWrapSplit}) preferring line-sentinel breaks and protecting short quoted literals while guarding apostrophes (\texttt{don't}) and Rust lifetimes (\texttt{\&'static}); and (iii) a \textbf{calibrated $\le 60$-line verification rule} pairing PNG comprehension with narrow verbatim text slices before edits, exact syntax quotes, or un-factsheeted literal checks.
+
+\section{Empirical Evaluation I: ACS-Transcript \& Prefix Compounding}
+
+\paragraph{Triangular prefix compounding.}
+Across $T$ tool turns where turn $t$ appends $g_t$ tokens to an initial prompt $P_0$, cumulative cached prefill volume scales as:
+\begin{equation}
+  C_{\text{cache}} \approx \sum_{t=1}^{T} \left(P_0 + \sum_{k=1}^{t-1} g_k\right) \approx T \cdot \bar{P}.
+  \label{eq:compounding}
+\end{equation}
+Reducing turn count by $\alpha = T_{\text{ACS}} / T_{\text{Native}}$ and accumulated input prefix by $\beta = \bar{P}_{\text{ACS}} / \bar{P}_{\text{Native}}$ compounds multiplicatively into an expected cache-read factor of $\alpha \cdot \beta$.
+
+\paragraph{Matched 5-workload provider token campaign.}
+We ran five matched workloads sequentially in alternating ACS/Native order ($N=1$ per pair, headless \texttt{agy -p -{}-output-format json}, strict plugin and \texttt{PATH} isolation; primary source: \path{docs/context-savings.md}). All $10$ runs passed blinded factual rubrics ($5/5$ ACS, $5/5$ Native), with ACS recovering extra verified details missed by Native on $4/5$ workloads. Table~\ref{tab:transcript-tokens} summarizes the provider telemetry.
+
+\begin{table}[t]
+  \centering
+  \caption{Matched provider token, cache, spillover, and latency results for ACS-Transcript + Core ACS vs.\ plugin-isolated Native Antigravity (primary source: \texttt{docs/context-savings.md}).}
+  \label{tab:transcript-tokens}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \toprule
+    \textbf{Metric} & \textbf{Tx-4 ACS} & \textbf{Tx-4 Native} & \textbf{Delta (Tx-4)} & \textbf{All-5 ACS} & \textbf{All-5 Native} & \textbf{Delta (All-5)} \\
+    \midrule
+    Non-cache input tokens & 464,998 & 909,024 & \textbf{-48.8\%} & 508,700 & 955,819 & \textbf{-46.8\%} \\
+    Cache-read tokens & 2,074,916 & 13,153,893 & \textbf{-84.2\%} & 2,299,601 & 13,342,479 & \textbf{-82.8\%} \\
+    Combined input + cache & 2,539,914 & 14,062,917 & \textbf{-81.9\% (5.54$\times$)} & 2,808,301 & 14,298,298 & \textbf{-80.4\% (5.09$\times$)} \\
+    Output tokens (total) & 112,906 & 154,956 & \textbf{-27.1\%} & 123,222 & 161,420 & \textbf{-23.7\%} \\
+    \quad Thinking (subset) & 79,489 & 82,185 & -3.3\% & 87,573 & 87,057 & +0.6\% \\
+    \quad Non-thinking output & 33,417 & 72,771 & \textbf{-54.1\%} & 35,649 & 74,363 & \textbf{-52.1\%} \\
+    Tool turns (tools/turn) & 35 (4.31) & 123 (1.41) & \textbf{-71.5\%} & 43 (3.93) & 127 (1.46) & \textbf{-66.1\%} \\
+    Delivered bytes / spills & 689.9 KB / 0 & 1,380.5 KB / 54 & \textbf{-50.0\% / -100\%} & 722.3 KB / 0 & 1,450.9 KB / 54 & \textbf{-50.2\% / -100\%} \\
+    End-to-end duration & 566.6 s & 899.9 s & \textbf{1.59$\times$ faster} & 644.6 s & 955.9 s & \textbf{1.48$\times$ faster} \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+On the four transcript workloads, $\alpha = 35/123 = 0.285$ and the non-cache fresh-input proxy $\beta = 464{,}998 / 909{,}024 = 0.512$ predict $\alpha\beta = 0.146$ ($-85.4\%$) against the observed $-84.2\%$ cache-read drop. Thinking volume stayed flat ($-3.3\%$), whereas non-thinking output fell $-54.1\%$ by removing $88$ turns of ad-hoc JSONL/SQLite scripting. On Workload 1 (routine small-file edit and async test), Core ACS cut delivered bytes $-54.0\%$ ($32.4\text{ KB}$ vs.\ $70.3\text{ KB}$) and fresh input $-6.6\%$ after paying the $+1{,}228$-token Turn-1 prompt cost, but ran $8$ turns vs.\ $4$ on Native (including one ordinary \texttt{git} exit-128 command in a non-git fixture while verifying an extra async test detail Native omitted), increasing combined input + cache $+14.0\%$ and duration ($77.9\text{ s}$ vs.\ $56.0\text{ s}$). Short 4-turn edits over small files therefore define the lower break-even boundary.
+
+\paragraph{Nine-iteration 214-step forensic audit progression.}
+Across nine iterative refinements on a matched 214-step live audit ($1.4\text{ MB}$ raw log, $18{,}765$ lines; primary source: \path{docs/transcript-cli.md}), Figure~\ref{fig:transcript-compounding} tracks audit tool-phase wall time dropping from $332\text{ s}$ (Native, $47$ turns, $25$ spills) to $127\text{ s}$ (Iter 6, first $0$-spill release), $78\text{ s}$ (Iter 8 $N=3$ median, $4.26\times$ faster), and \textbf{$47\text{ s}$} in final \texttt{v2.3.0} (Iter 9, \textbf{$7.06\times$ faster}, $40\text{ s}$ model think plus $7\text{ s}$ CLI across $31$ calls in $6$ tool turns, $131.3\text{ KB}$, $0$ spills, $-82\%$ combined input + cache vs.\ Iter 1; isolated Native provider token logs for this 214-step audit were not retained, so paired ACS vs.\ Native provider tokens appear in Table~\ref{tab:transcript-tokens}). An omitted-\path{AGENTS.md} control run confirmed runtime caps alone held spillovers at $0$.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      name=leftplot,
+      xbar,
+      width=0.43\textwidth,
+      height=5.0cm,
+      bar width=5.2pt,
+      xmin=0, xmax=7.3,
+      y dir=reverse,
+      xlabel={\footnotesize Combined input + cache (M tokens)},
+      symbolic y coords={W2,W3,W4,W5},
+      ytick={W2,W3,W4,W5},
+      yticklabels={W2 Handoff, W3 593-Step, W4 Compact, W5 Lineage},
+      tick label style={font=\footnotesize,color=acsMuted},
+      label style={font=\footnotesize,color=acsSlate},
+      title={\footnotesize\textbf{A. 4-Workload Prefill (-81.9\%)}},
+      title style={yshift=-2pt,color=acsSlate},
+      axis lines*=left,
+      axis line style={color=acsRule},
+      major grid style={color=acsRule!50},
+      xmajorgrids=true,
+      legend style={at={(0.98,0.96)},anchor=north east,font=\scriptsize,draw=acsRule,fill=white},
+      enlarge y limits=0.22,
+    ]
+      \addplot[fill=acsSlate!60,draw=none] coordinates {(1.337,W2) (5.641,W3) (0.775,W4) (6.310,W5)};
+      \addplot[fill=acsIndigo,draw=none] coordinates {(0.144,W2) (1.039,W3) (0.215,W4) (1.141,W5)};
+      \legend{Native (14.06M), ACS (2.54M)}
+    \end{axis}
+
+    \begin{axis}[
+      at={(leftplot.east)},
+      anchor=west,
+      xshift=1.55cm,
+      width=0.43\textwidth,
+      height=5.0cm,
+      xmin=-0.3, xmax=9.8,
+      ymin=0, ymax=395,
+      xlabel={\footnotesize Refinement iteration (Native vs.\ I1--I9)},
+      ylabel={\footnotesize Audit wall time (s)},
+      xtick={0,1,2,3,4,5,6,7,8,9},
+      xticklabels={Nat,I1,I2,I3,I4,I5,I6,I7,I8,I9},
+      tick label style={font=\footnotesize,color=acsMuted},
+      label style={font=\footnotesize,color=acsSlate},
+      title={\footnotesize\textbf{B. 214-Step Audit Time (7.06$\times$)}},
+      title style={yshift=-2pt,color=acsSlate},
+      axis lines*=left,
+      axis line style={color=acsRule},
+      major grid style={color=acsRule!50},
+      ymajorgrids=true,
+    ]
+      \addplot[dashed,color=acsMuted,thick] coordinates {(0,332) (9,332)};
+      \addplot[color=acsIndigo,very thick,mark=*,mark size=1.8pt] coordinates {
+        (0,332) (1,205) (2,215) (3,238) (4,219) (5,187) (6,127) (7,143) (8,78) (9,47)
+      };
+      \node[anchor=south west,font=\scriptsize,color=acsSlate] at (axis cs:0.2,342) {Native: 332 s (47 turns, 25 spills)};
+      \node[anchor=north east,font=\scriptsize,color=acsMuted] at (axis cs:6.4,116) {I6: 127 s (0 spills)};
+      \node[anchor=south west,font=\scriptsize,color=acsIndigoDeep] at (axis cs:7.6,92) {I8: 78 s};
+      \node[anchor=east,font=\scriptsize\bfseries,color=acsIndigoDeep] at (axis cs:8.7,30) {I9: 47 s};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{ACS-Transcript empirical gains. Left: across four matched transcript workloads, batching bounded $\le 9.2\text{ KB}$ queries cuts turns ($0.285\times$) and fresh-input proxy ($0.512\times$), multiplying into $-84.2\%$ cache reads and $-81.9\%$ combined prefill ($5.54\times$). Right: 214-step audit tool-phase wall time drops from $332\text{ s}$ (Native) to $78\text{ s}$ (Iter 8 $N=3$ median) and $47\text{ s}$ (Iter 9 \texttt{v2.3.0}, $7.06\times$ faster, $0$ spills).}
+  \label{fig:transcript-compounding}
+\end{figure}
+
+\section{Empirical Evaluation II: Visual Context Pack \& the Inverse Density-to-Cost Law}
+
+\paragraph{Real-repository $N=3$ spontaneous benchmark (motivating the density study).}
+Across three real-repository coding and audit workloads ($162\text{ KB}$ to $265\text{ KB}$, $5$ to $8$ files, $N=3$ alternating iterations $= 18$ runs on \path{gemini-4-neon-high}, $0$ prompt hints; primary source: \path{docs/context-savings.md}), the ACS agent spontaneously invoked \texttt{agy-context pack} on $9/9$ runs ($0/9$ Native), delivering $99/99$ rubric parity, $-51.9\%$ non-cache fresh input ($361{,}995$ vs.\ $752{,}698$), $-53.2\%$ average peak context ($35{,}692$ vs.\ $76{,}262$; $-64.1\%$ median on 8-file reads), and $-27.9\%$ estimated billable tokens at $1:0.1:5$ ($-18.6\%$ at $1:0.1:8$). Yet under the retired \texttt{v3.0.x} $6\times 9$ layout, output tokens rose $+92.8\%$ ($+101.4\%$ thinking: $37{,}045$ vs.\ $18{,}396$) and duration rose $1.98\times$ ($467.1\text{ s}$ vs.\ $236.0\text{ s}$).
+
+\paragraph{Formal billable cost model and Inverse Density-to-Cost Law.}
+With fresh-input weight $1$, cache-read weight $0.1$, and output/thinking multiplier $\lambda \in \{5, 8\}$ \citep{google2026geminipricing,anthropic2025promptcaching}, billable equivalents are:
+\begin{equation}
+  B_{\lambda} = I_{\text{fresh}} + 0.1\,I_{\text{cache}} + \lambda\,(O_{\text{text}} + O_{\text{think}}).
+  \label{eq:billable}
+\end{equation}
+Widening pixel geometry ($6\times 9 \to 7\times 11$) raises visual input tokens by $\Delta I_{\text{vis}} > 0$ ($+4$ PNG pages: $+4{,}480$ est.\ visual tokens under ACS's $1{,}120$/page heuristic, and $+4{,}864$ mean observed provider peak-context tokens on Gemini 4, $\sim 1{,}216$/page). Holding cache-hit structure and non-thinking text output constant, whenever improved legibility reduces squinting-induced reasoning tokens by $-\Delta O_{\text{think}} > \Delta I_{\text{vis}} / \lambda$, total billable cost strictly falls despite rendering more pages ($\Delta B_{\lambda} < 0$). At $\lambda=5$, saving $896$ thinking tokens ($973$ under observed provider peak delta) amortizes $4$ extra PNG pages; across our ablation, \path{v31_7x11_pure} saved a mean of $18{,}753$ thinking tokens per Gemini 4 model ($20.9\times$ heuristic / $19.3\times$ observed break-even; median $9{,}733$ [$10.9\times$], range $+1{,}270$ on Carbon to $-56{,}816$ on Hydrogen).
+
+\paragraph{Controlled 37-run cross-model density ablation.}
+We generated a deterministic 7-file JS + Rust canary corpus ($123{,}864\text{ B}$, $3{,}918$ lines in \path{scripts/bench-visual-pack.mjs}) embedding anchored regexes, confusable glyph tokens (\texttt{0/O/1/l/I/5/S/8/B}), bitwise execution traces, cross-language Rust/JS cache-key delimiter mismatches, an un-factsheeted auth-bypass literal (\texttt{"vault\_bypass"}), and a stale numeric comment (\texttt{45000ms} vs.\ \texttt{31250}), graded by a deterministic 25-point JSON oracle. All packs were pre-rendered so every model saw identical pixel inputs with zero shell turns, audited live from \texttt{agy -{}-no-server -p -{}-output-format stream-json} ($37/37$ runs \texttt{SUCCESS} and $37/37$ compliant; primary source: \path{docs/visual-pack-benchmark.md}; raw archive: \path{paper/data/visual-pack-ablation-37runs.jsonl}). We evaluated five arms (\path{native}, \path{v30_6x9_blind} [$8$ pg], \path{p1_6x9_smart} [$8$ pg], \path{v31_7x11_pure} [$12$ pg, $0$ reads], and \path{v31_7x11_cal} [$12$ pg + $\le 60$-line slices, $5.4\%$--$7.4\%$ of corpus]) across five frontier models on Iteration 1 ($25$ runs), plus $N=3$ variance iterations on flagship Neon and Carbon across \path{native}, \path{v30_6x9_blind}, and \path{v31_7x11_pure} ($+12$ runs $= 37$ total).
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=0.92\textwidth,
+      height=6.2cm,
+      xmin=36, xmax=280,
+      ymin=10, ymax=27.6,
+      xlabel={\footnotesize Billable token cost relative to Native plain text ($1:0.1:5$ eq, \% of Native; lower is cheaper)},
+      ylabel={\footnotesize Exact oracle score (out of 25)},
+      xtick={50,100,150,200,250},
+      xticklabels={50\%,100\%,150\%,200\%,250\%},
+      ytick={10,15,20,25},
+      tick label style={font=\footnotesize,color=acsMuted},
+      label style={font=\footnotesize,color=acsSlate},
+      axis lines*=left,
+      axis line style={color=acsRule},
+      major grid style={color=acsRule!45},
+      grid=both,
+      clip=false,
+    ]
+      % Shaded zones
+      \fill[acsIndigoTint] (axis cs:36,23.5) rectangle (axis cs:100,25.9);
+      \fill[acsWarnTint,opacity=0.6] (axis cs:100,10) rectangle (axis cs:280,16.2);
+      \draw[dashed,color=acsSlate,thick] (axis cs:100,10) -- (axis cs:100,26.0);
+
+      \node[anchor=west,font=\scriptsize\bfseries,color=acsIndigoDeep] at (axis cs:38,26.75) {Pareto zone ($<100\%$ cost, 24--25/25): 4/4 Gemini 4 pure + 5/5 slices at 25/25};
+      \node[anchor=east,font=\scriptsize\bfseries,color=acsWarn] at (axis cs:277,10.75) {6$\times$9 squinting zone: lower accuracy \& higher cost};
+
+      % Trajectory arrows (6x9 blind -> 6x9 smart -> 7x11 pure)
+      \draw[dashed,color=acsMuted,-{Stealth[length=4pt]}] (axis cs:266.9,15) to[bend left=10] (axis cs:137.7,12);
+      \draw[color=acsIndigo,thick,-{Stealth[length=5pt]}] (axis cs:137.7,12) to[bend left=8] (axis cs:65.7,24);
+      \draw[dashed,color=acsMuted,-{Stealth[length=4pt]}] (axis cs:218.5,15) -- (axis cs:103.7,15);
+      \draw[color=acsIndigo,thick,-{Stealth[length=5pt]}] (axis cs:103.7,15) to[bend right=8] (axis cs:77.9,25);
+      \draw[dashed,color=acsMuted,-{Stealth[length=4pt]}] (axis cs:127.1,15) to[bend right=6] (axis cs:95.7,24);
+      \draw[color=acsIndigo,thick,-{Stealth[length=5pt]}] (axis cs:95.7,24) -- (axis cs:75.8,25);
+      \draw[dashed,color=acsMuted,-{Stealth[length=4pt]}] (axis cs:78.8,15) -- (axis cs:74.3,21);
+      \draw[color=acsIndigo,thick,-{Stealth[length=5pt]}] (axis cs:74.3,21) -- (axis cs:79.5,25);
+      \draw[dashed,color=acsMuted,-{Stealth[length=4pt]}] (axis cs:77.0,14) -- (axis cs:68.6,23);
+      \draw[color=acsIndigo,thick,-{Stealth[length=5pt]}] (axis cs:68.6,23) -- (axis cs:77.0,25);
+
+      % Native marker
+      \addplot[only marks,mark=diamond*,mark size=3.5pt,color=acsSlate] coordinates {(100,25)};
+      \node[anchor=west,font=\scriptsize\bfseries,color=acsSlate] at (axis cs:103,25.0) {Native (5/5 = 25/25)};
+
+      % v3.0 6x9 blind (red squares)
+      \addplot[only marks,mark=square*,mark size=2.6pt,color=acsWarn] coordinates {
+        (266.9,15) (218.5,15) (127.1,15) (78.8,15) (77.0,14)
+      };
+      \node[anchor=south,font=\scriptsize\bfseries,color=acsWarn] at (axis cs:266.9,15.5) {Opus (267\%)};
+      \node[anchor=south,font=\scriptsize\bfseries,color=acsWarn] at (axis cs:218.5,15.5) {Hydrogen (219\%)};
+      \node[anchor=south west,font=\scriptsize\bfseries,color=acsWarn] at (axis cs:129,15.6) {Helium (127\%)};
+      \node[anchor=east,font=\scriptsize,color=acsWarn] at (axis cs:76.0,15.3) {Neon (79\%)};
+      \node[anchor=east,font=\scriptsize,color=acsWarn] at (axis cs:74.5,13.7) {Carbon (77\%)};
+
+      % p1_6x9_smart (hollow triangles)
+      \addplot[only marks,mark=triangle,mark size=3pt,color=acsSlate,thick] coordinates {
+        (137.7,12) (103.7,15) (95.7,24) (74.3,21) (68.6,23)
+      };
+      \node[anchor=west,font=\scriptsize,color=acsMuted] at (axis cs:142,12.4) {Opus smart (12/25)};
+      \node[anchor=north,font=\scriptsize,color=acsMuted] at (axis cs:104.5,14.2) {Hydro (15)};
+      \node[anchor=west,font=\scriptsize,color=acsMuted] at (axis cs:103,23.5) {Helium smart (24/25)};
+      \node[anchor=east,font=\scriptsize,color=acsMuted] at (axis cs:71.5,21.0) {Neon (21)};
+      \node[anchor=east,font=\scriptsize,color=acsMuted] at (axis cs:65.5,22.8) {Carbon (23)};
+
+      % v3.1 7x11 pure (solid indigo circles)
+      \addplot[only marks,mark=*,mark size=2.6pt,color=acsIndigo] coordinates {
+        (65.7,24) (75.8,25) (77.0,25) (77.9,25) (79.5,25)
+      };
+      \node[anchor=east,font=\scriptsize\bfseries,color=acsIndigoDeep] at (axis cs:62.5,23.8) {Opus (24)};
+
+      % v3.1 7x11 cal (ringed indigo dots)
+      \addplot[only marks,mark=o,mark size=3.1pt,color=acsIndigoDeep,very thick] coordinates {
+        (61.3,25) (64.8,25) (68.5,25) (73.3,25) (76.6,25)
+      };
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Inverse Density-to-Cost Law across five frontier models (Iter 1, $123.9\text{ KB}$ canary corpus). Red squares: \texttt{v30\_6x9\_blind} ($8$ pg, $0/5$ exact, up to $267\%$ Native cost). Hollow triangles: \texttt{p1\_6x9\_smart} ($8$ pg, $0/5$ exact). Solid indigo dots: \texttt{v31\_7x11\_pure} ($12$ pg, $0$ source reads; $4/4$ Gemini 4 at $25/25$, Opus $24/25$). Ringed indigo dots: \texttt{v31\_7x11\_cal} ($12$ pg + $\le 60$-line slices; $5/5$ exact at $61\%$--$77\%$ of Native cost).}
+  \label{fig:pareto-ablation}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Pooled Iteration 1 results across all five frontier models ($25$ runs; durations summed from exact unrounded JSONL floats) and Gemini 4 thinking-token totals ($20$ runs; primary source: \texttt{docs/visual-pack-benchmark.md}).}
+  \label{tab:vcp-pooled}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lccccrrr@{}}
+    \toprule
+    \textbf{Arm} & \textbf{Exact} & \textbf{Score} & \textbf{Billable 1:0.1:5} & \textbf{Billable 1:0.1:8} & \textbf{Avg Peak} & \textbf{Dur (Speed)} & \textbf{G4 Think} \\
+    \midrule
+    \path{native} (text) & 5/5 & 125/125 & 938,668 (base) & 1,280,665 (base) & 68,317 & 625.4 s (1.00$\times$) & 91,279 \\
+    \path{v30_6x9_blind} & 0/5 & 74/125 & 1,351,907 (+44.0\%) & 2,051,180 (+60.2\%) & 33,852 & 1,265.6 s (0.49$\times$) & 151,796 (+66.3\%) \\
+    \path{p1_6x9_smart} & 0/5 & 95/125 & 867,615 (-7.6\%) & 1,264,716 (-1.2\%) & 37,851 & 687.5 s (0.91$\times$) & 94,241 (+3.2\%) \\
+    \path{v31_7x11_pure} & 4/5 & 124/125 & 710,739 (\textbf{-24.3\%}) & 1,016,973 (\textbf{-20.6\%}) & 39,153 & 548.6 s (\textbf{1.14$\times$}) & 76,785 (\textbf{-15.9\%}) \\
+    \path{v31_7x11_cal} & \textbf{5/5} & \textbf{125/125} & \textbf{652,412 (-30.5\%)} & \textbf{911,237 (-28.8\%)} & 44,299 & \textbf{488.9 s (1.28$\times$)} & \textbf{62,391 (-31.6\%)} \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{Per-model Iteration 1 accuracy, billable cost ($1:0.1:5$), and rounded duration across all five arms, plus flagship $N=3$ median variance bounds for Neon and Carbon (\texttt{v31\_7x11\_pure} vs.\ \texttt{native}).}
+  \label{tab:vcp-permodel}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    \textbf{Model} & \textbf{\path{native}} & \textbf{\path{v30_6x9_blind}} & \textbf{\path{p1_6x9_smart}} & \textbf{\path{v31_7x11_pure}} & \textbf{\path{v31_7x11_cal}} \\
+    \midrule
+    \path{gemini-4-neon-high} & 25/25 (187.5k, 128s) & 15/25 (147.7k, 115s) & 21/25 (139.2k) & \textbf{25/25} (149.1k, 110s) & \textbf{25/25} (128.3k, 99s) \\
+    \path{gemini-4-carbon-high} & 25/25 (242.3k, 280s) & 14/25 (186.6k, 245s) & 23/25 (166.4k) & \textbf{25/25} (186.5k, 254s) & \textbf{25/25} (185.7k, 229s) \\
+    \path{gemini-helium-high} & 25/25 (178.6k, 71s) & 15/25 (227.0k, 110s) & 24/25 (171.0k) & \textbf{25/25} (135.4k, 55s) & \textbf{25/25} (130.9k, 44s) \\
+    \path{gemini-4-hydrogen-high} & 25/25 (187.1k, 66s) & 15/25 (408.7k, 277s) & 15/25 (194.0k) & \textbf{25/25} (145.7k, 55s) & \textbf{25/25} (114.7k, 59s) \\
+    \path{claude-opus-5-5-high} & 25/25 (143.1k, 81s) & 15/25 (382.0k, 517s) & 12/25 (197.0k) & 24/25 (94.1k, 74s) & \textbf{25/25} (92.7k, 59s) \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \vspace{4pt}
+  \begin{minipage}{\textwidth}
+    \footnotesize\color{acsSlate}
+    \textbf{Flagship $N=3$ Medians (18 runs):} Neon \path{v31_7x11_pure}: \textbf{3/3 (25/25)}, med 130.9k (123.4k--149.1k, \textbf{-30.2\%}) vs.\ Native 187.5k (183.2k--195.4k); Carbon \path{v31_7x11_pure}: \textbf{3/3 (25/25)}, med 186.5k (172.8k--194.7k, \textbf{-22.7\%}) vs.\ Native 241.4k (232.8k--242.3k). \path{v30_6x9_blind}: 0/6 exact.
+  \end{minipage}
+\end{table}
+
+Figure~\ref{fig:pareto-ablation} and Tables~\ref{tab:vcp-pooled}--\ref{tab:vcp-permodel} reveal four empirical results: (1) \textbf{Both wrapping and spacing are necessary:} smart wrapping alone (\path{p1_6x9_smart}) repaired split-line cascades on Neon, Carbon, and Helium, yet yielded $0/5$ exact passes because $1\text{ px}$ character gaps still triggered glyph errors; widening to $7\times 11$ achieved $12/12$ ($100\%$) exact $25/25$ across all Gemini 4 runs. (2) \textbf{Wider spacing beat native on every model and cut pooled cost sharply vs.\ $6\times 9$:} relative to \path{native}, \path{v31_7x11_pure} was cheaper and faster on $5/5$ models; relative to \path{v30_6x9_blind}, it cut pooled 5-model billable cost $-47.4\%$ ($-50.4\%$ at $1:0.1:8$) and ran $2.31\times$ faster ($548.6\text{ s}$ vs.\ $1{,}265.6\text{ s}$) by eliminating squinting blowups on Helium, Hydrogen, and Opus plus Neon's timeouts (matching $6\times 9$ $1:0.1:5$ cost on Carbon with $+11$ accuracy points). (3) \textbf{Calibrated $\le 60$-line slices dominate pure PNG reads:} verifying $5.4\%$ to $7.4\%$ of lines via bounded text slices ($212$ to $288$ lines, max slice $49$ lines) cut Gemini 4 thinking tokens an additional $-18.7\%$ vs.\ \path{v31_7x11_pure} ($-31.6\%$ vs.\ Native), reaching $125/125$ exact at the lowest cost ($-30.5\%$) and fastest time ($1.28\times$). (4) \textbf{Claude Opus 5.5 High recovered at $7\times 11$:} Opus collapsed at $6\times 9$ ($15/25$ at $2.67\times$ cost, $66{,}990$ output tokens, $516.9\text{ s}$ blind; $12/25$ at $1.38\times$ cost smart), then jumped to $24/25$ ($-34.3\%$ cost, $73.9\text{ s}$, missing only the un-factsheeted literal \texttt{"vault\_bypass"} read as \texttt{"static\_bypass"}) on \path{v31_7x11_pure} and $25/25$ ($-35.2\%$ cost, $58.6\text{ s}$) on \path{v31_7x11_cal}. Release \texttt{v3.1.0} keeps automatic packing gated to Gemini 4 while tracking a dedicated $7\times 11$ Claude profile for \texttt{v3.2.0}.
+
+\section{Discussion, Limitations, and Threats to Validity}
+
+\begin{itemize}[leftmargin=1.5em,itemsep=3pt]
+  \item \textbf{Pre-rendered vs.\ spontaneous packing latency:} Section~5 pre-rendered packs to isolate rendering legibility with zero shell turns. Live spontaneous invocation of \texttt{agy-context pack} adds one CLI turn ($<0.5\text{ s}$ local render time plus one model turn); re-measuring the real-repository $N=3$ suite end to end at $7\times 11$ is tracked as future work, and conservative size floors ($\ge 64\text{ KiB}$ auto / $\ge 24\text{ KiB}$ CLI) keep short lookups on plain text.
+  \item \textbf{Synthetic stress density:} The 7-file canary concentrates confusable glyphs, bitwise arithmetic, and long wrapped lines into $123.9\text{ KB}$, intentionally testing harder OCR edge cases than routine source files; together with the real-repository $N=3$ campaign, both regimes are bracketed.
+  \item \textbf{Sample size and telemetry reporting:} Non-flagship models and matched transcript pairs ran at $N=1$, mitigated by $N=3$ checks on Neon, Carbon, real-repo VCP, and Iteration 8 of the 214-step audit. Antigravity CLI telemetry folds \path{claude-opus-5-5-high} extended thinking into \path{output_tokens} (\path{thinking_tokens} $= 0$), whereas Gemini 4 reports \path{thinking_tokens} as an explicit subset; Equation~\ref{eq:billable} weights total \path{output_tokens} uniformly across all models.
+  \item \textbf{Pre-retry failure transparency:} Before \texttt{-{}-resume} completed all $37$ cells, \path{v30_6x9_blind} triggered three headless print timeouts on Neon ($7\text{m}$, $10\text{m}$, $7\text{m}$) and one 5-hour quota exhaustion on Opus ($409.9\text{ s}$, $54{,}301$ output tokens), while Carbon \path{v31_7x11_pure} iter 3 hit an immediate pre-run quota limit ($0$ tokens, $2.1\text{ s}$). Across \path{v31_7x11}, $13/14$ runs succeeded on initial launch ($14/14$ once execution began, excluding Carbon iter 3's $0$-token pre-run quota rejection), and all five pre-retry rows remain preserved verbatim in \path{paper/data/visual-pack-ablation-37runs.jsonl}.
+  \item \textbf{Environment and drafting provenance:} Experiments ran on Linux x64, Node.js \texttt{v22.19.0}, and Antigravity CLI \texttt{1.6.7}; \texttt{PreToolUse} hooks operate within a single-OS-account cooperating-writer boundary rather than a kernel sandbox. Manuscript preparation followed the multi-stage workflow of PaperOrchestra \citep{song2026paperorchestra} with human design approval and archived raw logs.
+\end{itemize}
+
+\section{Conclusion and Reproducibility Statement}
+
+Client-side context governance can reduce both token cost and wall-clock latency in coding agents without model retraining, MCP schema overhead, or API proxies when it accounts for prefix-cache compounding and reasoning-token billing. ACS-Transcript breaks triangular prefix compounding ($-81.9\%$ combined prefill, $7.06\times$ audit speedup) through $9{,}200$-byte bounded local retrieval, while Visual Context Pack's $7\times 11$ bitmap layout and calibrated $\le 60$-line verification rule reverse optical squinting into a strict Pareto win ($12/12$ Gemini 4 exact $25/25$, $125/125$ with slices across five models, $-24.3\%$ to $-30.5\%$ billable cost, $1.14\times$ to $1.28\times$ faster than native). All Section~5 ablation tables verify directly via \texttt{node scripts/bench-visual-pack.mjs -{}-summarize} on \path{paper/data/visual-pack-ablation-37runs.jsonl} and \texttt{-{}-self-test}.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
