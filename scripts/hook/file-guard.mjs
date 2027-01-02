@@ -330,6 +330,13 @@ function evaluateReadFileBounds(target, toolName, { rawStart, rawEnd, hasByteOff
   return deny(`Antigravity Governance: Full-file inspection via '${toolName}' without explicit bounds is denied${tag(m)} (omitted bounds auto-allow files <= ${MAX_SMALL_AUTO_ALLOW_LINES} lines and <= ${Math.round(MAX_SMALL_AUTO_ALLOW_BYTES / 1024)} KiB). ${guidance}.`, m);
 }
 
+function quotePackHintArg(arg) {
+  const str = String(arg || "");
+  if (!/[^\w./:@+-]/.test(str)) return str;
+  if (process.platform === "win32") return `'${str.replace(/'/g, "''")}'`;
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
 async function buildReadFilePackHint(target, metrics, ctx, cwd) {
   if (!metrics?.exists || !Number.isFinite(metrics.bytes)) return "";
   if (resolveAgyPxMode() !== "auto") return "";
@@ -355,9 +362,20 @@ async function buildReadFilePackHint(target, metrics, ctx, cwd) {
       (isRelInside(realWsRel) && px.isSkippablePackPath(realWsRel)) ||
       px.isSkippablePackPath(realPath, { checkDirSegments: false })
     ) return "";
+    const opened = openRegularFile(resolved, { followSymlinks: true, expectedPath: realPath });
+    if (!opened) return "";
+    let rawBuf;
+    try {
+      rawBuf = readBoundedFile(opened, px.PX_MAX_FILE_BYTES);
+    } finally {
+      fs.closeSync(opened.fd);
+    }
+    if (rawBuf.length < px.PX_AUTO_PACK_MIN_BYTES || rawBuf.length > px.PX_MAX_FILE_BYTES) return "";
+    const atlas = px.loadSpleenAtlas();
+    if (!px.classifyPackFile(label, rawBuf, atlas).eligible) return "";
     const packArg = isRelInside(rel) ? label : resolved.replace(/\\/g, "/");
-    const displayTarget = /[^\w./:@+-]/.test(packArg) ? JSON.stringify(packArg) : packArg;
-    return ` For full-file or multi-file comprehension (>= 64 KiB), run 'agy-context pack ${displayTarget} [more paths...]' instead of chaining multiple ${MAX_SAFE_SLICE_LINES}-line slices; for targeted lookups or edits, use bounded slices.`;
+    const displayTarget = quotePackHintArg(packArg);
+    return ` For full-file or multi-file comprehension (>= 64 KiB), run \`agy-context pack ${displayTarget} [more paths...]\` instead of chaining multiple ${MAX_SAFE_SLICE_LINES}-line slices; for targeted lookups or edits, use bounded slices.`;
   } catch {
     return "";
   }

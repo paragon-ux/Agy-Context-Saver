@@ -712,24 +712,34 @@ try {
     assert.doesNotMatch(readHintMode.reason, /agy-context pack/, `AGY_PX_MODE=${modeVal} must suppress read_file pack hint`);
   }
 
-  // Skippable (>= 64 KiB lockfile) and > 1 MiB files must not receive read_file pack hint; spaces in path must be quoted
+  // Skippable path/content (>= 64 KiB lockfile, minified, binary, high-non-ASCII) and > 1 MiB files must not receive pack hint; shell metacharacters must be single-quoted
   const hintWs = path.join(tmpRoot, "read-hint-ws");
-  fs.mkdirSync(hintWs, { recursive: true });
+  fs.mkdirSync(path.join(hintWs, "routes"), { recursive: true });
   const hintLock = path.join(hintWs, "package-lock.json");
   const hintTooBig = path.join(hintWs, "too_big.js");
   const hintSpaced = path.join(hintWs, "big module.js");
+  const hintDollar = path.join(hintWs, "routes", "$slug.tsx");
+  const hintMinified = path.join(hintWs, "bundle.js");
+  const hintBinary = path.join(hintWs, "blob.js");
+  const hintCjk = path.join(hintWs, "cjk.js");
   fs.writeFileSync(hintLock, "{\n" + '  "k": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",\n'.repeat(1300) + "}\n");
   fs.writeFileSync(hintTooBig, "export const X = 1;\n".repeat(60000));
   fs.writeFileSync(hintSpaced, "export const SPACED_BIG = 1;\n".repeat(2600));
-  const readHintLockRes = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: hintLock } } });
-  assert.equal(readHintLockRes.decision, "deny");
-  assert.doesNotMatch(readHintLockRes.reason, /agy-context pack/, "Skippable lockfile must not receive read_file pack hint");
-  const readHintTooBigRes = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: hintTooBig } } });
-  assert.equal(readHintTooBigRes.decision, "deny");
-  assert.doesNotMatch(readHintTooBigRes.reason, /agy-context pack/, "> 1 MiB file must not receive read_file pack hint");
+  fs.writeFileSync(hintDollar, "export const ROUTE_SLUG = 1;\n".repeat(2600));
+  fs.writeFileSync(hintMinified, "var a=1;".repeat(9000) + "\n");
+  fs.writeFileSync(hintBinary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]), Buffer.from("export const B = 1;\n".repeat(3500))]));
+  fs.writeFileSync(hintCjk, "// 你好世界测试文本这是一段中文注释\n".repeat(2000));
+  for (const [desc, fp] of [["lockfile", hintLock], ["> 1 MiB file", hintTooBig], ["minified bundle", hintMinified], ["binary file", hintBinary], ["high-non-ASCII file", hintCjk]]) {
+    const res = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: fp } } });
+    assert.equal(res.decision, "deny");
+    assert.doesNotMatch(res.reason, /agy-context pack/, `${desc} must not receive read_file pack hint`);
+  }
   const readHintSpacedRes = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: hintSpaced } } });
   assert.equal(readHintSpacedRes.decision, "deny");
-  assert.match(readHintSpacedRes.reason, /agy-context pack "big module\.js" \[more paths\.\.\.\]/, "Spaced path in read_file pack hint must be quoted");
+  assert.match(readHintSpacedRes.reason, /`agy-context pack 'big module\.js' \[more paths\.\.\.\]`/, "Spaced path in read_file pack hint must be single-quoted");
+  const readHintDollarRes = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: hintDollar } } });
+  assert.equal(readHintDollarRes.decision, "deny");
+  assert.match(readHintDollarRes.reason, /`agy-context pack 'routes\/\$slug\.tsx' \[more paths\.\.\.\]`/, "Path containing '$' must be single-quoted so the shell does not expand variables");
 
   // read_many_files on non-Gemini-4 model (including Claude Opus 5.6) must neither auto-pack nor suggest agy-context pack
   const readManyClaude = runHook({

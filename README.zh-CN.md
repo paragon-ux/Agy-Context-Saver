@@ -91,7 +91,7 @@ Core ACS 通过单个全局 `PreToolUse` Hook 管理顶层会话、子 Agent 与
 
 ---
 
-## 2. Visual Context Pack：多文件代码打包为 PNG 页面
+## 2. Visual Context Pack（免代理、类 pxpipe 的 Gemini 4 视觉 PNG 读取）
 
 以纯文本一次读取 5 到 8 个大文件会迅速占满上下文，而仅保留大纲的代码摘要会丢失函数体细节，导致 Agent 重复造轮子。**Visual Context Pack**（`agy-context pack`）将带行号的完整源码渲染为紧凑的无损 PNG 页面，并附带精确文本事实清单；由于视觉模型按图片像素尺寸而非字符数计费，批量读取的新增输入 Token 降低了 **`-51.9%`**。
 

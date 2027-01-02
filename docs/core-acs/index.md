@@ -19,7 +19,7 @@ On short, clean 4-turn edits over small files, Core ACS's `+1,228`-token Turn-1 
 
 Core ACS routes noisy test, build, lint, container, and git sync commands through [RTK](https://github.com/rtk-ai/rtk) (1.1.0 or newer). Inspection commands such as `rg`, `git diff`, and `ls`, along with piped commands, redirects, and machine-readable JSON or verbose reporter outputs, stay untouched so results remain lossless. Set `AGY_RTK_MODE=off` to bypass RTK rewriting while keeping all other Core ACS guardrails active. Non-daemon commands that omit a wait timeout default to a 10-second synchronous window (`AGY_MAX_WAIT_MS` overrides that ceiling) so short commands finish in one turn.
 
-### Visual Context Pack for bulk multi-file reads
+### Visual Context Pack (proxy-free, pxpipe-style PNG reads for Gemini 4)
 
 ![Core ACS Visual Context Pack vs. Native File Reading N=3 Benchmark](../assets/visual-pack-benchmark.svg)
 

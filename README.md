@@ -91,7 +91,7 @@ Core ACS governs top-level sessions, direct subagents, and `/swarm` workers thro
 
 ---
 
-## 2. Visual Context Pack: bulk code reads as PNG pages
+## 2. Visual Context Pack (proxy-free, pxpipe-style PNG reads for Gemini 4)
 
 Reading 5 to 8 large files as raw text fills a context window quickly, while outline-only code summaries drop implementation bodies and lead agents to duplicate helpers. **Visual Context Pack** (`agy-context pack`) renders full line-numbered source files into compact PNG pages alongside an exact text factsheet, cutting fresh input tokens by **`-51.9%`** because vision models bill images by pixel dimensions instead of character count.
 
