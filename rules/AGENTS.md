@@ -6,7 +6,7 @@ Agy-Context-Saver active (load `context-governance` for `export`, `pack`, `acces
 - Tests: fail-fast (`node tests/<f>.mjs`, `pytest -x`, `jest --bail`, `vitest run --bail 1`, `go test -failfast`; no `--bail` on `&&` `npm test`); full suite once.
 
 # Hook Bounds
-- **`read_file`:** Read known ranges directly. `<=800`L & `<=45 KiB`: read unbounded (`wc -l -c` if unknown); larger: batch `<=800`L slices. Bulk (`>=64 KiB`): `agy-context pack <paths>` -> trust PNGs (`high`; `>150k`: `research`); do NOT re-read packed files in full; slice `<=60`L text only to edit/quote. Media/special exempt; no `read_many_files` or `ByteOffset`-only.
+- **`read_file`:** Read known ranges directly. `<=800`L & `<=45 KiB`: read unbounded (`wc -l -c` if unknown); larger: batch `<=800`L slices. Bulk (`>=64 KiB`): `agy-context pack <paths>` -> read PNGs (`high`; `>150k`: `research`) + factsheet; do NOT re-read full text; slice `<=60`L text to edit, quote, or verify un-factsheeted literals/comments. Media/special exempt; no `read_many_files` or `ByteOffset`-only.
 - **Tasks/spillovers:** Async `run_command`: Pure Yield (end turn; await `<SYSTEM_MESSAGE>`); hang-risk: `timeout` or `schedule` (`TimerCondition=".../task-X"`). No `RUNNING` `tasks/*.log`, status loops, `--watch`, `/swarm`+`schedule`. Own spillovers/`COMPLETED` logs: unbounded `read_file` (if denied: `<=800`L slices or `rtk read`). Never `wc`/`stat` internal files, read `.system_generated/` (except own `swarm/plan.json`) or state dir, or retry isolation denials.
 
 # Transcripts (`agy-context transcript`, unchained: no `&&`/`;`/`||`; skip `--help`)

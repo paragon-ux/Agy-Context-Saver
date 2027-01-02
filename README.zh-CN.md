@@ -80,7 +80,7 @@ Core ACS 通过单个全局 `PreToolUse` Hook 管理顶层会话、子 Agent 与
 | :--- | :--- |
 | **独立 RTK** | ACS 复用 RTK 压缩终端输出，并在此之上通过同一 Hook 增加文件读取上限、Visual Context Pack、轮询退避、关键文件写保护及本地会话检索与权限控制。 |
 | **MCP 上下文服务器** *（如 `context-mode`）* | MCP 服务器需要常驻后台进程并在每轮注入工具 Schema；ACS 保持 `0` MCP 服务器，直接沿用 Antigravity 原生 `read_file` 与 `run_command`。 |
-| **`pxpipe`** | `pxpipe` 通过本地 HTTP 代理拦截 API 流量；ACS 直接在本地 Node.js（`lib/px-core.mjs`）渲染 Spleen 5x8（`6x9` 间距）PNG 并经原生 `read_file` 加载，不触碰 API 流量与 OAuth 令牌。 |
+| **`pxpipe`** | `pxpipe` 通过本地 HTTP 代理拦截 API 流量；ACS 直接在本地 Node.js（`lib/px-core.mjs`）渲染 Spleen 5x8（`7x11` 间距）PNG 并经原生 `read_file` 加载，不触碰 API 流量与 OAuth 令牌。 |
 
 <details>
 <summary><strong>对比默认 Antigravity 与 Core ACS 防护效果（架构对比图）</strong></summary>
@@ -97,9 +97,9 @@ Core ACS 通过单个全局 `PreToolUse` Hook 管理顶层会话、子 Agent 与
 
 | 能力 | 工作方式 |
 | :--- | :--- |
-| **完整源码 + 精确事实清单** | 通过 `lib/px-core.mjs` 与内置 Spleen `5x8` 位图字体（Gemini 默认 `6x9` 间距、`260` 列）生成 `<= 1568x728` 无损 PNG，并配对输出正则、常量、`<`/`<=` 循环边界、Rust 符号、Unicode 字符串及令牌/URL 字面量的精确文本清单，确保关键数值不只依赖小像素辨识。 |
+| **完整源码 + 精确事实清单** | 通过 `lib/px-core.mjs` 与内置 Spleen `5x8` 位图字体（Gemini 默认 `7x11` 间距、`222` 列、按词元与行边界智能换行，默认上限 `20` 页）生成 `<= 1568x728` 无损 PNG，并配对输出正则、常量、`<`/`<=` 循环边界、Rust 符号、Unicode 字符串及令牌/URL 字面量的精确文本清单，确保关键数值不只依赖小像素辨识。 |
 | **语言感知排版与密钥过滤** | 针对 Python、YAML、Makefile、Haskell、Nim 自动切换保持缩进的 3 栏布局（`git diff` 为 2 栏），遵守 `.gitignore`，并自动跳过常见敏感路径（`.env*`、`*.tfvars*`、`*.tfstate*`、`*.pem`、`*.key`、SSH 私钥、`secrets/`、`credentials/`、`private-keys/`）。 |
-| **原生并行读取，修改前必读文本** | 在单轮并行原生 `read_file` 中载入全部 PNG 页面；小文件（自动触发 `< 64 KiB` / CLI `< 24 KiB`）保持纯文本读取，且调用 `edit_file` 前必定以逐字文本读取目标文件。 |
+| **原生并行读取，修改前必读文本** | 在单轮并行原生 `read_file` 中载入全部 PNG 页面；小文件（自动触发 `< 64 KiB` / CLI `< 24 KiB`）保持纯文本读取，且在调用 `edit_file`、精确引用语法或核验未收录字面量与注释前按 `<= 60` 行切片逐字读取文本。 |
 | **零外部基础设施** | 仅使用 Node.js 内置 `zlib` 渲染，零 HTTP 代理、零运行时 npm 依赖、零 MCP 服务器。 |
 
 ![Core ACS Visual Context Pack 对比原生文件读取的 N=3 基准测试](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-benchmark.svg)
@@ -128,7 +128,7 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 <details>
 <summary><strong>支持的模型、模式阈值、缓存清理与计费折算说明</strong></summary>
 
-- **受支持的视觉模型（仅限 Gemini 4 系列）：** `PreToolUse` 会从活跃会话自动注入 `--model`（若缺失则回退至 `transcript.jsonl` 末尾记录，独立终端默认 `gemini-4`）。支持范围仅涵盖已验证的 Gemini 4 系列（Argon、Neon、Carbon、Pro、Flash）、Gemini Helium 与 `Orchestrator`（`gemini-pro-orchestrator`、`Orchestrator (Neon|Carbon)`）；非 Gemini 4 模型（包括 Claude、Gemini 3.x 与 GPT）以及未验证的 `lite` / `hydrogen` 变体默认保持纯文本读取（除非传入 `--force`）。下方基准数据基于 `gemini-4-neon-high` 的 JS/TS 任务测得。
+- **受支持的视觉模型（仅限 Gemini 4 系列）：** `PreToolUse` 会从活跃会话自动注入 `--model`（若缺失则回退至 `transcript.jsonl` 末尾记录，独立终端默认 `gemini-4`）。支持范围仅涵盖已验证的 Gemini 4 系列（Argon、Neon、Carbon、Hydrogen、Pro、Flash）、Gemini Helium 与 `Orchestrator`（`gemini-pro-orchestrator`、`Orchestrator (Neon|Carbon)`）；非 Gemini 4 模型（包括 Claude、Gemini 3.x 与 GPT）以及 `lite` 变体默认保持纯文本读取（除非传入 `--force`）。下方基准数据基于 `gemini-4-neon-high` 的 JS/TS 任务测得。
 - **事实清单与高清加载：** 每次打包都会生成逐字提取的 `[REGEXES]`、`[CONSTANTS]`、`[LOOP_BOUNDS]`、`[SYMBOLS]`、`[UNICODE_VERBATIM]` 与 `[TOKENS]` 清单，字形来自经 SHA-256 校验的 `5.4 KB` 722 字形图集（`assets/spleen-5x8-gray.bin.gz`），并以 `MediaResolution: "high"` 读取。
 - **模式阈值与缓存目录：** `agy-context pack --set-mode <auto|manual|off>`（或 `npx --package=agy-context-saver@latest agy-context pack --set-mode <auto|manual|off>`）会写入 `<stateDir>/px-config.json`。`auto`（默认）启用 `>= 64 KiB` 自动打包、`>= 24 KiB` CLI 打包与 `>= 12 KiB` 视觉会话导出；`manual` 在对话中运行 CLI `pack` 或 `transcript export --visual` 前弹窗确认（`force_ask`）；`off` 在 `PreToolUse` 中硬拒绝且不可用 `--force` 绕过。托管打包输出写入会话内的 `~/.gemini/antigravity/brain/<conversation-id>/scratch/px/`（独立终端写入 `~/.gemini/cache/agy-context-px/`），超过 20 个包或 24 小时自动清理，且 `agy-context uninstall` 仅清理 ACS 创建的打包目录。
 - **计费折算公式：** `1 : 0.1 : 5` 按 `non_cache + 0.1 * cache_read + 5 * output` 计算并折合为新增输入等效值（`eq`）；在 `1 : 0.1 : 8`（输出权重 `8x`）下净节省为 `-18.6%`。
