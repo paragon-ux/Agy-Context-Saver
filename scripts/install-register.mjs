@@ -891,8 +891,8 @@ export async function runInstall(options = {}) {
     const parts = rel.split(path.sep);
     if (COPY_EXCLUDED_TOP_DIRS.has(parts[0])) return false;
     if (parts[0] === "docs" && DOC_EXCLUDED_ENTRIES.has(parts[1])) return false;
-    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-example.png")) return false;
-    if (parts[0] === "scripts" && (parts[1] === "release-preflight.mjs" || parts[1] === "build-px-atlas.mjs")) return false;
+    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-density-ablation.svg" || parts[2] === "visual-pack-example.png")) return false;
+    if (parts[0] === "scripts" && (parts[1] === "release-preflight.mjs" || parts[1] === "build-px-atlas.mjs" || parts[1] === "bench-visual-pack.mjs")) return false;
     return true;
   };
 

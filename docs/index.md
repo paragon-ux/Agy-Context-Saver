@@ -16,6 +16,7 @@ Disabling the plugin pauses Core ACS's hook while the `6` zero-dependency transc
 Start with the guide that matches your focus, or open setup and project references directly:
 
 - **[Context savings and benchmarks](context-savings.md):** Paired token/cache tables, causal math, RTK 1.1.0 smoke runs, ceilings, and methodology.
+- **[Visual Pack density ablation](visual-pack-benchmark.md):** 37-run cross-model benchmark (`6x9` vs. `7x11`) across four Gemini 4 models and Claude Opus 5.5 High (`12/12` exact `25/25` on Gemini 4 at `7x11`, `-24.3%` to `-30.5%` pooled billable cost, `1.14x` to `1.28x` faster than native).
 - **[Core ACS](core-acs/index.md):** Live-session protection, RTK compression, file bounds, task and subagent timers, child access controls, and links to [Lifecycle governance](governance.md), [Architecture and internals](architecture.md), [RTK support matrix](RTK-SUPPORT-MATRIX.md), and [Installer hardening](INSTALLER-HARDENING.md).
 - **[ACS-Transcript](transcript/index.md):** High-speed local transcript engine covering log tracing, all 8 commands, chat vs. terminal modes, token and compaction telemetry, Markdown exports, and links to [ACS-Transcript vs. native Antigravity](transcript-cli.md) and [CLI and hook reference](tools.md).
 - **[Installation and setup](installation.md):** Prerequisites, `npx` and local setup, every file setup changes on your machine, status checks, and rollback.

@@ -119,9 +119,9 @@ agy-context pack --diff main src/                                # Pack a scoped
 agy-context transcript export current --visual --pre-compaction  # Pack pre-compaction sanitized timeline index
 ```
 
-### Tradeoffs & controls
+### Speed, accuracy & controls
 
-- **Speed & thinking cost:** On short 2-to-5-turn tasks, packing adds one extra turn, increases thinking tokens (`+101.4%`), and runs `1.98x` slower while cutting fresh input `-51.9%`, peak context `-53.2%`, and estimated net billable tokens `-27.9%` (`1 : 0.1 : 5`).
+- **Faster than native once packed (`v3.1.0` `7x11` density ablation, `37` runs across 5 models):** Widening cell spacing from `6x9` (`8` pages) to `7x11` (`12` pages, boundary-aware wrap) eliminated the pixel-squinting thinking penalty (`+101.4%` thinking and `1.98x` duration on the retired `v3.0` `6x9` real-repo run; `2.02x` slower on the `6x9` stress fixture). On a `123.9 KB` (`3,918`-line) 7-file JS + Rust canary fixture across four Gemini 4 models and Claude Opus 5.5 High, `v3.1.0` `7x11` scored **`12/12` (`100%`)** exact `25/25` on Gemini 4 (up from `0/12` at `6x9`), dropped Gemini 4 thinking tokens `-15.9%` (`pure`) to `-31.6%` (`<= 60`-line slices) below native plain text, cut pooled billable cost **`-24.3%`** (`pure`) to **`-30.5%`** (`<= 60`-line slices) at `1 : 0.1 : 5`, and ran **`1.14x` to `1.28x` faster** than native. The only remaining latency overhead on short uncached tasks is the single extra shell round-trip to invoke `agy-context pack` (`< 0.5 s` local render time); keep small or 1-turn lookups on plain text (`< 64 KiB` auto / `< 24 KiB` CLI). Full tables and reproduction script: [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/).
 - **Model safety & long sessions:** Active sessions auto-detect the running model and stay on plain text when the model is unknown or below Tier 1 unless `--force` is passed. Above `150k` context tokens, pack inside a short-lived `research` subagent so image pages stay out of your main chat history.
 - **Mode switch (`auto` | `manual` | `off`):** Persist a default across Desktop, IDE, and CLI with `agy-context pack --set-mode <auto|manual|off>` (or override per shell via `AGY_PX_MODE`). `manual` disables auto-pack and asks before packing in chat; `off` disables visual packing completely inside sessions.
 
@@ -136,7 +136,24 @@ agy-context transcript export current --visual --pre-compaction  # Pack pre-comp
 </details>
 
 <details>
-<summary><strong>Visual Context Pack N=3 benchmark methodology and full tables (18 runs)</strong></summary>
+<summary><strong>Cross-model 6x9 vs. 7x11 density ablation chart &amp; pooled table (37 runs, 5 models)</strong></summary>
+
+![Visual Context Pack cross-model density ablation: accuracy and billable cost across 5 models](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-density-ablation.svg)
+
+| Arm (`Iter 1`, pooled across all 5 models) | Exact `25/25` | Total score | Billable (`1 : 0.1 : 5`) | Delta vs. Native | Avg peak context | Total duration |
+| :--- | :---: | :---: | ---: | :---: | ---: | ---: |
+| **`native`** (plain text, `7` files) | `5/5` | `125/125` | `938,668` | baseline | `68,317` | `625.4 s` |
+| **`v30_6x9_blind`** (`6x9`, `8` pg, blind wrap) | `0/5` | `74/125` | `1,351,907` | `+44.0%` | `33,852` (`-50.4%`) | `1,265.6 s` (`0.49x`) |
+| **`p1_6x9_smart`** (`6x9`, `8` pg, boundary wrap) | `0/5` | `95/125` | `867,615` | `-7.6%` | `37,851` (`-44.6%`) | `687.3 s` (`0.91x`) |
+| **`v31_7x11_pure`** (`7x11`, `12` pg, zero reads) | `4/5` (`4/4` Gemini 4) | `124/125` | `710,739` | **`-24.3%`** | `39,153` (`-42.7%`) | `548.6 s` (**`1.14x`**) |
+| **`v31_7x11_cal`** (`7x11`, `12` pg + `<= 60`L slices) | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | `44,299` (`-35.2%`) | **`488.8 s`** (**`1.28x`**) |
+
+Full per-model tables, `N=3` flagship variance bounds (`gemini-4-neon-high` and `gemini-4-carbon-high`), retry notes, and CLI reproduction commands live in [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/).
+
+</details>
+
+<details>
+<summary><strong>Real-repository N=3 benchmark methodology and full tables (18 runs, retired v3.0 6x9 layout)</strong></summary>
 
 We ran 3 matched multi-file workloads (`162 KB` to `265 KB`, 5 to 8 real repository files each) for `N=3` iterations in alternating order on `gemini-4-neon-high` (`9` ACS vs. `9` plugin-isolated native runs via `agy plugin disable/enable agy-context-saver` with `agy-context` removed from `PATH`, headless, `0` prompt hints; iteration 2 flipped run order across all 3 workloads). The ACS arm discovered and invoked `agy-context pack` on **9/9** runs (`0/9` on native), including reading the single edited file as verbatim text alongside packed PNGs for the 4 context files in the feature-edit workload. A Turn-1 flip probe on the same model measured the always-loaded footprint of `rules/AGENTS.md` (`3,394 B`) plus skill metadata at **`+1,257` initial input tokens** (`17,193` ACS vs. `15,936` native, `0` MCP schemas).
 
@@ -203,6 +220,7 @@ Full 5-workload suite and methodology: [Context savings and benchmarks](https://
 
 - [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/): Live-session guardrails, Visual Context Pack, RTK routing, file bounds, timers, and child access controls.
 - [Context savings and benchmarks](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/): `N=3` Visual Pack tables, transcript token/cache tables, causal math, RTK 1.1.0 sample runs, and methodology.
+- [Visual Pack density ablation](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/): 37-run cross-model `6x9` vs. `7x11` benchmark across Gemini 4 and Claude Opus 5.5 High, with reproducible CLI harness.
 - [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/): Local transcript engine covering all 8 commands, log tracing, telemetry, chat vs. terminal modes, and exports.
 - [Installation and setup](https://paragon-ux.github.io/Agy-Context-Saver/installation/): Prerequisites, every path setup modifies, PATH setup, and rollback.
 - [Documentation index](https://paragon-ux.github.io/Agy-Context-Saver/): Architecture, RTK support matrix, full CLI reference, publishing, and roadmap.

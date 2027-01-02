@@ -269,8 +269,10 @@ export function runReleasePreflight() {
     }
 
     for (const excludedPath of [
+      'scripts/bench-visual-pack.mjs',
       'scripts/build-px-atlas.mjs',
       'docs/assets/visual-pack-benchmark.svg',
+      'docs/assets/visual-pack-density-ablation.svg',
       'docs/assets/visual-pack-example.png'
     ]) {
       if (isPackageFileCovered(excludedPath, pkg.files)) {

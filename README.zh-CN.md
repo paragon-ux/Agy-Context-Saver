@@ -119,9 +119,9 @@ agy-context pack --diff main src/                                # 打包指定�
 agy-context transcript export current --visual --pre-compaction  # 打包压缩前脱敏时间线索引
 ```
 
-### 权衡与控制
+### 速度、准确率与控制
 
-- **耗时与思考开销：** 在 2 至 5 轮短任务中，打包会多出 1 轮调用、提高思考 Token（`+101.4%`）并使总耗时变为 `1.98x`，同时将新增输入削减 `-51.9%`、峰值上下文削减 `-53.2%`，按 `1 : 0.1 : 5` 估算净计费 Token 仍降低 `-27.9%`。
+- **打包后快于原生纯文本（`v3.1.0` `7x11` 密度消融，5 模型共 37 次运行）：** 将像素单元格从 `6x9`（8 页）放宽至 `7x11`（12 页 + 边界感知换行）后，彻底消除了旧版 `v3.0` `6x9` 的“眯眼”思考惩罚（旧版真实仓库 `N=3` 中曾导致思考 Token `+101.4%`、耗时 `1.98x`；`6x9` 压力测试中慢 `2.02x`）。在 `123.9 KB`（`3,918` 行）的 7 文件 JS + Rust 金丝雀压力测试中，`v3.1.0` `7x11` 在 4 个 Gemini 4 模型上全部取得 **`12/12`（`100%`）** 满分 `25/25`（此前 `6x9` 为 `0/12`），将 Gemini 4 思考 Token 压低至原生纯文本以下（纯视觉 `-15.9%`，配合 `<= 60` 行切片 `-31.6%`），5 模型汇总计费成本（`1 : 0.1 : 5`）降低 **`-24.3%`** 至 **`-30.5%`**，且读取速度**比原生快 `1.14x` 至 `1.28x`**。短任务上唯一剩余的延迟开销仅是首次调用 `agy-context pack` 的一次额外命令轮次（本地渲染耗时 `< 0.5 s`）；小文件或单轮查询保持纯文本读取（自动打包 `>= 64 KiB` / CLI `>= 24 KiB`）。完整数据与复现脚本见：[Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)。
 - **模型安全与长会话：** 活跃会话会自动识别当前模型；若模型未知或低于 Tier 1 视觉能力，默认回退纯文本（除非显式传入 `--force`）。当上下文超过 `150k` Token 时，建议在短期 `research` 子 Agent 内打包，避免图片页面长期驻留在主对话历史中。
 - **模式切换（`auto` | `manual` | `off`）：** 运行 `agy-context pack --set-mode <auto|manual|off>` 可在 Desktop、IDE 与 CLI 间持久化默认模式（也可通过环境变量 `AGY_PX_MODE` 按终端覆盖）。`manual` 关闭自动打包并在对话中打包前请求确认；`off` 在会话内彻底禁用视觉打包。
 
@@ -136,7 +136,24 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 </details>
 
 <details>
-<summary><strong>Visual Context Pack N=3 基准测试方法与完整数据表（18 次运行）</strong></summary>
+<summary><strong>跨模型 6x9 对比 7x11 密度消融图表与汇总表（37 次运行，5 模型）</strong></summary>
+
+![Visual Context Pack cross-model density ablation: accuracy and billable cost across 5 models](https://raw.githubusercontent.com/paragon-ux/Agy-Context-Saver/main/docs/assets/visual-pack-density-ablation.svg)
+
+| 方案（第 1 轮，5 模型汇总） | 满分 `25/25` | 总分 | 计费等效（`1 : 0.1 : 5`） | 对比原生 | 平均峰值上下文 | 总耗时 |
+| :--- | :---: | :---: | ---: | :---: | ---: | ---: |
+| **`native`**（原生纯文本，7 文件） | `5/5` | `125/125` | `938,668` | 基准 | `68,317` | `625.4 s` |
+| **`v30_6x9_blind`**（`6x9`，8 页，盲切换行） | `0/5` | `74/125` | `1,351,907` | `+44.0%` | `33,852`（`-50.4%`） | `1,265.6 s`（`0.49x`） |
+| **`p1_6x9_smart`**（`6x9`，8 页，边界换行） | `0/5` | `95/125` | `867,615` | `-7.6%` | `37,851`（`-44.6%`） | `687.3 s`（`0.91x`） |
+| **`v31_7x11_pure`**（`7x11`，12 页，零源码读取） | `4/5`（Gemini 4 `4/4`） | `124/125` | `710,739` | **`-24.3%`** | `39,153`（`-42.7%`） | `548.6 s`（**`1.14x`**） |
+| **`v31_7x11_cal`**（`7x11`，12 页 + `<= 60` 行切片） | **`5/5`** | **`125/125`** | **`652,412`** | **`-30.5%`** | `44,299`（`-35.2%`） | **`488.8 s`**（**`1.28x`**） |
+
+各模型完整明细、旗舰模型 `N=3` 方差与复现命令见：[Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)。
+
+</details>
+
+<details>
+<summary><strong>真实仓库 N=3 基准测试方法与完整数据表（18 次运行，旧版 v3.0 6x9 布局）</strong></summary>
 
 我们在 `gemini-4-neon-high` 上选取 3 组真实仓库多文件任务（每组 `162 KB` 至 `265 KB`，5 至 8 个文件），按交替顺序完成 `N=3` 轮对照测试（`9` 次启用 ACS 对比 `9` 次通过 `agy plugin disable/enable agy-context-saver` 并将 `agy-context` 移出 `PATH` 的原生运行；无头模式，`0` 条额外提示词；第 2 轮反转全部 3 组执行顺序）。ACS 组在 **9/9** 次运行中自主发现并调用了 `agy-context pack`（原生组 `0/9`），且在功能修改任务中对需编辑的单个文件坚持逐字文本读取、仅将其余 4 个上下文文件打包为 PNG。同模型首轮翻转探测显示，常驻 `rules/AGENTS.md`（`3,394 B`）与技能元数据的固定输入开销为 **`+1,257` 个初始输入 Token**（ACS `17,193` 对比原生 `15,936`，`0` MCP Schema）。
 
@@ -203,6 +220,7 @@ agy-context transcript export current --visual --pre-compaction  # 打包压缩�
 
 - [Core ACS](https://paragon-ux.github.io/Agy-Context-Saver/core-acs/)：实时会话防护、Visual Context Pack、RTK 路由、文件读取限制、计时退避与子会话权限控制。
 - [上下文节省与基准测试](https://paragon-ux.github.io/Agy-Context-Saver/context-savings/)：`N=3` Visual Pack 数据表、会话 Token/缓存表、收益推演、RTK 1.1.0 示例实测与方法说明。
+- [Visual Pack 密度消融基准](https://paragon-ux.github.io/Agy-Context-Saver/visual-pack-benchmark/)：Gemini 4 四款模型与 Claude Opus 5.5 High 的 37 次 `6x9` 对比 `7x11` 评测及可复现 CLI 工具。
 - [ACS-Transcript](https://paragon-ux.github.io/Agy-Context-Saver/transcript/)：本地会话引擎完整 8 条命令、日志追踪、遥测统计、对话与终端模式及导出功能。
 - [安装与配置](https://paragon-ux.github.io/Agy-Context-Saver/installation/)：环境要求、安装修改的全部路径、`PATH` 配置与回滚卸载。
 - [文档总览](https://paragon-ux.github.io/Agy-Context-Saver/)：系统架构、RTK 支持矩阵、完整 CLI 参考、发布流程与路线图。
