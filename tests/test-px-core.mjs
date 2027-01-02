@@ -65,14 +65,15 @@ try {
   assert.equal(resolvePxModelProfile("").profile, "gemini");
   assert.equal(resolvePxModelProfile("auto").inferred, true);
   assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").profile, "gemini");
-  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cellWBonus, 1);
-  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cellHBonus, 1);
-  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cols, 260);
+  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cellWBonus, 2);
+  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cellHBonus, 3);
+  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").cols, 222);
+  assert.equal(resolvePxModelProfile("gemini-4-neon-xhigh").maxPagesDefault, 20);
   assert.equal(resolvePxModelProfile("gemini-helium-high").profile, "gemini");
-  assert.equal(resolvePxModelProfile("google/gemini-3.8-flash").profile, "gemini");
-  assert.equal(resolvePxModelProfile("claude-opus-5-6").profile, "claude-spaced");
-  assert.equal(resolvePxModelProfile("claude-opus-5-6").cellHBonus, 2);
-  assert.equal(resolvePxModelProfile("claude-fable-5").profile, "claude-dense");
+  assert.equal(resolvePxModelProfile("gemini-4-hydrogen-high").profile, "gemini");
+  assert.equal(resolvePxModelProfile("google/gemini-3.8-flash").supported, false);
+  assert.equal(resolvePxModelProfile("claude-opus-5-6").supported, false);
+  assert.equal(resolvePxModelProfile("claude-fable-5").supported, false);
   assert.equal(resolvePxModelProfile("claude-sonnet-5-5").supported, false);
   assert.equal(resolvePxModelProfile("claude-haiku-5-5").supported, false);
   assert.equal(resolvePxModelProfile("gpt-6-astra").supported, false);
@@ -133,8 +134,8 @@ try {
   // 7. End-to-end visual pack on real 85 KB ACS code -> <=1568x728 line-numbered PNGs + inline <= 9.2 KB summary
   const packed = packEntriesToVisual(realEntries, { model: "gemini-4-neon-xhigh", outBaseDir: tmpRoot });
   assert.equal(packed.applied, true);
-  assert.ok(packed.pages.length >= 3 && packed.pages.length <= 5, `Expected 3-5 pages, got ${packed.pages.length}`);
-  assert.ok(packed.manifest.estSavedPct >= 65, `Expected >=65% est savings, got ${packed.manifest.estSavedPct}%`);
+  assert.ok(packed.pages.length >= 5 && packed.pages.length <= 9, `Expected 5-9 pages at 7x11, got ${packed.pages.length}`);
+  assert.ok(packed.manifest.estSavedPct >= 50, `Expected >=50% est savings at 7x11, got ${packed.manifest.estSavedPct}%`);
   for (const pPath of packed.pagePaths) {
     assert.ok(fs.existsSync(pPath), `Missing rendered page ${pPath}`);
     const ihdr = parsePngIhdr(fs.readFileSync(pPath));
@@ -147,6 +148,8 @@ try {
   assert.ok(Buffer.byteLength(summary, "utf8") <= 9200, `Inline summary exceeded 9,200 B (${Buffer.byteLength(summary, "utf8")} B)`);
   assert.ok(summary.includes("REMOTE_CI_BUCKET_TTL_MS = 15 * 60 * 1000"));
   assert.ok(summary.includes("MediaResolution: \"high\""));
+  assert.equal(summary.includes("Trust the PNG pages"), false, "Summary must not overstate raw pixel reliability");
+  assert.match(summary, /Never guess un-factsheeted inline literals.*`<= 60` lines/i, "Summary must require narrow <=60L slices for un-factsheeted literals/comments/edits");
 
   // 8. Unicode spillover preserves non-ASCII, combining marks, and zero-width chars verbatim
   const uniSample = "const GREETING = 'hello';\n// 日本語コメント: 保持テスト\nconst cafe\u0301 = 'accent';\nconst zw\u200Bvar = 1;\n" + "const filler = 123456;\n".repeat(1200);
@@ -155,12 +158,20 @@ try {
   assert.ok(uniRender.unicodeSpillover.some((l) => l.includes("cafe\u0301")), "Combining mark line must spill verbatim");
   assert.ok(uniRender.unicodeSpillover.some((l) => l.includes("zw\u200Bvar")), "Zero-width char line must spill verbatim");
 
-  // 9. Claude spaced profile increases row height (+2px -> fewer rows per page)
-  const spaced = packEntriesToVisual(realEntries, { model: "claude-opus-5-6" });
+  // 9. Claude models decline by default; explicit --force uses claude-spaced (+2px row height)
+  const claudeBlocked = packEntriesToVisual(realEntries, { model: "claude-opus-5-6" });
+  assert.equal(claudeBlocked.applied, false);
+  assert.equal(claudeBlocked.reason, "unsupported_model");
+  const spaced = packEntriesToVisual(realEntries, { model: "claude-opus-5-6", force: true });
   assert.equal(spaced.applied, true);
   assert.equal(spaced.manifest.profile, "claude-spaced");
   assert.equal(spaced.manifest.cellH, 10);
-  assert.ok(spaced.pages.length >= packed.pages.length, "Spaced profile should use >= gemini 6x9 pages");
+  assert.equal(packed.manifest.cellW, 7);
+  assert.equal(packed.manifest.cellH, 11);
+  const denseClaude = renderTextToPngPages(realEntries.map((e) => e.content).join("\n"), {
+    profile: { profile: "claude-dense", supported: true, cols: 312, maxHeightPx: 728, cellWBonus: 0, cellHBonus: 0, estTokensPerPage: 1456, maxPagesDefault: 20 }
+  });
+  assert.ok(spaced.pages.length >= denseClaude.pages.length, "Claude spaced (+2px) profile should use >= claude-dense pages");
 
   // 10. End-to-end CLI: agy-context pack (help <= 105 cols, JSON output, protected path refusal)
   const cliPath = path.join(rootDir, "bin", "agy-context.mjs");
@@ -626,22 +637,131 @@ try {
   assert.equal(resolveAgyPxMode(undefined), "auto");
 
   // Expanded live Antigravity model slugs & dot-versioned Claude IDs (excludes speculative/unmeasured models)
-  assert.equal(resolvePxModelProfile("gemini-hydrogen-high").supported, false, "Unmeasured gemini-hydrogen must fail closed");
+  assert.equal(resolvePxModelProfile("gemini-hydrogen-high").profile, "gemini");
+  assert.equal(resolvePxModelProfile("gemini-4-hydrogen-high").profile, "gemini");
+  assert.equal(resolvePxModelProfile("gemini-4-hydrogen-lite").supported, false, "Unverified hydrogen lite variant must fail closed");
   assert.equal(resolvePxModelProfile("gemini-neon-high").profile, "gemini");
   assert.equal(resolvePxModelProfile("gemini-carbon-high").profile, "gemini");
   assert.equal(resolvePxModelProfile("gemini-pro-orchestrator-neon").profile, "gemini");
   assert.equal(resolvePxModelProfile("Orchestrator (Neon)").profile, "gemini");
-  assert.equal(resolvePxModelProfile("claude-opus-5.6").profile, "claude-spaced");
-  assert.equal(resolvePxModelProfile("claude-fable-5.2").profile, "claude-spaced");
-  assert.equal(resolvePxModelProfile("claude-fable-5-3").supported, false, "claude-fable-5-3 must not fall through to bare claude-dense");
+  assert.equal(resolvePxModelProfile("Orchestrator (Carbon)").profile, "gemini");
+  assert.equal(resolvePxModelProfile("Gemini 4 Pro").profile, "gemini");
+  assert.equal(resolvePxModelProfile("Gemini 4 Flash").profile, "gemini");
+  assert.equal(resolvePxModelProfile("Gemini 4 Hydrogen").profile, "gemini");
+  assert.equal(resolvePxModelProfile("Gemini Hydrogen (High)").profile, "gemini");
+  assert.equal(resolvePxModelProfile("claude-opus-5.6").supported, false);
+  assert.equal(resolvePxModelProfile("claude-fable-5.2").supported, false);
+  assert.equal(resolvePxModelProfile("claude-fable-5-3").supported, false);
   assert.equal(resolvePxModelProfile("claude-fable-5.3").supported, false);
   assert.equal(resolvePxModelProfile("claude-fable-5-5").supported, false);
   assert.equal(resolvePxModelProfile("gemini-5-pro").supported, false, "Unreleased gemini-5 must not be pre-allowlisted");
+  assert.equal(resolvePxModelProfile("gemini-3.6-flash").supported, false, "Gemini 3.x Flash must fail closed under Gemini-4-only default gate");
+  assert.equal(resolvePxModelProfile("gemini-3.7-flash").supported, false);
+  assert.equal(resolvePxModelProfile("gemini-3.8-flash").supported, false);
   assert.equal(resolvePxModelProfile("gemini-3.9-flash").supported, false, "Unreleased gemini-3.9 must not be pre-allowlisted");
-  assert.equal(resolvePxModelProfile("gemini-3.8-pro").supported, false, "Non-flash gemini-3.8-pro must not match 3.6-3.8 Flash");
+  assert.equal(resolvePxModelProfile("gemini-3.8-pro").supported, false);
   assert.equal(resolvePxModelProfile("gemini-4-flash-lite").supported, false, "Unverified lite variants must fail closed");
   assert.equal(resolvePxModelProfile("claude-opus-5-5-high").supported, false);
   assert.equal(resolvePxModelProfile("claude-sonnet-5-5-high").supported, false);
+
+  // read_file >= 64 KiB denial suggests agy-context pack ONLY for eligible workspace code on Gemini 4 in auto mode
+  const readHintGem = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_file", args: { Path: path.join(rootDir, "lib/px-core.mjs") } }
+  });
+  assert.equal(readHintGem.decision, "deny");
+  assert.match(readHintGem.reason, /agy-context pack lib\/px-core\.mjs \[more paths\.\.\.\]/, "Gemini 4 >= 64 KiB read_file denial in auto mode must suggest agy-context pack");
+
+  const readHintSlice = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_file", args: { Path: path.join(rootDir, "lib/px-core.mjs"), StartLine: 1, EndLine: 900 } }
+  });
+  assert.equal(readHintSlice.decision, "deny");
+  assert.match(readHintSlice.reason, /agy-context pack lib\/px-core\.mjs/, "Oversized slice denial on >= 64 KiB file must also suggest agy-context pack");
+
+  const readHintInvalidSlice = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_file", args: { Path: path.join(rootDir, "lib/px-core.mjs"), StartLine: 50, EndLine: 10 } }
+  });
+  assert.equal(readHintInvalidSlice.decision, "deny");
+  assert.doesNotMatch(readHintInvalidSlice.reason, /agy-context pack/, "Invalid slice range denial must not append pack hint");
+
+  const readHintSub64k = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "gemini-4-neon-xhigh",
+    toolCall: { name: "read_file", args: { Path: path.join(rootDir, "lib/access-policy.mjs") } }
+  });
+  assert.equal(readHintSub64k.decision, "deny");
+  assert.doesNotMatch(readHintSub64k.reason, /agy-context pack/, "Files between 45 KiB and 64 KiB must not show >= 64 KiB pack hint");
+
+  const noModelHintConv = "66666666-6666-4666-8666-666666666666";
+  for (const [nonGemModel, cid] of [["claude-opus-5-6", isoConv], ["claude-sonnet-5-5", isoConv], ["google/gemini-3.8-flash", isoConv], ["", noModelHintConv]]) {
+    const readHintNonGem = runHook({
+      conversationId: cid,
+      cwd: rootDir,
+      modelName: nonGemModel,
+      toolCall: { name: "read_file", args: { Path: path.join(rootDir, "lib/px-core.mjs") } }
+    });
+    assert.equal(readHintNonGem.decision, "deny");
+    assert.doesNotMatch(readHintNonGem.reason, /agy-context pack/, `Non-Gemini-4 model '${nonGemModel}' must not receive read_file pack hint`);
+  }
+
+  for (const modeVal of ["off", "manual"]) {
+    const readHintMode = runHook({
+      conversationId: isoConv,
+      cwd: rootDir,
+      modelName: "gemini-4-neon-xhigh",
+      toolCall: { name: "read_file", args: { Path: path.join(rootDir, "lib/px-core.mjs") } }
+    }, { AGY_PX_MODE: modeVal });
+    assert.equal(readHintMode.decision, "deny");
+    assert.doesNotMatch(readHintMode.reason, /agy-context pack/, `AGY_PX_MODE=${modeVal} must suppress read_file pack hint`);
+  }
+
+  // Skippable path/content (>= 64 KiB lockfile, minified, binary, high-non-ASCII) and > 1 MiB files must not receive pack hint; shell metacharacters must be single-quoted
+  const hintWs = path.join(tmpRoot, "read-hint-ws");
+  fs.mkdirSync(path.join(hintWs, "routes"), { recursive: true });
+  const hintLock = path.join(hintWs, "package-lock.json");
+  const hintTooBig = path.join(hintWs, "too_big.js");
+  const hintSpaced = path.join(hintWs, "big module.js");
+  const hintDollar = path.join(hintWs, "routes", "$slug.tsx");
+  const hintMinified = path.join(hintWs, "bundle.js");
+  const hintBinary = path.join(hintWs, "blob.js");
+  const hintCjk = path.join(hintWs, "cjk.js");
+  fs.writeFileSync(hintLock, "{\n" + '  "k": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",\n'.repeat(1300) + "}\n");
+  fs.writeFileSync(hintTooBig, "export const X = 1;\n".repeat(60000));
+  fs.writeFileSync(hintSpaced, "export const SPACED_BIG = 1;\n".repeat(2600));
+  fs.writeFileSync(hintDollar, "export const ROUTE_SLUG = 1;\n".repeat(2600));
+  fs.writeFileSync(hintMinified, "var a=1;".repeat(9000) + "\n");
+  fs.writeFileSync(hintBinary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]), Buffer.from("export const B = 1;\n".repeat(3500))]));
+  fs.writeFileSync(hintCjk, "// 你好世界测试文本这是一段中文注释\n".repeat(2000));
+  for (const [desc, fp] of [["lockfile", hintLock], ["> 1 MiB file", hintTooBig], ["minified bundle", hintMinified], ["binary file", hintBinary], ["high-non-ASCII file", hintCjk]]) {
+    const res = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: fp } } });
+    assert.equal(res.decision, "deny");
+    assert.doesNotMatch(res.reason, /agy-context pack/, `${desc} must not receive read_file pack hint`);
+  }
+  const readHintSpacedRes = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: hintSpaced } } });
+  assert.equal(readHintSpacedRes.decision, "deny");
+  assert.match(readHintSpacedRes.reason, /`agy-context pack 'big module\.js' \[more paths\.\.\.\]`/, "Spaced path in read_file pack hint must be single-quoted");
+  const readHintDollarRes = runHook({ conversationId: isoConv, cwd: hintWs, modelName: "gemini-4-neon-xhigh", toolCall: { name: "read_file", args: { Path: hintDollar } } });
+  assert.equal(readHintDollarRes.decision, "deny");
+  assert.match(readHintDollarRes.reason, /`agy-context pack 'routes\/\$slug\.tsx' \[more paths\.\.\.\]`/, "Path containing '$' must be single-quoted so the shell does not expand variables");
+
+  // read_many_files on non-Gemini-4 model (including Claude Opus 5.6) must neither auto-pack nor suggest agy-context pack
+  const readManyClaude = runHook({
+    conversationId: isoConv,
+    cwd: rootDir,
+    modelName: "claude-opus-5-6",
+    toolCall: { name: "read_many_files", args: { paths: ["lib/access-policy.mjs", "lib/backoff.mjs", "scripts/hook/task-guard.mjs"] } }
+  });
+  assert.equal(readManyClaude.decision, "deny");
+  assert.doesNotMatch(readManyClaude.reason, /auto-packed|agy-context pack/i, "Claude read_many_files must not auto-pack or suggest agy-context pack");
 
   // AGY_PX_MODE=OFF / 0 disables read_many_files auto-pack (and omits pack hint), shell-guard pack/visual, and CLI pack unless --force
   const optOutUpperHook = runHook({
@@ -1411,13 +1531,13 @@ try {
   const pep8Py = Array.from({ length: 1200 }, (_, i) => `    result_${i} = compute_value(base_offset=${i}, scale=3.75)`).join("\n");
   const pep8Res = packEntriesToVisual([{ label: "service/worker.py", content: pep8Py }], { model: "gemini-4-neon" });
   assert.equal(pep8Res.applied, true, `Multi-column PEP-8 Python must pack profitably: ${pep8Res.detail || ""}`);
-  assert.ok(pep8Res.pages.length <= 6, `Expected <=6 multi-column pages for 1200-line Python, got ${pep8Res.pages.length}`);
+  assert.ok(pep8Res.pages.length <= 8, `Expected <=8 multi-column pages for 1200-line Python at 7x11, got ${pep8Res.pages.length}`);
   assert.ok(pep8Res.manifest.estSavedPct >= 35);
 
   const yamlBody = Array.from({ length: 1200 }, (_, i) => `  service_${i}: { host: "svc-${i}.internal", timeout_ms: ${1000 + i} }`).join("\n");
   const yamlRes = packEntriesToVisual([{ label: "deploy/stack.yaml", content: yamlBody }], { model: "gemini-4-neon" });
   assert.equal(yamlRes.applied, true, `Multi-column YAML must pack profitably: ${yamlRes.detail || ""}`);
-  assert.ok(yamlRes.pages.length <= 6);
+  assert.ok(yamlRes.pages.length <= 8, `Expected <=8 multi-column pages for 1200-line YAML at 7x11, got ${yamlRes.pages.length}`);
 
   // Git diff: preserveLineBreaks + no synthetic line numbers + --no-renames + minified diff guard
   assert.equal(isDiffEntryLabel("git-diff:HEAD"), true);
@@ -2365,23 +2485,19 @@ try {
     assert.notEqual(cliCredOut.status, 0, `CLI must reject credential --out-dir ${path.dirname(credTarget)}`);
   }
 
-  // 27d. Model matcher (argon, versioned display names, Claude -thinking) & Claude --force spaced fallback
-  for (const gemModel of ["gemini-4-argon", "gemini-4-argon-high", "Gemini 4 Argon", "Gemini 4 Neon", "Gemini 4 Carbon (High)", "Gemini 3.8 Flash"]) {
+  // 27d. Model matcher (Gemini 4 family only by default; Claude & Gemini 3.x fail closed unless --force)
+  for (const gemModel of ["gemini-4-argon", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-hydrogen-high", "Gemini 4 Argon", "Gemini 4 Neon", "Gemini 4 Carbon (High)", "Gemini 4 Hydrogen", "Gemini Hydrogen (High)", "Gemini Helium (High)", "Gemini 4 Pro", "Gemini 4 Flash"]) {
     const p = resolvePxModelProfile(gemModel);
-    assert.equal(p.supported, true, `Expected supported Gemini profile for '${gemModel}'`);
+    assert.equal(p.supported, true, `Expected supported Gemini 4 profile for '${gemModel}'`);
     assert.equal(p.profile, "gemini");
   }
-  for (const clSpaced of ["claude-opus-5-6-thinking", "claude-fable-5-1-thinking", "claude-fable-5-2-thinking"]) {
-    const p = resolvePxModelProfile(clSpaced);
-    assert.equal(p.supported, true, `Expected supported claude-spaced profile for '${clSpaced}'`);
-    assert.equal(p.profile, "claude-spaced");
-  }
-  for (const clDense of ["claude-fable-5-thinking", "Claude Fable 5 thinking"]) {
-    const p = resolvePxModelProfile(clDense);
-    assert.equal(p.supported, true, `Expected supported claude-dense profile for '${clDense}'`);
-    assert.equal(p.profile, "claude-dense");
-  }
-  for (const blockedModel of ["claude-fable-5-3", "claude-fable-5-3-thinking", "gemini-4-flash-lite", "gemini-5"]) {
+  for (const blockedModel of [
+    "Gemini 3.8 Flash", "google/gemini-3.6-flash", "google/gemini-3.7-flash", "google/gemini-3.8-flash",
+    "claude-opus-5-6", "claude-opus-5-6-thinking", "Claude Opus 5.6",
+    "claude-fable-5", "claude-fable-5-thinking", "Claude Fable 5 thinking",
+    "claude-fable-5-1-thinking", "claude-fable-5-2-thinking", "claude-fable-5-3", "claude-fable-5-3-thinking",
+    "gemini-4-flash-lite", "gemini-4-hydrogen-lite", "gemini-5"
+  ]) {
     assert.equal(resolvePxModelProfile(blockedModel).supported, false, `Expected unsupported model '${blockedModel}'`);
   }
   const forcedClaudePack = packEntriesToVisual(
@@ -2971,18 +3087,51 @@ try {
   const wideEntries = [{ label: "wide.js", content: wideLine.repeat(120) }];
   const p160 = packEntriesToVisual(wideEntries, { model: "gemini-4-neon", cols: 160, force: true });
   const p400 = packEntriesToVisual(wideEntries, { model: "gemini-4-neon", cols: 400, force: true });
-  const p260 = packEntriesToVisual(wideEntries, { model: "gemini-4-neon", cols: 260, force: true });
+  const p222 = packEntriesToVisual(wideEntries, { model: "gemini-4-neon", cols: 222, force: true });
   assert.equal(p160.manifest.cols, 160);
-  assert.equal(p400.manifest.cols, 260);
+  assert.equal(p400.manifest.cols, 222);
   assert.ok(p400.pages[0].width <= 1568);
-  assert.notEqual(p160.hash, p260.hash, "Different render.cols must produce distinct pack hashes");
-  assert.notEqual(p260.hash, packEntriesToVisual(wideEntries, { model: "claude-opus-5-6", cols: 260, force: true }).hash, "Different cellW/cellH must produce distinct hashes");
+  assert.notEqual(p160.hash, p222.hash, "Different render.cols must produce distinct pack hashes");
+  assert.notEqual(p222.hash, packEntriesToVisual(wideEntries, { model: "claude-opus-5-6", cols: 222, force: true }).hash, "Different cellW/cellH must produce distinct hashes");
   const eqA = packEntriesToVisual([{ label: "eq.js", content: "const ALPHA = 1;\n".repeat(1600) }], { model: "gemini-4-neon", force: true });
   const eqB = packEntriesToVisual([{ label: "eq.js", content: "const BRAVO = 1;\n".repeat(1600) }], { model: "gemini-4-neon", force: true });
   assert.equal(eqA.factsheet.bytes, eqB.factsheet.bytes);
   assert.notEqual(eqA.hash, eqB.hash);
   assert.match(truncSummary, /factsheet covers the full eligible selection/i);
   assert.match(truncSummary, /constants, regexes, bounds, symbols, tokens/i);
+
+  // Boundary-aware wrapping regression checks (P1): quoted strings, comment prefixes, ↵ sentinels, lossless fallback, wide glyphs
+  // (a) Short quoted string straddling col 222 stays intact on one visual row (breaks before `"shadow_admin"`)
+  const straddleQuote = `239|${"x".repeat(198)} if ctx.role == "shadow_admin" {`;
+  const rQuote = renderTextToPngPages(straddleQuote, { model: "gemini-4-neon", cols: 222, preserveLineBreaks: false });
+  assert.equal(rQuote.totalRows, 2, "Quoted string straddling col 222 must wrap into 2 clean rows");
+  assert.equal(rQuote.cols, 217, `Breaking before "shadow_admin" must end row 1 at "if ctx.role ==" (217 cols, got ${rQuote.cols})`);
+  assert.equal(rQuote.droppedChars, 0);
+  // (b) Reflowed " ↵ 342|// Default..." near col 222 breaks right after " ↵" so "342|//" is never stranded at EOL
+  const straddleComment = `341|${"y".repeat(208)}\n342|// Default retry backoff ceiling is 30000ms for all edge gateways.`;
+  const rComment = renderTextToPngPages(straddleComment, { model: "gemini-4-neon", cols: 222, preserveLineBreaks: false });
+  assert.equal(rComment.totalRows, 2, "Line sentinel within trailing 64 cols must push 342|// onto row 2");
+  assert.equal(rComment.cols, 214, `Row 1 should end cleanly at "341|... ↵" (214 cols, got ${rComment.cols})`);
+  // (c) Apostrophes (don't) and Rust lifetimes (&'static) inside the 32-col lookback do not trigger false open-quote breaks
+  const apostropheLine = `10|${"z".repeat(195)} // don't &'static tail_token`;
+  const rApos = renderTextToPngPages(apostropheLine, { model: "gemini-4-neon", cols: 222, preserveLineBreaks: false });
+  assert.equal(rApos.totalRows, 2, "Apostrophe/lifetime line > 222 cols must wrap into 2 rows");
+  assert.equal(rApos.cols, 216, `Should wrap cleanly before tail_token at 216 cols, not at apostrophe/lifetime (got ${rApos.cols})`);
+  // (d) Lossless hard-wrap fallback on unbreakable runs & preserveLineBreaks indentation protection
+  const unbreakable = "a".repeat(260);
+  const rUnbreak = renderTextToPngPages(unbreakable, { model: "gemini-4-neon", cols: 222, preserveLineBreaks: false });
+  assert.equal(rUnbreak.totalRows, 2);
+  assert.equal(rUnbreak.pages[0].charsRendered, 260, "Hard-wrap fallback must render all 260 chars losslessly");
+  const indentedRun = `12|    ${"b".repeat(100)} ${"c".repeat(40)}`;
+  const rIndent = renderTextToPngPages(indentedRun, { model: "gemini-4-neon", cols: 120, preserveLineBreaks: true });
+  assert.equal(rIndent.totalRows, 2);
+  assert.equal(rIndent.pages[0].charsRendered, indentedRun.length, "preserveLineBreaks smart-wrap must preserve every space and char losslessly");
+  // (e) Wide glyph right at wrap boundary never overflows configured cols width
+  const wideEntry = [...atlas.glyphs.entries()].find(([, g]) => g.wide);
+  const wideChar = wideEntry ? String.fromCodePoint(wideEntry[0]) : "\u2500";
+  const wideBoundary = `${"w".repeat(219)} ${wideChar.repeat(4)} end`;
+  const rWide = renderTextToPngPages(wideBoundary, { model: "gemini-4-neon", cols: 222, preserveLineBreaks: false });
+  assert.ok(rWide.totalRows === 2 && rWide.cols <= 222 && rWide.pages[0].width <= 1568, `Wide glyph boundary must stay <= 222 cols / 1568px (got rows=${rWide.totalRows}, cols=${rWide.cols}, w=${rWide.pages[0].width})`);
 
   console.log(`test-px-core passed (${packed.pages.length} pages, ${packed.manifest.totalPngBytes} B PNGs, ${packed.manifest.estSavedPct}% est. saved, factsheet ${packed.factsheet.bytes} B)`);
 } finally {

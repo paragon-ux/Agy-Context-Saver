@@ -280,10 +280,11 @@ function evaluateReadFileBounds(target, toolName, { rawStart, rawEnd, hasByteOff
     if (m.lineCount === null) return ` (actual file: ${kib} KiB > 45 KiB)`;
     return m.oversized ? ` (actual file: ${m.lineCount} lines, ${kib} KiB > 45 KiB)` : ` (actual file: ${m.lineCount} lines, ${kib} KiB)`;
   };
-  const deny = (reason) => ({ decision: "deny", reason });
+  const deny = (reason, packMetrics = null) => ({ decision: "deny", reason, packMetrics });
 
   if (hasByteOffset && !hasSliceParams) {
-    return deny(`Antigravity Governance: Unbounded 'ByteOffset'-only read via '${toolName}'${tag(getFileMetrics(target, cwd))} is denied. ${guidance}.`);
+    const metrics = getFileMetrics(target, cwd);
+    return deny(`Antigravity Governance: Unbounded 'ByteOffset'-only read via '${toolName}'${tag(metrics)} is denied. ${guidance}.`, metrics);
   }
 
   if (hasSliceParams) {
@@ -300,9 +301,9 @@ function evaluateReadFileBounds(target, toolName, { rawStart, rawEnd, hasByteOff
       if (metrics && metrics.lineCount !== null) {
         if (startLine > metrics.lineCount || (metrics.lineCount - startLine + 1) <= MAX_SAFE_SLICE_LINES) return { decision: "allow" };
         const rem = metrics.lineCount - startLine + 1;
-        return deny(`Antigravity Governance: Unbounded tail read from StartLine=${startLine} via '${toolName}' (${rem} remaining lines > ${MAX_SAFE_SLICE_LINES} lines max safe slice window)${tag(metrics)}. Pass an explicit EndLine (max ${MAX_SAFE_SLICE_LINES} lines). ${guidance}.`);
+        return deny(`Antigravity Governance: Unbounded tail read from StartLine=${startLine} via '${toolName}' (${rem} remaining lines > ${MAX_SAFE_SLICE_LINES} lines max safe slice window)${tag(metrics)}. Pass an explicit EndLine (max ${MAX_SAFE_SLICE_LINES} lines). ${guidance}.`, metrics);
       }
-      return deny(`Antigravity Governance: Unbounded tail read from StartLine=${startLine} via '${toolName}'${tag(metrics)} requires an explicit EndLine (max ${MAX_SAFE_SLICE_LINES} lines). ${guidance}.`);
+      return deny(`Antigravity Governance: Unbounded tail read from StartLine=${startLine} via '${toolName}'${tag(metrics)} requires an explicit EndLine (max ${MAX_SAFE_SLICE_LINES} lines). ${guidance}.`, metrics);
     }
 
     if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine <= 0 || endLine < startLine) {
@@ -318,7 +319,7 @@ function evaluateReadFileBounds(target, toolName, { rawStart, rawEnd, hasByteOff
       const effSpan = Math.min(endLine, metrics.lineCount) - startLine + 1;
       if (effSpan >= 1 && effSpan <= MAX_SAFE_SLICE_LINES) return { decision: "allow" };
     }
-    return deny(`Antigravity Governance: Oversized file slice via '${toolName}' (${span} lines > ${MAX_SAFE_SLICE_LINES} lines max safe slice window)${tag(metrics)}. ${guidance}.`);
+    return deny(`Antigravity Governance: Oversized file slice via '${toolName}' (${span} lines > ${MAX_SAFE_SLICE_LINES} lines max safe slice window)${tag(metrics)}. ${guidance}.`, metrics);
   }
 
   const m = getFileMetrics(target, cwd);
@@ -326,7 +327,58 @@ function evaluateReadFileBounds(target, toolName, { rawStart, rawEnd, hasByteOff
   if (m && !m.oversized && m.lineCount !== null && m.lineCount <= MAX_SMALL_AUTO_ALLOW_LINES && m.bytes <= MAX_SMALL_AUTO_ALLOW_BYTES) {
     return { decision: "allow" };
   }
-  return deny(`Antigravity Governance: Full-file inspection via '${toolName}' without explicit bounds is denied${tag(m)} (omitted bounds auto-allow files <= ${MAX_SMALL_AUTO_ALLOW_LINES} lines and <= ${Math.round(MAX_SMALL_AUTO_ALLOW_BYTES / 1024)} KiB). ${guidance}.`);
+  return deny(`Antigravity Governance: Full-file inspection via '${toolName}' without explicit bounds is denied${tag(m)} (omitted bounds auto-allow files <= ${MAX_SMALL_AUTO_ALLOW_LINES} lines and <= ${Math.round(MAX_SMALL_AUTO_ALLOW_BYTES / 1024)} KiB). ${guidance}.`, m);
+}
+
+function quotePackHintArg(arg) {
+  const str = String(arg || "");
+  if (!/[^\w./:@+-]/.test(str)) return str;
+  if (process.platform === "win32") return `'${str.replace(/'/g, "''")}'`;
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
+async function buildReadFilePackHint(target, metrics, ctx, cwd) {
+  if (!metrics?.exists || !Number.isFinite(metrics.bytes)) return "";
+  if (resolveAgyPxMode() !== "auto") return "";
+  const activeModel = resolveEffectiveHookModel(ctx, ctx?.convId);
+  if (!activeModel) return "";
+  const resolved = resolveHookPath(expandLeadingTilde(cleanFileToken(target)), cwd);
+  if (!resolved || isProtectedInternalStatePath(resolved, cwd) || isNativeConversationDbPath(resolved, cwd, ctx)) return "";
+  const realPath = realOrNull(resolved);
+  const wsRoot = ctx?.workspacePath || cwd || "";
+  if (!realPath || !wsRoot || !isContainedInDir(realPath, wsRoot) || isProtectedVisualTargetPath(realPath) || isProtectedUserExportDirPath(realPath, cwd)) return "";
+  try {
+    const px = await import("../../lib/px-core.mjs");
+    if (metrics.bytes < px.PX_AUTO_PACK_MIN_BYTES || metrics.bytes > px.PX_MAX_FILE_BYTES) return "";
+    const profile = px.resolvePxModelProfile(activeModel);
+    if (!profile.supported || profile.inferred) return "";
+    const rel = cwd ? path.relative(path.resolve(cwd), resolved) : resolved;
+    const isRelInside = (r) => Boolean(r && r !== ".." && !r.startsWith("../") && !r.startsWith("..\\") && !path.isAbsolute(r));
+    const label = isRelInside(rel) ? rel.replace(/\\/g, "/") : path.basename(resolved);
+    const realWsRoot = realOrNull(wsRoot) || path.resolve(wsRoot);
+    const realWsRel = path.relative(realWsRoot, realPath).replace(/\\/g, "/");
+    if (
+      px.isSkippablePackPath(label) ||
+      (isRelInside(realWsRel) && px.isSkippablePackPath(realWsRel)) ||
+      px.isSkippablePackPath(realPath, { checkDirSegments: false })
+    ) return "";
+    const opened = openRegularFile(resolved, { followSymlinks: true, expectedPath: realPath });
+    if (!opened) return "";
+    let rawBuf;
+    try {
+      rawBuf = readBoundedFile(opened, px.PX_MAX_FILE_BYTES);
+    } finally {
+      fs.closeSync(opened.fd);
+    }
+    if (rawBuf.length < px.PX_AUTO_PACK_MIN_BYTES || rawBuf.length > px.PX_MAX_FILE_BYTES) return "";
+    const atlas = px.loadSpleenAtlas();
+    if (!px.classifyPackFile(label, rawBuf, atlas).eligible) return "";
+    const packArg = isRelInside(rel) ? label : resolved.replace(/\\/g, "/");
+    const displayTarget = quotePackHintArg(packArg);
+    return ` For full-file or multi-file comprehension (>= 64 KiB), run \`agy-context pack ${displayTarget} [more paths...]\` instead of chaining multiple ${MAX_SAFE_SLICE_LINES}-line slices; for targeted lookups or edits, use bounded slices.`;
+  } catch {
+    return "";
+  }
 }
 
 export async function handleInspectionTool(ctx) {
@@ -453,18 +505,22 @@ export async function handleInspectionTool(ctx) {
   }
 
   // Check 2f: Block unbounded multi-file dumps BEFORE special-file / media allows
-  // When >=64 KiB of safe workspace code is requested on a verified Tier-1 vision model, auto-pack into
-  // dense Spleen 6x9-spaced PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off|manual disables).
+  // When >=64 KiB of safe workspace code is requested on a verified Gemini 4 model, auto-pack into
+  // dense Spleen 7x11-spaced PNG pages + verbatim factsheet under own scratch/px/ (AGY_PX_MODE=off|manual disables).
   if (toolName === "read_many_files") {
     const pxMode = resolveAgyPxMode();
     let autoPackErrNote = "";
-    if (pxMode === "auto" && allCandidates.length >= 2 && allCandidates.length <= 64) {
+    let packModelSupported = pxMode === "auto";
+    if (pxMode === "auto") {
       try {
         const activeModel = resolveEffectiveHookModel(ctx, convId);
-        if (activeModel) {
+        if (!activeModel) {
+          packModelSupported = false;
+        } else {
           const px = await import("../../lib/px-core.mjs");
           const profile = px.resolvePxModelProfile(activeModel);
-          if (profile.supported && !profile.inferred) {
+          packModelSupported = Boolean(profile.supported && !profile.inferred);
+          if (packModelSupported && allCandidates.length >= 2 && allCandidates.length <= 64) {
             const pxEligible = [];
             const pxPreSkipped = [];
             let totalRawBytes = 0;
@@ -578,7 +634,7 @@ export async function handleInspectionTool(ctx) {
       }
     }
     const hasRtk = await hasHostRtkAvailable();
-    const packHint = pxMode === "auto" ? "'agy-context pack <paths>' for bulk visual comprehension (>=64 KiB), " : "";
+    const packHint = packModelSupported ? "'agy-context pack <paths>' for bulk visual comprehension (>=64 KiB), " : "";
     respond({
       decision: "deny",
       reason: hasRtk
@@ -597,7 +653,10 @@ export async function handleInspectionTool(ctx) {
     for (const cand of allCandidates) {
       if (safeHarborCandidates.has(cand) || isAntigravitySpecialFile(cand, cwd) || SAFE_MULTIMODAL_MEDIA_RE.test(cand)) continue;
       const verdict = evaluateReadFileBounds(cand, toolName, { rawStart, rawEnd, hasByteOffset, hasSliceParams }, cwd);
-      if (verdict.decision !== "allow") respond(verdict);
+      if (verdict.decision !== "allow") {
+        const packHint = verdict.packMetrics ? await buildReadFilePackHint(cand, verdict.packMetrics, ctx, cwd) : "";
+        respond({ decision: verdict.decision, reason: verdict.reason + packHint });
+      }
     }
   }
 

@@ -55,12 +55,14 @@ const REQUIRED = [
   "docs/index.md",
   "docs/installation.md",
   "docs/INSTALLER-HARDENING.md",
+  "docs/paper.md",
   "docs/publishing.md",
   "docs/roadmap.md",
   "docs/RTK-SUPPORT-MATRIX.md",
   "docs/tools.md",
   "docs/transcript/index.md",
   "docs/transcript-cli.md",
+  "docs/visual-pack-benchmark.md",
   "docs/assets/architecture-overview.svg",
   "docs/assets/default-vs-context-saver.svg",
   "docs/assets/hook-interception-flow.svg",
@@ -107,8 +109,14 @@ function validate(packages) {
       lower === "docs/reviews" ||
       lower.startsWith("docs/reviews/") ||
       lower === "docs/assets/social-preview.png" ||
+      lower === "docs/assets/transcript-prefix-compounding.svg" ||
       lower === "docs/assets/visual-pack-benchmark.svg" ||
+      lower === "docs/assets/visual-pack-density-ablation.svg" ||
       lower === "docs/assets/visual-pack-example.png" ||
+      lower === "paper" ||
+      lower.startsWith("paper/") ||
+      lower === "citation.cff" ||
+      lower === "scripts/bench-visual-pack.mjs" ||
       lower === "scripts/build-px-atlas.mjs" ||
       lower === "scripts/release-preflight.mjs"
     );
@@ -147,8 +155,14 @@ function selfTest() {
     "docs/reviews",
     "docs/reviews/audit.md",
     "docs/assets/social-preview.png",
+    "docs/assets/transcript-prefix-compounding.svg",
     "docs/assets/visual-pack-benchmark.svg",
+    "docs/assets/visual-pack-density-ablation.svg",
     "docs/assets/visual-pack-example.png",
+    "paper/main.pdf",
+    "paper/main.tex",
+    "CITATION.cff",
+    "scripts/bench-visual-pack.mjs",
     "scripts/build-px-atlas.mjs",
     "scripts/release-preflight.mjs",
     "docs/package.tgz",

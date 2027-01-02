@@ -18,7 +18,11 @@ reviews/**
 nav = [
   { "Overview" = "index.md" },
   { "Installation & Setup" = "installation.md" },
-  { "Context Savings & Benchmarks" = "context-savings.md" },
+  { "Context Savings & Benchmarks" = [
+    { "Research Paper" = "paper.md" },
+    { "Benchmarks Overview" = "context-savings.md" },
+    { "Visual Pack Density Ablation" = "visual-pack-benchmark.md" },
+  ] },
   { "Core ACS" = [
     "core-acs/index.md",
     { "Lifecycle Governance" = "governance.md" },

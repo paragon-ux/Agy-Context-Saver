@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver CLI (v3.0.0)
+ * Agy-Context-Saver CLI (v3.1.0)
  *
  * Local-first CLI for Visual Context Packing, streaming transcript inspection,
  * forensic querying, context health diagnostics, and lifecycle management.
@@ -84,9 +84,9 @@ process.stdout.on("error", (err) => {
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    return pkg.version || "3.0.0";
+    return pkg.version || "3.1.0";
   } catch {
-    return "3.0.0";
+    return "3.1.0";
   }
 }
 
@@ -309,8 +309,8 @@ const SUBCOMMAND_HELP = {
       "  --sanitized            Required for index export: redact tool payload bodies and secrets",
       "  --visual               Render sanitized step index into dense 1568x728 PNGs + factsheet",
       "  --pre-compaction       With --visual, slice up to latest CHECKPOINT before applying --limit",
-      "  --model <id>           Model profile for --visual (default: gemini-4; claude-opus-5-6)",
-      "  --max-pages <N>        Page ceiling for --visual (default: 16, max: 32)",
+      "  --model <id>           Vision profile for --visual (default: gemini-4; Gemini 4 only unless --force)",
+      "  --max-pages <N>        Page ceiling for --visual (default: 20, max: 32)",
       "  --out-dir <dir>        Output base dir (default: own scratch/px/ or ~/.gemini/cache/agy-context-px)",
       "  --force                Bypass 12 KiB floor, 35% profit gate, model, or terminal AGY_PX_MODE=off",
       "  --user-export [dir]    User-only readable Markdown export (indexed filenames, default --level 2;",
@@ -339,8 +339,8 @@ const SUBCOMMAND_HELP = {
       "  --exclude <glob>       Exclude files matching glob (repeatable, e.g. '*.test.mjs')",
       "  --git                  Pack uncommitted 'git diff HEAD' plus untracked text files",
       "  --diff <ref>           Pack 'git diff <ref>'",
-      "  --model <id>           Vision profile (default: gemini-4; claude-opus-5-6; rejects weak)",
-      "  --max-pages <N>        Maximum PNG pages to emit (default: 16, max: 32)",
+      "  --model <id>           Vision profile (default: gemini-4; Gemini 4 only unless --force)",
+      "  --max-pages <N>        Maximum PNG pages to emit (default: 20, max: 32)",
       "  --out-dir <dir>        Output base dir (default: own scratch/px/ or ~/.gemini/cache/agy-context-px)",
       "  --no-line-numbers      Omit '<N>|' line-number prefixes in rendered source pages",
       "  --set-mode <mode>      Persist default mode (auto|manual|off) for Desktop, IDE, and CLI",

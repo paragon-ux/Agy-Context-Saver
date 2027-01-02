@@ -1,0 +1,234 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 564" width="920" height="564" style="max-width:100%;height:auto" role="img" aria-labelledby="vpd-title vpd-desc">
+  <title id="vpd-title">Does wider 7x11 pixel spacing cut total cost while reaching 25/25?</title>
+  <desc id="vpd-desc">Pareto trajectory plot across five frontier models (Gemini 4 Neon, Carbon, Helium, Hydrogen, and Claude Opus 5.5 High) on a 123.9 KB 7-file JS and Rust canary corpus (37 stream-audited runs, 25-point automated oracle). Horizontal axis plots billable token cost (1:0.1:5) as a percentage of Native plain text (40% to 280%); vertical axis plots exact oracle accuracy (10 to 25). Every model starts under v3.0 6x9 blind wrapping (8 pages) at 14 to 15 out of 25, with three models exceeding Native cost (Helium 127%, Hydrogen 219%, Opus 267%). Boundary-aware 6x9 smart wrapping moves intermediate scores to 12 to 24 (0 of 5 exact). Widening to v3.1 7x11 (12 pages) moves every model into the top-left Pareto region cheaper than Native: all four Gemini 4 models reach 25/25 with zero source reads (76% to 80% of Native cost; 61% to 77% with &lt;=60-line verification slices), and Claude Opus 5.5 High moves from 15/25 at 267% cost to 24/25 pure (66% cost) and 25/25 with slices (65% cost).</desc>
+  <defs>
+    <marker id="arrIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--indigo)"/>
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--slate-mid)"/>
+    </marker>
+  </defs>
+  <style>
+    :root {
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --fg: #0f172a;
+      --muted: #475569;
+      --rule: #cbd5e1;
+      --grid: #e2e8f0;
+      --indigo: #4f46e5;
+      --indigo-deep: #3730a3;
+      --indigo-tint: #eef2ff;
+      --indigo-border: #c7d2fe;
+      --slate: #334155;
+      --slate-mid: #64748b;
+      --warn: #b91c1c;
+      --warn-tint: #fef2f2;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --surface: #161b22;
+        --fg: #e6edf3;
+        --muted: #94a3b8;
+        --rule: #30363d;
+        --grid: #21262d;
+        --indigo: #a5b4fc;
+        --indigo-deep: #c7d2fe;
+        --indigo-tint: #1e1b4b;
+        --indigo-border: #4338ca;
+        --slate: #cbd5e1;
+        --slate-mid: #94a3b8;
+        --warn: #f87171;
+        --warn-tint: #2c1517;
+      }
+    }
+    text { font-family: var(--font); fill: var(--fg); }
+    .mono { font-family: var(--font-mono); }
+    .title { font-size: 18px; font-weight: 700; letter-spacing: -0.015em; }
+    .sub { font-size: 12px; fill: var(--muted); }
+    .ax-title { font-size: 11px; font-weight: 600; fill: var(--muted); }
+    .tick { font-family: var(--font-mono); font-size: 10.5px; fill: var(--muted); }
+    .lbl { font-size: 11px; font-weight: 600; }
+    .lbl-sm { font-size: 10px; fill: var(--muted); }
+    .lbl-warn { font-size: 10px; font-weight: 600; fill: var(--warn); }
+    .lbl-indigo { font-size: 10px; font-weight: 600; fill: var(--indigo-deep); }
+    .legend { font-size: 11px; fill: var(--fg); }
+    .foot-head { font-size: 12.5px; font-weight: 700; }
+    .foot-body { font-size: 11px; fill: var(--muted); }
+    .ledger-row { font-family: var(--font-mono); font-size: 10.5px; }
+  </style>
+
+  <!-- Matte canvas -->
+  <rect width="920" height="564" rx="10" fill="var(--bg)" stroke="var(--rule)"/>
+
+  <!-- Question-driven editorial header -->
+  <text x="32" y="34" class="title">Does wider 7x11 pixel spacing cut total cost while reaching 25/25?</text>
+  <text x="32" y="53" class="sub">123.9 KB canary corpus (7 JS + Rust files, 3,918 lines) · 25-point automated oracle · 37/37 stream-audited runs (Iter 1 trajectories shown)</text>
+
+  <!-- Inline legend (shape + color dual encoding) -->
+  <rect x="32" y="68" width="10" height="10" fill="var(--warn)"/>
+  <text x="48" y="77" class="legend">v3.0 6x9 blind (8 pg)</text>
+
+  <polygon points="187,68 192.5,78 181.5,78" fill="none" stroke="var(--slate)" stroke-width="1.75"/>
+  <text x="200" y="77" class="legend">6x9 smart-wrap (8 pg)</text>
+
+  <circle cx="348" cy="73" r="5" fill="var(--indigo)"/>
+  <text x="359" y="77" class="legend">v3.1 7x11 pure (12 pg, 0 reads)</text>
+
+  <circle cx="555" cy="73" r="5.5" fill="var(--bg)" stroke="var(--indigo)" stroke-width="2.2"/>
+  <circle cx="555" cy="73" r="2.2" fill="var(--indigo)"/>
+  <text x="567" y="77" class="legend">v3.1 7x11 + &lt;=60L slices</text>
+
+  <polygon points="732,67 738,73 732,79 726,73" fill="var(--slate)"/>
+  <text x="744" y="77" class="legend">Native text (100%, 25/25)</text>
+
+  <!-- Plot coordinates:
+       X: 40%..280% -> x = 88..880 (792px = 3.3px per 1%; Native 100% = 286)
+       Y: 10..26    -> y = 412..108 (304px = 19px per 1 pt; 25=127, 24=146, 23=165, 21=203, 20=222, 15=317, 14=336, 12=374, 10=412)
+  -->
+
+  <!-- Pareto zone caption above top border (zero overlap with data markers) -->
+  <text x="92" y="101" class="lbl-indigo">Pareto frontier (&lt;100% cost &amp; 24-25/25): 4/4 Gemini 4 pure + 5/5 slices at 25/25</text>
+
+  <!-- Subtle Pareto optimal zone -->
+  <rect x="88" y="108" width="198" height="54" fill="var(--indigo-tint)" stroke="var(--indigo-border)" stroke-dasharray="4 3"/>
+
+  <!-- Subtle squinting-blowup zone (>100% cost, <=16/25) -->
+  <rect x="286" y="298" width="594" height="114" fill="var(--warn-tint)" opacity="0.55"/>
+  <text x="870" y="402" text-anchor="end" class="lbl-warn">6x9 squinting zone: lower accuracy AND higher cost than Native</text>
+
+  <!-- Horizontal gridlines (10, 15, 20, 25) -->
+  <line x1="88" y1="412" x2="880" y2="412" stroke="var(--rule)"/>
+  <line x1="88" y1="317" x2="880" y2="317" stroke="var(--grid)"/>
+  <line x1="88" y1="222" x2="880" y2="222" stroke="var(--grid)"/>
+  <line x1="88" y1="127" x2="880" y2="127" stroke="var(--grid)"/>
+
+  <!-- Vertical gridlines (50%, 100%, 150%, 200%, 250%) -->
+  <line x1="88" y1="108" x2="88" y2="412" stroke="var(--rule)"/>
+  <line x1="121" y1="108" x2="121" y2="412" stroke="var(--grid)"/>
+  <line x1="286" y1="108" x2="286" y2="412" stroke="var(--slate)" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <line x1="451" y1="108" x2="451" y2="412" stroke="var(--grid)"/>
+  <line x1="616" y1="108" x2="616" y2="412" stroke="var(--grid)"/>
+  <line x1="781" y1="108" x2="781" y2="412" stroke="var(--grid)"/>
+
+  <!-- Axis ticks -->
+  <text x="79" y="416" text-anchor="end" class="tick">10</text>
+  <text x="79" y="321" text-anchor="end" class="tick">15</text>
+  <text x="79" y="226" text-anchor="end" class="tick">20</text>
+  <text x="79" y="131" text-anchor="end" class="tick">25</text>
+  <text x="34" y="264" text-anchor="middle" transform="rotate(-90 34 264)" class="ax-title">Exact Oracle Score (out of 25)</text>
+
+  <text x="121" y="430" text-anchor="middle" class="tick">50%</text>
+  <text x="286" y="430" text-anchor="middle" class="tick" style="font-weight:700;fill:var(--fg)">100% (Native)</text>
+  <text x="451" y="430" text-anchor="middle" class="tick">150%</text>
+  <text x="616" y="430" text-anchor="middle" class="tick">200%</text>
+  <text x="781" y="430" text-anchor="middle" class="tick">250%</text>
+  <text x="484" y="449" text-anchor="middle" class="ax-title">Billable Token Cost Relative to Native Plain Text (1 : 0.1 : 5 eq, lower is cheaper)</text>
+
+  <!-- Native Baseline Marker (100%, 25/25) -->
+  <polygon points="286,119 294,127 286,135 278,127" fill="var(--slate)"/>
+  <text x="302" y="124" class="lbl">Native baseline (5/5 = 25/25)</text>
+  <text x="302" y="138" class="lbl-sm">100% cost reference per model</text>
+
+  <!-- Direct trajectory paths: v3.0 6x9 blind -> p1_6x9_smart -> v3.1 7x11 pure -->
+  <!-- 1. Claude Opus 5.5 High: (836.8, 317) -> (410.4, 374) -> (172.8, 146) -->
+  <path d="M 836.8 317 Q 630 382 416 374" fill="none" stroke="var(--slate-mid)" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrSlate)"/>
+  <path d="M 406 368 C 338 302, 250 212, 178 151" fill="none" stroke="var(--indigo)" stroke-width="2" marker-end="url(#arrIndigo)"/>
+
+  <!-- 2. Gemini 4 Hydrogen High: (677.1, 317) -> (298.2, 317) -> (213.1, 127) -->
+  <path d="M 671 317 L 306 317" fill="none" stroke="var(--slate-mid)" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrSlate)"/>
+  <path d="M 296 310 C 274 252, 246 192, 216 134" fill="none" stroke="var(--indigo)" stroke-width="2" marker-end="url(#arrIndigo)"/>
+
+  <!-- 3. Gemini Helium High: (375.4, 317) -> (271.8, 146) -> (206.1, 127) -->
+  <path d="M 372 310 C 342 254, 304 196, 275 152" fill="none" stroke="var(--slate-mid)" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrSlate)"/>
+  <path d="M 265 144 L 213 129" fill="none" stroke="var(--indigo)" stroke-width="1.8" marker-end="url(#arrIndigo)"/>
+
+  <!-- 4. Gemini 4 Neon High: (216.0, 317) -> (201.2, 203) -> (218.4, 127) -->
+  <path d="M 215 310 L 202 210" fill="none" stroke="var(--slate-mid)" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrSlate)"/>
+  <path d="M 203 196 L 217 135" fill="none" stroke="var(--indigo)" stroke-width="1.6" marker-end="url(#arrIndigo)"/>
+
+  <!-- 5. Gemini 4 Carbon High: (210.1, 336) -> (182.4, 165) -> (210.1, 127) -->
+  <path d="M 208 329 L 184 172" fill="none" stroke="var(--slate-mid)" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrSlate)"/>
+  <path d="M 186 159 L 206 133" fill="none" stroke="var(--indigo)" stroke-width="1.6" marker-end="url(#arrIndigo)"/>
+
+  <!-- DATA POINTS: v3.0 6x9 blind (red squares) -->
+  <rect x="831.8" y="312" width="10" height="10" fill="var(--warn)"/>
+  <text x="836.8" y="305" text-anchor="middle" class="lbl-warn">Opus 5.5</text>
+  <text x="836.8" y="335" text-anchor="middle" class="tick">15/25 · 267%</text>
+
+  <rect x="672.1" y="312" width="10" height="10" fill="var(--warn)"/>
+  <text x="677.1" y="305" text-anchor="middle" class="lbl-warn">Hydrogen</text>
+  <text x="677.1" y="335" text-anchor="middle" class="tick">15/25 · 219%</text>
+
+  <rect x="370.4" y="312" width="10" height="10" fill="var(--warn)"/>
+  <text x="385" y="306" class="lbl-warn">Helium</text>
+  <text x="385" y="333" class="tick">15/25 · 127%</text>
+
+  <rect x="211.0" y="312" width="10" height="10" fill="var(--warn)"/>
+  <text x="204" y="319" text-anchor="end" class="lbl-warn">Neon (15 · 79%)</text>
+
+  <rect x="205.1" y="331" width="10" height="10" fill="var(--warn)"/>
+  <text x="199" y="340" text-anchor="end" class="lbl-warn">Carbon (14 · 77%)</text>
+
+  <!-- DATA POINTS: p1_6x9_smart (hollow slate triangles) -->
+  <polygon points="410.4,368 416.4,379 404.4,379" fill="var(--bg)" stroke="var(--slate)" stroke-width="1.8"/>
+  <text x="422" y="378" class="lbl-sm">Opus smart (12/25 · 138%)</text>
+
+  <polygon points="298.2,311 304.2,322 292.2,322" fill="var(--bg)" stroke="var(--slate)" stroke-width="1.8"/>
+  <text x="302" y="336" text-anchor="middle" class="lbl-sm">Hydrogen smart</text>
+  <text x="302" y="348" text-anchor="middle" class="tick">15/25 · 104%</text>
+
+  <polygon points="271.8,140 277.8,151 265.8,151" fill="var(--bg)" stroke="var(--slate)" stroke-width="1.8"/>
+  <text x="302" y="158" class="lbl-sm">Helium smart (24/25 · 96%)</text>
+
+  <polygon points="201.2,197 207.2,208 195.2,208" fill="var(--bg)" stroke="var(--slate)" stroke-width="1.8"/>
+  <text x="191" y="207" text-anchor="end" class="lbl-sm">Neon smart (21)</text>
+
+  <polygon points="182.4,159 188.4,170 176.4,170" fill="var(--bg)" stroke="var(--slate)" stroke-width="1.8"/>
+  <text x="172" y="172" text-anchor="end" class="lbl-sm">Carbon (23)</text>
+
+  <!-- DATA POINTS: v3.1 7x11 pure (solid ACS Indigo circles) -->
+  <circle cx="172.8" cy="146" r="5" fill="var(--indigo)"/>
+  <text x="163" y="150" text-anchor="end" class="lbl-indigo">Opus pure (24)</text>
+
+  <circle cx="206.1" cy="127" r="5" fill="var(--indigo)"/>
+  <circle cx="210.1" cy="127" r="5" fill="var(--indigo)"/>
+  <circle cx="213.1" cy="127" r="5" fill="var(--indigo)"/>
+  <circle cx="218.4" cy="127" r="5" fill="var(--indigo)"/>
+
+  <!-- DATA POINTS: v3.1 7x11 + <=60L slices (all 5 ringed ACS Indigo dots) -->
+  <circle cx="158.3" cy="127" r="5.5" fill="var(--bg)" stroke="var(--indigo)" stroke-width="2.2"/>
+  <circle cx="158.3" cy="127" r="2.2" fill="var(--indigo)"/>
+
+  <circle cx="169.8" cy="127" r="5.5" fill="var(--bg)" stroke="var(--indigo)" stroke-width="2.2"/>
+  <circle cx="169.8" cy="127" r="2.2" fill="var(--indigo)"/>
+
+  <circle cx="182.1" cy="127" r="5.5" fill="var(--bg)" stroke="var(--indigo)" stroke-width="2.2"/>
+  <circle cx="182.1" cy="127" r="2.2" fill="var(--indigo)"/>
+
+  <circle cx="197.9" cy="127" r="5.5" fill="var(--bg)" stroke="var(--indigo)" stroke-width="2.2"/>
+  <circle cx="197.9" cy="127" r="2.2" fill="var(--indigo)"/>
+
+  <circle cx="208.8" cy="127" r="5.5" fill="var(--bg)" stroke="var(--indigo)" stroke-width="2.2"/>
+  <circle cx="208.8" cy="127" r="2.2" fill="var(--indigo)"/>
+
+  <!-- Asymmetric Editorial Synthesis Footer -->
+  <line x1="32" y1="468" x2="888" y2="468" stroke="var(--rule)"/>
+
+  <!-- Left column (54%): Primary scientific takeaway -->
+  <text x="32" y="491" class="foot-head">Inverse Density-to-Cost Law</text>
+  <text x="32" y="510" class="foot-body">Rendering 50% more PNG pages (12 vs. 8 at 7x11) eliminated 1 px glyph squinting, dropping Gemini 4</text>
+  <text x="32" y="526" class="foot-body">thinking tokens -49.4% vs. 6x9 and -15.9% to -31.6% below Native text. N=3 flagship medians (Neon &amp;</text>
+  <text x="32" y="542" class="foot-body">Carbon) confirmed 6/6 exact 25/25 at -30.2% / -22.7% billable cost and -44.0% / -40.4% peak context.</text>
+
+  <!-- Right column (42%): Compact pooled 5-model ledger -->
+  <line x1="556" y1="478" x2="556" y2="548" stroke="var(--grid)"/>
+  <text x="572" y="490" class="lbl">Pooled across all 5 models (Iter 1, 25 runs)</text>
+  <text x="572" y="509" class="ledger-row" style="fill:var(--warn)">v3.0 6x9 blind   74/125 · +44.0% · 0.49x</text>
+  <text x="572" y="526" class="ledger-row" style="fill:var(--indigo-deep)">v3.1 7x11 pure  124/125 · -24.3% · 1.14x</text>
+  <text x="572" y="543" class="ledger-row" style="fill:var(--indigo-deep);font-weight:700">v3.1 7x11+slice 125/125 · -30.5% · 1.28x</text>
+</svg>

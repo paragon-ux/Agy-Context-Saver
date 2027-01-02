@@ -7,10 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - 2027-01-01
+
+### Added
+
+- Added `7x11` glyph spacing (`222` columns with a 2 px horizontal and 3 px vertical gutter) and token- and line-boundary-aware wrapping on Gemini visual packs (keeping short quoted strings, words, and line-number sentinels unbroken while falling back losslessly on long runs), raised the default page cap from `16` to `20` (retaining the `32`-page hard cap), and added `PX_MAX_WIDTH_PX` column clamping, programmatic `options.cols` forwarding, and render-dimension plus factsheet-digest pack hashing.
+- Added Rust factsheet extraction for `[SYMBOLS]` (test-suppressed via single-line and multiline `#[cfg(...)]` and `#[test]` attributes), multiline `LazyLock` / `OnceLock` / `lazy_static!` regex declarations (preserving interior line breaks as `\n` and resolving backslash line continuations), balanced `..` and `..=` loop range bounds, and per-side diff context scanning with hunk-body `--- ` and `+++ ` support.
+- Added the reproducible 37-run cross-model Visual Context Pack density ablation benchmark (`docs/visual-pack-benchmark.md`, web-only `docs/assets/visual-pack-density-ablation.svg` and `docs/assets/transcript-prefix-compounding.svg`, and maintainer harness `scripts/bench-visual-pack.mjs`) alongside the consolidated ACS research paper (`docs/paper.md`, ICLR-style LaTeX bundle `paper/main.tex`, `paper/main.pdf`, `paper/references.bib`, archived 37-run dataset `paper/data/visual-pack-ablation-37runs.jsonl`, and `CITATION.cff`, all web/research assets excluded from published npm tarballs and copy-mode installs).
+
 ### Changed
 
-- `agy-context pack` factsheets now scale up to 45 KiB (5.5% of source bytes, keeping the 6 KB floor for page-capped packs) instead of stopping at 6 KB, while `pack --json` and `transcript export --visual --json` clamp the inline `factsheet` field to 6 KB alongside `factsheetBytes`, `factsheetTruncated`, and a pointer to `factsheet.txt`.
-- Rust factsheet extraction now preserves line breaks inside multiline regex strings as `\n`, handles backslash line continuations, scans unchanged diff context lines per side, supports multiline `#[cfg(...)]` test attributes and `--- `/`+++ ` hunk body lines, and clamps oversized `[SYMBOLS]` path labels to 240 bytes with a short hash suffix.
+- Restricted Visual Context Pack default model support to verified Gemini 4 family models (Gemini 4 Argon, Neon, Carbon, Hydrogen, Pro, Flash, Gemini Helium, and Orchestrator Neon/Carbon), excluding `lite` variants, Claude, Gemini 3.x, and other non-Gemini-4 models unless `--force` is passed.
+- Updated Visual Context Pack summary and rule guidance to pair emitted PNG pages with `factsheet.txt` for comprehension and require narrow `<= 60`-line text `read_file` slices before editing, quoting exact syntax, or verifying un-factsheeted inline literals and comments (replacing prior "trust PNGs" guidance).
+- Raised default `agy-context pack` factsheet budgets from a fixed 6 KB ceiling to 5.5% of source bytes up to 45 KiB (keeping a 6 KB floor for page-capped packs), while clamping the inline `factsheet` field in `pack --json` and `transcript export --visual --json` to 6 KB alongside `factsheetBytes`, `factsheetTruncated`, and a pointer to `factsheet.txt` (with a `<= 800`-line slice hint when needed).
+- Updated `PreToolUse` `read_file` bounds denials on eligible workspace code files `>= 64 KiB` to suggest `agy-context pack <path> [more paths...]` for whole-file or multi-file comprehension when running on a verified Gemini 4 model in `auto` mode, while omitting pack suggestions on non-Gemini-4 models or `manual` / `off` modes.
+- Clamped oversized Rust `[SYMBOLS]` path labels to 240 bytes using a code-point-safe tail and short SHA-1 suffix, and replaced unbounded array spreads in symbol formatting with iterative loops.
 
 ## [3.0.0] - 2026-12-31
 

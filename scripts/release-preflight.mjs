@@ -269,9 +269,17 @@ export function runReleasePreflight() {
     }
 
     for (const excludedPath of [
+      'scripts/bench-visual-pack.mjs',
       'scripts/build-px-atlas.mjs',
+      'docs/assets/transcript-prefix-compounding.svg',
       'docs/assets/visual-pack-benchmark.svg',
-      'docs/assets/visual-pack-example.png'
+      'docs/assets/visual-pack-density-ablation.svg',
+      'docs/assets/visual-pack-example.png',
+      'paper/main.tex',
+      'paper/main.pdf',
+      'paper/references.bib',
+      'paper/data/visual-pack-ablation-37runs.jsonl',
+      'CITATION.cff'
     ]) {
       if (isPackageFileCovered(excludedPath, pkg.files)) {
         errors.push(`package.json "files" must exclude web/maintainer-only ${excludedPath}.`);

@@ -1,5 +1,8 @@
 # ACS-Transcript vs. Native Antigravity
 
+!!! info "Primary benchmark appendix for the consolidated ACS paper"
+    This page is the primary empirical record for ACS-Transcript in **[Breaking Prefix Compounding and Visual Squinting in Coding Agents](paper.md)** ([LaTeX PDF](https://github.com/paragon-ux/Agy-Context-Saver/blob/main/paper/main.pdf)). For the companion Visual Context Pack density ablation, see [Visual Context Pack: Cross-Model Density Ablation Benchmark](visual-pack-benchmark.md).
+
 ACS-Transcript (`agy-context transcript`) is the local search, audit, and export CLI inside Agy-Context-Saver. It reads Google Antigravity's JSON Lines session logs directly behind an isolated code boundary (`lib/transcript-core.mjs`), kept separate from Core ACS's hook and RTK modules so it can eventually stand alone.
 
 In a matched 214-step live audit on `v2.3.0` (Iteration 9), ACS-Transcript ran the audit tool phase 7.06x faster than inspecting native logs directly (47 s vs. 332 s before final report write, N=1 final; building on the Iteration 8 three-run median of 78 s), used 85% fewer turns (7 vs. 47), delivered 65% less context (131.3 KB vs. 372.9 KB), and triggered zero terminal spillovers (vs. 25). Cutting the payload by nearly two-thirds leaves more active context free for ongoing work while keeping exact earlier commands, masked shell failures, and file slices recoverable after `/compact`.
@@ -303,6 +306,7 @@ Before cutting a release, verify live end-to-end transcript audits maintain zero
 
 ## Related Documentation
 
+- **[Research paper: Breaking Prefix Compounding and Visual Squinting in Coding Agents](paper.md):** Consolidated paper unifying ACS-Transcript and Visual Context Pack with literature review, formal analysis, and reproducible artifacts.
 - **[CLI and hook reference](tools.md):** Complete flag tables, defaults, aliases, and JSON output schemas for every `agy-context` subcommand.
 - **[Lifecycle governance](governance.md):** `PreToolUse` hook rules, task backoff curves, spillover policies, and parent transcript access controls.
 - **[Architecture and internals](architecture.md):** Single-pass streaming internals, modular `scripts/hook/` dispatch, and single-use capability grant verification.

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Agy-Context-Saver Registration & Installation Engine (v3.0.0)
+ * Agy-Context-Saver Registration & Installation Engine (v3.1.0)
  * Zero-delay cross-platform installer with CLI-first shim provisioning,
  * unified hook registration, and legacy MCP retirement/sweep.
  *
@@ -57,14 +57,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const PACKAGE_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "3.0.0";
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).version || "3.1.0";
   } catch {
-    return "3.0.0";
+    return "3.1.0";
   }
 })();
 
 const DOC_EXCLUDED_ENTRIES = new Set(["plans", "reviews"]);
-const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "overrides", "scratch", "site", "artifacts", "tests"]);
+const COPY_EXCLUDED_TOP_DIRS = new Set([".git", ".github", "node_modules", ".venv", ".cache", "overrides", "scratch", "site", "artifacts", "tests", "paper"]);
 
 export function formatGlobalHookCommand(scriptPath, platform = os.platform(), nodeExecPath = process.execPath) {
   const normalized = String(scriptPath || "").replace(/\\/g, "/");
@@ -890,9 +890,10 @@ export async function runInstall(options = {}) {
     if (!rel) return true;
     const parts = rel.split(path.sep);
     if (COPY_EXCLUDED_TOP_DIRS.has(parts[0])) return false;
+    if (parts.length === 1 && parts[0] === "CITATION.cff") return false;
     if (parts[0] === "docs" && DOC_EXCLUDED_ENTRIES.has(parts[1])) return false;
-    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-example.png")) return false;
-    if (parts[0] === "scripts" && (parts[1] === "release-preflight.mjs" || parts[1] === "build-px-atlas.mjs")) return false;
+    if (parts[0] === "docs" && parts[1] === "assets" && (parts[2] === "social-preview.png" || parts[2] === "transcript-prefix-compounding.svg" || parts[2] === "visual-pack-benchmark.svg" || parts[2] === "visual-pack-density-ablation.svg" || parts[2] === "visual-pack-example.png")) return false;
+    if (parts[0] === "scripts" && (parts[1] === "release-preflight.mjs" || parts[1] === "build-px-atlas.mjs" || parts[1] === "bench-visual-pack.mjs")) return false;
     return true;
   };
 

@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 456" width="920" height="456" style="max-width:100%;height:auto" role="img" aria-labelledby="txp-title txp-desc">
+  <title id="txp-title">Why does structured log retrieval cut prefill tokens 5.54x and audit time 7.06x?</title>
+  <desc id="txp-desc">Two-panel empirical figure for ACS-Transcript. Left panel compares combined input plus cache-read prefill tokens across four matched transcript workloads (Native 14.06M vs. ACS 2.54M, -81.9% or 5.54x fewer, 0 vs. 54 spills, 1.59x faster): Workload 2 handoff 1.34M vs. 0.14M, Workload 3 593-step forensic audit 5.64M vs. 1.04M, Workload 4 compacted spillover recovery 0.77M vs. 0.22M, and Workload 5 lineage and cohort discovery 6.31M vs. 1.14M. Right panel traces the 214-step live forensic audit wall-clock progression from isolated Native Antigravity (332 s, 47 turns, 25 spills) across nine ACS-Transcript iterations down to Iteration 8 (N=3 median 78 s, 7 turns, 0 spills) and final v2.3.0 Iteration 9 (47 s, 7.06x faster, 7 turns, 0 spills).</desc>
+  <style>
+    :root {
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --fg: #0f172a;
+      --muted: #475569;
+      --rule: #cbd5e1;
+      --grid: #e2e8f0;
+      --indigo: #4f46e5;
+      --indigo-deep: #3730a3;
+      --indigo-tint: #eef2ff;
+      --indigo-border: #c7d2fe;
+      --slate: #334155;
+      --slate-bar: #64748b;
+      --warn: #b91c1c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --surface: #161b22;
+        --fg: #e6edf3;
+        --muted: #94a3b8;
+        --rule: #30363d;
+        --grid: #21262d;
+        --indigo: #a5b4fc;
+        --indigo-deep: #c7d2fe;
+        --indigo-tint: #1e1b4b;
+        --indigo-border: #4338ca;
+        --slate: #cbd5e1;
+        --slate-bar: #64748b;
+        --warn: #f87171;
+      }
+    }
+    text { font-family: var(--font); fill: var(--fg); }
+    .mono { font-family: var(--font-mono); }
+    .title { font-size: 18px; font-weight: 700; letter-spacing: -0.015em; }
+    .sub { font-size: 12px; fill: var(--muted); }
+    .sec-title { font-size: 13px; font-weight: 700; }
+    .sec-sub { font-size: 11px; fill: var(--muted); }
+    .lbl { font-size: 11px; font-weight: 600; }
+    .lbl-sm { font-size: 10px; fill: var(--muted); }
+    .lbl-indigo { font-size: 10.5px; font-weight: 700; fill: var(--indigo-deep); }
+    .tick { font-family: var(--font-mono); font-size: 10px; fill: var(--muted); }
+    .val { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
+    .foot { font-size: 10.5px; fill: var(--muted); }
+  </style>
+
+  <!-- Matte frame -->
+  <rect width="920" height="456" rx="10" fill="var(--bg)" stroke="var(--rule)"/>
+
+  <!-- Question-driven header -->
+  <text x="32" y="36" class="title">Why does structured log retrieval cut prefill tokens 5.54x and audit time 7.06x?</text>
+  <text x="32" y="55" class="sub">Batching bounded &lt;=9.2 KB lookups cuts both turns (0.28x) and accumulated prefix (0.51x), compounding to -84.2% cache reads</text>
+
+  <!-- LEFT PANEL (x=32..486): Matched 4-Workload Prefill Volume -->
+  <text x="32" y="88" class="sec-title">A. Matched 4-Workload Prefill Volume (Input + Cache Read)</text>
+  <text x="32" y="104" class="sec-sub">Plugin-isolated Native (14.06M, 123 turns, 54 spills) vs. ACS (2.54M, 35 turns, 0 spills)</text>
+
+  <!-- Inline legend for Left Panel -->
+  <rect x="32" y="116" width="12" height="9" rx="1.5" fill="var(--slate-bar)"/>
+  <text x="49" y="124" class="lbl-sm" style="fill:var(--fg)">Native Antigravity</text>
+  <rect x="164" y="116" width="12" height="9" rx="1.5" fill="var(--indigo)"/>
+  <text x="181" y="124" class="lbl-sm" style="fill:var(--fg)">ACS-Transcript + Core ACS</text>
+
+  <!-- Left panel scale: 0..6.5M -> x = 152..432 (280px = 43.08px per 1M) -->
+  <line x1="152" y1="138" x2="152" y2="324" stroke="var(--rule)"/>
+  <line x1="238" y1="138" x2="238" y2="324" stroke="var(--grid)"/>
+  <line x1="324" y1="138" x2="324" y2="324" stroke="var(--grid)"/>
+  <line x1="411" y1="138" x2="411" y2="324" stroke="var(--grid)"/>
+  <text x="152" y="339" text-anchor="middle" class="tick">0M</text>
+  <text x="238" y="339" text-anchor="middle" class="tick">2M</text>
+  <text x="324" y="339" text-anchor="middle" class="tick">4M</text>
+  <text x="411" y="339" text-anchor="middle" class="tick">6M</text>
+
+  <!-- W2: Handoff (1.337M vs 0.144M -> 58px vs 6px) -->
+  <text x="144" y="157" text-anchor="end" class="lbl">W2. Handoff</text>
+  <text x="144" y="170" text-anchor="end" class="lbl-sm">25 vs. 5 turns</text>
+  <rect x="152" y="145" width="58" height="12" rx="2" fill="var(--slate-bar)"/>
+  <text x="216" y="155" class="val" style="fill:var(--muted)">1.34M</text>
+  <rect x="152" y="160" width="6.5" height="12" rx="2" fill="var(--indigo)"/>
+  <text x="165" y="170" class="val" style="fill:var(--indigo-deep)">0.14M (-89.2%)</text>
+
+  <!-- W3: 593-step audit (5.641M vs 1.039M -> 243px vs 45px) -->
+  <text x="144" y="203" text-anchor="end" class="lbl">W3. 593-Step</text>
+  <text x="144" y="216" text-anchor="end" class="lbl-sm">44 vs. 11 turns</text>
+  <rect x="152" y="191" width="243" height="12" rx="2" fill="var(--slate-bar)"/>
+  <text x="401" y="201" class="val" style="fill:var(--muted)">5.64M</text>
+  <rect x="152" y="206" width="45" height="12" rx="2" fill="var(--indigo)"/>
+  <text x="203" y="216" class="val" style="fill:var(--indigo-deep)">1.04M (-81.6%)</text>
+
+  <!-- W4: Compacted + spill (0.775M vs 0.215M -> 33px vs 9px) -->
+  <text x="144" y="249" text-anchor="end" class="lbl">W4. Compacted</text>
+  <text x="144" y="262" text-anchor="end" class="lbl-sm">15 vs. 5 turns</text>
+  <rect x="152" y="237" width="33" height="12" rx="2" fill="var(--slate-bar)"/>
+  <text x="191" y="247" class="val" style="fill:var(--muted)">0.77M</text>
+  <rect x="152" y="252" width="9.5" height="12" rx="2" fill="var(--indigo)"/>
+  <text x="168" y="262" class="val" style="fill:var(--indigo-deep)">0.22M (-72.2%)</text>
+
+  <!-- W5: Lineage + cohort (6.310M vs 1.141M -> 272px vs 49px) -->
+  <text x="144" y="295" text-anchor="end" class="lbl">W5. Lineage</text>
+  <text x="144" y="308" text-anchor="end" class="lbl-sm">39 vs. 14 turns</text>
+  <rect x="152" y="283" width="272" height="12" rx="2" fill="var(--slate-bar)"/>
+  <text x="430" y="293" class="val" style="fill:var(--muted)">6.31M</text>
+  <rect x="152" y="298" width="49" height="12" rx="2" fill="var(--indigo)"/>
+  <text x="207" y="308" class="val" style="fill:var(--indigo-deep)">1.14M (-81.9%)</text>
+
+  <!-- Multiplicative compounding callout box -->
+  <rect x="32" y="352" width="446" height="36" rx="6" fill="var(--indigo-tint)" stroke="var(--indigo-border)"/>
+  <text x="44" y="374" class="mono" style="font-size:10.5px;font-weight:700;fill:var(--indigo-deep)">0.285x turns (35 vs. 123) × 0.512x prefix = 0.146x (-84.2% cache reads)</text>
+
+  <!-- Vertical divider -->
+  <line x1="504" y1="76" x2="504" y2="390" stroke="var(--rule)"/>
+
+  <!-- RIGHT PANEL (x=526..888): 214-Step Forensic Audit Wall-Time Progression -->
+  <text x="526" y="88" class="sec-title">B. 214-Step Audit Tool-Phase Wall Time (s)</text>
+  <text x="526" y="104" class="sec-sub">Matched 1.4 MB log audit: Native vs. Iterations 1 to 9 (v2.3.0)</text>
+
+  <!-- Right panel coordinates:
+       X: 10 ticks (Nat, I1..I9) -> x = 562 + i * 35 (562..877)
+       Y: 0..350s -> y = 324 - (s / 350) * 186 (324 at 0s, 138 at 350s)
+       Native=332s (y=147.6), I1=205s (215.1), I2=215s (209.7), I3=238s (197.5),
+       I4=219s (207.6), I5=187s (224.6), I6=127s (256.5), I7=143s (248.0),
+       I8=78s (282.5), I9=47s (299.0)
+  -->
+  <line x1="554" y1="324" x2="884" y2="324" stroke="var(--rule)"/>
+  <line x1="554" y1="270.9" x2="884" y2="270.9" stroke="var(--grid)"/>
+  <line x1="554" y1="217.7" x2="884" y2="217.7" stroke="var(--grid)"/>
+  <line x1="554" y1="164.6" x2="884" y2="164.6" stroke="var(--grid)"/>
+  <line x1="554" y1="138" x2="554" y2="324" stroke="var(--rule)"/>
+
+  <text x="546" y="328" text-anchor="end" class="tick">0s</text>
+  <text x="546" y="274" text-anchor="end" class="tick">100s</text>
+  <text x="546" y="221" text-anchor="end" class="tick">200s</text>
+  <text x="546" y="168" text-anchor="end" class="tick">300s</text>
+
+  <!-- X-axis labels -->
+  <text x="562" y="339" text-anchor="middle" class="tick">Nat</text>
+  <text x="597" y="339" text-anchor="middle" class="tick">I1</text>
+  <text x="632" y="339" text-anchor="middle" class="tick">I2</text>
+  <text x="667" y="339" text-anchor="middle" class="tick">I3</text>
+  <text x="702" y="339" text-anchor="middle" class="tick">I4</text>
+  <text x="737" y="339" text-anchor="middle" class="tick">I5</text>
+  <text x="772" y="339" text-anchor="middle" class="tick">I6</text>
+  <text x="807" y="339" text-anchor="middle" class="tick">I7</text>
+  <text x="842" y="339" text-anchor="middle" class="tick">I8</text>
+  <text x="877" y="339" text-anchor="middle" class="tick" style="font-weight:700;fill:var(--indigo-deep)">I9</text>
+
+  <!-- Reference dashed line from Native 332s -->
+  <line x1="562" y1="147.6" x2="884" y2="147.6" stroke="var(--slate-bar)" stroke-dasharray="4 3"/>
+
+  <!-- Progression polyline -->
+  <polyline points="562,147.6 597,215.1 632,209.7 667,197.5 702,207.6 737,224.6 772,256.5 807,248.0 842,282.5 877,299.0" fill="none" stroke="var(--indigo)" stroke-width="2.2"/>
+
+  <!-- Points -->
+  <circle cx="562" cy="147.6" r="4.5" fill="var(--slate)"/>
+  <circle cx="597" cy="215.1" r="3.2" fill="var(--indigo)"/>
+  <circle cx="632" cy="209.7" r="3.2" fill="var(--indigo)"/>
+  <circle cx="667" cy="197.5" r="3.2" fill="var(--indigo)"/>
+  <circle cx="702" cy="207.6" r="3.2" fill="var(--indigo)"/>
+  <circle cx="737" cy="224.6" r="3.2" fill="var(--indigo)"/>
+  <circle cx="772" cy="256.5" r="4" fill="var(--indigo)"/>
+  <circle cx="807" cy="248.0" r="3.2" fill="var(--indigo)"/>
+  <circle cx="842" cy="282.5" r="4" fill="var(--indigo)"/>
+  <circle cx="877" cy="299.0" r="5.5" fill="var(--bg)" stroke="var(--indigo)" stroke-width="2.4"/>
+  <circle cx="877" cy="299.0" r="2.2" fill="var(--indigo)"/>
+
+  <!-- Milestone callouts -->
+  <text x="572" y="140" class="val" style="fill:var(--fg)">Native: 332 s (47 turns, 25 spills)</text>
+  <line x1="772" y1="256.5" x2="772" y2="279" stroke="var(--rule)"/>
+  <text x="768" y="290" text-anchor="end" class="lbl-sm">I6: 127 s (0 spills)</text>
+  <text x="842" y="257" text-anchor="middle" class="lbl-sm">I8 (N=3)</text>
+  <text x="842" y="269" text-anchor="middle" class="tick">78 s</text>
+
+  <!-- Final I9 callout box -->
+  <rect x="526" y="352" width="362" height="36" rx="6" fill="var(--indigo-tint)" stroke="var(--indigo-border)"/>
+  <text x="538" y="374" class="mono" style="font-size:10.5px;font-weight:700;fill:var(--indigo-deep)">I9 (v2.3.0): 47 s (7.06x faster) · 7 turns · 0 spills</text>
+
+  <!-- Footer provenance -->
+  <line x1="32" y1="406" x2="888" y2="406" stroke="var(--rule)"/>
+  <text x="32" y="426" class="foot">Left: 4 matched transcript workloads (N=1 pair each, 4/4 blinded rubric pass, 1.59x end-to-end speedup; Workload 1 routine edit break-even reported in paper).</text>
+  <text x="32" y="442" class="foot">Right: 214-step audit tool phase excluding final report synthesis on both arms (I8 = N=3 median, 76-78 s; I9 = N=1 final v2.3.0 confirmation, 40 s think + 7 s CLI).</text>
+</svg>
